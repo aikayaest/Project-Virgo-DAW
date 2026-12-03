@@ -41,7 +41,7 @@ export const VirgoTitleBar: React.FC = () => {
 
   const [openMenu, setOpenMenu] = useState<MenuKey>(null);
   const [isMaximized, setIsMaximized] = useState(false);
-  const [appVersion, setAppVersion] = useState<string>('1.3.0');
+  const [appVersion, setAppVersion] = useState<string>('1.4.0');
   const [updateInfo, setUpdateInfo] = useState<{
     currentVersion: string;
     latestVersion: string;

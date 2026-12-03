@@ -242,6 +242,70 @@ export default function App() {
     project,
   ]);
 
+  // Windows System Media Transport Controls (SMTC) + Hardware Keyboard Media Keys
+  useEffect(() => {
+    const mediaKeysEnabled = () => {
+      try {
+        return localStorage.getItem('virgo_media_keys_enabled') !== 'off';
+      } catch {
+        return true;
+      }
+    };
+
+    const handleMediaAction = (action: 'play_pause' | 'stop' | 'prev' | 'next') => {
+      if (!mediaKeysEnabled()) return;
+      const barBeats = project?.transport.time_signature_num || 4;
+      if (action === 'play_pause') {
+        isPlaying ? pause() : void play();
+      } else if (action === 'stop') {
+        pause();
+        seek(0);
+      } else if (action === 'prev') {
+        seek(Math.max(0, currentBeat - barBeats));
+      } else if (action === 'next') {
+        seek(currentBeat + barBeats);
+      }
+    };
+
+    // 1. Electron focus-scoped hardware media keys (MediaPlayPause / MediaStop / Prev / Next)
+    const desktop = typeof window !== 'undefined' ? (window as any).aetherDesktop : null;
+    const unsubMedia = desktop?.onMediaCommand?.(handleMediaAction);
+
+    // 2. Navigator MediaSession metadata & OS transport controls
+    if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
+      try {
+        if (project) {
+          navigator.mediaSession.metadata = new MediaMetadata({
+            title: project.name || 'Untitled Session',
+            artist: 'Virgo DAW',
+            album: `${project.transport.bpm} BPM · ${project.transport.key} ${project.transport.scale}`,
+          });
+        }
+        navigator.mediaSession.playbackState = isPlaying ? 'playing' : 'paused';
+        navigator.mediaSession.setActionHandler('play', () => {
+          if (mediaKeysEnabled()) void play();
+        });
+        navigator.mediaSession.setActionHandler('pause', () => {
+          if (mediaKeysEnabled()) pause();
+        });
+        navigator.mediaSession.setActionHandler('stop', () => {
+          if (mediaKeysEnabled()) {
+            pause();
+            seek(0);
+          }
+        });
+        navigator.mediaSession.setActionHandler('previoustrack', () => handleMediaAction('prev'));
+        navigator.mediaSession.setActionHandler('nexttrack', () => handleMediaAction('next'));
+      } catch {
+        // ignore unsupported browser mediaSession handlers
+      }
+    }
+
+    return () => {
+      if (typeof unsubMedia === 'function') unsubMedia();
+    };
+  }, [isPlaying, play, pause, seek, currentBeat, project]);
+
   const workspaceRef = useRef<HTMLDivElement | null>(null);
 
   const startResize = (e: React.MouseEvent) => {

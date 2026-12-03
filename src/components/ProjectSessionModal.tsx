@@ -26,13 +26,38 @@ export const ProjectSessionModal: React.FC = () => {
   const [curTimeSigNum, setCurTimeSigNum] = useState(4);
   const [curLengthBars, setCurLengthBars] = useState(16);
 
-  // Create New Session state
+  // Create New Session state (initialized from Settings → New Session Defaults)
   const [name, setName] = useState('Untitled Session');
   const [styleTag, setStyleTag] = useState('Custom');
-  const [bpm, setBpm] = useState(115);
-  const [key, setKey] = useState('C');
-  const [scale, setScale] = useState('minor');
-  const [blankCanvas, setBlankCanvas] = useState(false);
+  const [bpm, setBpm] = useState(() => {
+    try {
+      const v = Number(localStorage.getItem('virgo_default_bpm') || '120');
+      return Number.isFinite(v) && v >= 40 && v <= 240 ? v : 120;
+    } catch {
+      return 120;
+    }
+  });
+  const [key, setKey] = useState(() => {
+    try {
+      return localStorage.getItem('virgo_default_key') || 'C';
+    } catch {
+      return 'C';
+    }
+  });
+  const [scale, setScale] = useState(() => {
+    try {
+      return localStorage.getItem('virgo_default_scale') || 'minor';
+    } catch {
+      return 'minor';
+    }
+  });
+  const [blankCanvas, setBlankCanvas] = useState(() => {
+    try {
+      return localStorage.getItem('virgo_default_blank_canvas') === 'on';
+    } catch {
+      return false;
+    }
+  });
   const [saved, setSaved] = useState<any[]>([]);
 
   useEffect(() => {

@@ -19,4 +19,9 @@ contextBridge.exposeInMainWorld('aetherDesktop', {
     ipcRenderer.on('window:maximized-changed', listener);
     return () => ipcRenderer.removeListener('window:maximized-changed', listener);
   },
+  onMediaCommand: (cb: (action: 'play_pause' | 'stop' | 'prev' | 'next') => void) => {
+    const listener = (_evt: Electron.IpcRendererEvent, action: 'play_pause' | 'stop' | 'prev' | 'next') => cb(action);
+    ipcRenderer.on('media:command', listener);
+    return () => ipcRenderer.removeListener('media:command', listener);
+  },
 });

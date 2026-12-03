@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, Menu, powerMonitor, screen, shell } from 'electron';
+import { app, BrowserWindow, globalShortcut, ipcMain, Menu, powerMonitor, screen, shell } from 'electron';
 import { ChildProcess, spawn } from 'child_process';
 import fs from 'fs';
 import http from 'http';
@@ -325,6 +325,42 @@ async function createWindow(): Promise<void> {
   mainWindow.on('close', () => {
     if (mainWindow) saveWindowState(mainWindow);
   });
+
+  // Register Windows hardware media keys ONLY while Virgo DAW is focused so we never hijack Spotify/browsers
+  const registerMediaKeys = () => {
+    if (SMOKE_TEST) return;
+    const bindings: Array<[string, string]> = [
+      ['MediaPlayPause', 'play_pause'],
+      ['MediaStop', 'stop'],
+      ['MediaPreviousTrack', 'prev'],
+      ['MediaNextTrack', 'next'],
+    ];
+    for (const [accel, action] of bindings) {
+      try {
+        if (!globalShortcut.isRegistered(accel)) {
+          globalShortcut.register(accel, () => {
+            if (mainWindow && !mainWindow.isDestroyed()) {
+              mainWindow.webContents.send('media:command', action);
+            }
+          });
+        }
+      } catch {
+        // ignore if OS/another app holds exclusive lock
+      }
+    }
+  };
+  const unregisterMediaKeys = () => {
+    for (const accel of ['MediaPlayPause', 'MediaStop', 'MediaPreviousTrack', 'MediaNextTrack']) {
+      try {
+        if (globalShortcut.isRegistered(accel)) globalShortcut.unregister(accel);
+      } catch {
+        // ignore
+      }
+    }
+  };
+  mainWindow.on('focus', registerMediaKeys);
+  mainWindow.on('blur', unregisterMediaKeys);
+  mainWindow.on('closed', unregisterMediaKeys);
 
   const runtimeErrors: string[] = [];
   mainWindow.webContents.on('console-message', (_e, level, message) => {

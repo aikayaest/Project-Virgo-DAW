@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { useDawStore, VirgoIconId, VirgoThemeId } from '../store/useDawStore';
 import { audioEngine } from '../audio/AudioEngine';
+import { NOTE_NAMES, SCALE_LABELS } from '../audio/musicTheory';
 import {
   eventToCombo,
   formatCombo,
@@ -87,10 +88,6 @@ export const ThemeSettingsModal: React.FC = () => {
     setTheme,
     iconId,
     setIconId,
-    helpTipsEnabled,
-    setHelpTipsEnabled,
-    uiMode,
-    setUiMode,
     notify,
   } = useDawStore();
 
@@ -105,7 +102,7 @@ export const ThemeSettingsModal: React.FC = () => {
   const [micRawMode, setMicRawMode] = useState<boolean>(() => audioEngine.getAudioPreferences().micRawMode);
   const [deviceStatus, setDeviceStatus] = useState<string>('');
   const [needsMicPerm, setNeedsMicPerm] = useState<boolean>(false);
-  const [appVersion, setAppVersion] = useState<string>('1.3.0');
+  const [appVersion, setAppVersion] = useState<string>('1.4.0');
   const [updateCheck, setUpdateCheck] = useState<{
     checking: boolean;
     latestVersion?: string;
@@ -118,7 +115,7 @@ export const ThemeSettingsModal: React.FC = () => {
   const [recordingAction, setRecordingAction] = useState<KeybindActionId | null>(null);
   const [keybindQuery, setKeybindQuery] = useState<string>('');
 
-  // General & Display Preferences
+  // Pro Studio General Preferences (Settings-only — no duplicate toolbar toggles)
   const [uiZoom, setUiZoom] = useState<number>(() => {
     try {
       const saved = Number(localStorage.getItem('virgo_ui_zoom') || '1');
@@ -127,11 +124,63 @@ export const ThemeSettingsModal: React.FC = () => {
       return 1;
     }
   });
-  const [followPlayhead, setFollowPlayhead] = useState<boolean>(() => {
+  const [mediaKeysEnabled, setMediaKeysEnabled] = useState<boolean>(() => {
     try {
-      return localStorage.getItem('virgo_follow_playhead') !== 'off';
+      return localStorage.getItem('virgo_media_keys_enabled') !== 'off';
     } catch {
       return true;
+    }
+  });
+  const [defaultBpm, setDefaultBpm] = useState<number>(() => {
+    try {
+      const v = Number(localStorage.getItem('virgo_default_bpm') || '120');
+      return Number.isFinite(v) && v >= 40 && v <= 240 ? v : 120;
+    } catch {
+      return 120;
+    }
+  });
+  const [defaultKey, setDefaultKey] = useState<string>(() => {
+    try {
+      return localStorage.getItem('virgo_default_key') || 'C';
+    } catch {
+      return 'C';
+    }
+  });
+  const [defaultScale, setDefaultScale] = useState<string>(() => {
+    try {
+      return localStorage.getItem('virgo_default_scale') || 'minor';
+    } catch {
+      return 'minor';
+    }
+  });
+  const [defaultBlankCanvas, setDefaultBlankCanvas] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('virgo_default_blank_canvas') === 'on';
+    } catch {
+      return false;
+    }
+  });
+  const [exportFmt, setExportFmt] = useState<'wav' | 'flac' | 'mp3'>(() => {
+    try {
+      const v = localStorage.getItem('virgo_exp_fmt');
+      return v === 'flac' || v === 'mp3' ? v : 'wav';
+    } catch {
+      return 'wav';
+    }
+  });
+  const [exportLufs, setExportLufs] = useState<string>(() => {
+    try {
+      return localStorage.getItem('virgo_exp_lufs') || '-14';
+    } catch {
+      return '-14';
+    }
+  });
+  const [countInBars, setCountInBars] = useState<number>(() => {
+    try {
+      const v = Number(localStorage.getItem('virgo_rec_count_in_bars') || '1');
+      return [0, 1, 2].includes(v) ? v : 1;
+    } catch {
+      return 1;
     }
   });
   const [autoSave, setAutoSave] = useState<boolean>(() => {
@@ -271,22 +320,22 @@ export const ThemeSettingsModal: React.FC = () => {
     desktop?.setZoomFactor?.(clamped);
   };
 
-  const toggleFollow = (next: boolean) => {
-    setFollowPlayhead(next);
+  const savePref = (key: string, val: string) => {
     try {
-      localStorage.setItem('virgo_follow_playhead', next ? 'on' : 'off');
+      localStorage.setItem(key, val);
     } catch {
       // ignore
     }
   };
 
+  const toggleMediaKeys = (next: boolean) => {
+    setMediaKeysEnabled(next);
+    savePref('virgo_media_keys_enabled', next ? 'on' : 'off');
+  };
+
   const toggleAutoSave = (next: boolean) => {
     setAutoSave(next);
-    try {
-      localStorage.setItem('virgo_autosave_enabled', next ? 'on' : 'off');
-    } catch {
-      // ignore
-    }
+    savePref('virgo_autosave_enabled', next ? 'on' : 'off');
   };
 
   const tabs: Array<{ id: SettingsTab; label: string; icon: React.ReactNode }> = [
@@ -504,7 +553,7 @@ export const ThemeSettingsModal: React.FC = () => {
                   <div>
                     <div className="font-semibold text-white">Interface Scale / UI Zoom</div>
                     <div className="text-[10.5px] text-[var(--v-muted)]">
-                      Great for 49&quot; ultrawide, 4K, or compact laptop displays.
+                      Calibrate workspace density for 49&quot; ultrawide, 4K, or compact laptop displays.
                     </div>
                   </div>
                   <div className="flex items-center gap-2">
@@ -532,66 +581,54 @@ export const ThemeSettingsModal: React.FC = () => {
                 </div>
               </div>
 
-              {/* Workspace Mode & Toggles */}
+              {/* Hardware Media Keys & Recording Count-In */}
               <div className="p-3.5 rounded-md virgo-bg border border-[var(--v-border)] space-y-3">
-                <div className="flex items-center justify-between gap-3">
-                  <div>
-                    <div className="font-semibold text-white">Active Workspace Mode</div>
-                    <div className="text-[10.5px] text-[var(--v-muted)]">
-                      Switch between Pro Studio (Timeline + Mixer + Piano Roll) and Play Mode.
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-1">
-                    <button
-                      onClick={() => setUiMode('pro')}
-                      className={`studio-btn ${uiMode === 'pro' ? 'studio-btn-active' : ''}`}
-                    >
-                      Pro Studio
-                    </button>
-                    <button
-                      onClick={() => setUiMode('play')}
-                      className={`studio-btn ${uiMode === 'play' ? 'studio-btn-active' : ''}`}
-                    >
-                      Play Mode
-                    </button>
-                  </div>
+                <div className="text-[10.5px] font-mono uppercase tracking-wider text-[var(--v-primary-green)]">
+                  Hardware &amp; Recording
                 </div>
 
-                <label className="flex items-center justify-between gap-3 pt-2 border-t border-[var(--v-border)]/60 cursor-pointer">
+                <label className="flex items-center justify-between gap-3 cursor-pointer">
                   <div>
-                    <div className="text-slate-200 font-medium">Auto-Follow Playhead</div>
+                    <div className="text-slate-200 font-medium">Keyboard Media Keys (Play / Pause / Stop / Skip)</div>
                     <div className="text-[10.5px] text-[var(--v-muted)]">
-                      Smoothly scroll the arrangement timeline to follow the playhead during playback.
+                      Routes your keyboard&apos;s hardware media keys to Virgo DAW while focused (never hijacks Spotify/browsers in background).
                     </div>
                   </div>
                   <input
                     type="checkbox"
-                    checked={followPlayhead}
-                    onChange={(e) => toggleFollow(e.target.checked)}
+                    checked={mediaKeysEnabled}
+                    onChange={(e) => toggleMediaKeys(e.target.checked)}
                     className="w-4 h-4 accent-emerald-400"
                   />
                 </label>
 
-                <label className="flex items-center justify-between gap-3 pt-2 border-t border-[var(--v-border)]/60 cursor-pointer">
+                <div className="flex items-center justify-between gap-3 pt-2 border-t border-[var(--v-border)]/60">
                   <div>
-                    <div className="text-slate-200 font-medium">Show &quot;?&quot; Hover Help Tips</div>
+                    <div className="text-slate-200 font-medium">Recording Count-In</div>
                     <div className="text-[10.5px] text-[var(--v-muted)]">
-                      Display interactive inline tooltips explaining DAW controls.
+                      Bars of metronome count-in before microphone capture starts.
                     </div>
                   </div>
-                  <input
-                    type="checkbox"
-                    checked={helpTipsEnabled}
-                    onChange={(e) => setHelpTipsEnabled(e.target.checked)}
-                    className="w-4 h-4 accent-emerald-400"
-                  />
-                </label>
+                  <select
+                    value={countInBars}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      setCountInBars(v);
+                      savePref('virgo_rec_count_in_bars', String(v));
+                    }}
+                    className="studio-input py-1 text-xs w-32"
+                  >
+                    <option value={0}>Off (Instant)</option>
+                    <option value={1}>1 Bar</option>
+                    <option value={2}>2 Bars</option>
+                  </select>
+                </div>
 
                 <label className="flex items-center justify-between gap-3 pt-2 border-t border-[var(--v-border)]/60 cursor-pointer">
                   <div>
                     <div className="text-slate-200 font-medium">Auto-Save Session Changes</div>
                     <div className="text-[10.5px] text-[var(--v-muted)]">
-                      Keep project edits persisted automatically to your local projects folder.
+                      Automatically persist project edits to your local projects folder.
                     </div>
                   </div>
                   <input
@@ -601,6 +638,112 @@ export const ThemeSettingsModal: React.FC = () => {
                     className="w-4 h-4 accent-emerald-400"
                   />
                 </label>
+              </div>
+
+              {/* Default New Session & Mastering Export Preferences */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="p-3.5 rounded-md virgo-bg border border-[var(--v-border)] space-y-2.5">
+                  <div className="text-[10.5px] font-mono uppercase tracking-wider text-[var(--v-primary-yellow)]">
+                    New Session Defaults
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    <div>
+                      <div className="text-[10px] text-[var(--v-muted)] mb-1">BPM</div>
+                      <input
+                        type="number"
+                        min={40}
+                        max={240}
+                        value={defaultBpm}
+                        onChange={(e) => {
+                          const v = Math.max(40, Math.min(240, Number(e.target.value) || 120));
+                          setDefaultBpm(v);
+                          savePref('virgo_default_bpm', String(v));
+                        }}
+                        className="studio-input w-full py-1 font-mono"
+                      />
+                    </div>
+                    <div>
+                      <div className="text-[10px] text-[var(--v-muted)] mb-1">Key</div>
+                      <select
+                        value={defaultKey}
+                        onChange={(e) => {
+                          setDefaultKey(e.target.value);
+                          savePref('virgo_default_key', e.target.value);
+                        }}
+                        className="studio-input w-full py-1"
+                      >
+                        {NOTE_NAMES.map((k) => (
+                          <option key={k} value={k}>{k}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <div className="text-[10px] text-[var(--v-muted)] mb-1">Scale</div>
+                      <select
+                        value={defaultScale}
+                        onChange={(e) => {
+                          setDefaultScale(e.target.value);
+                          savePref('virgo_default_scale', e.target.value);
+                        }}
+                        className="studio-input w-full py-1"
+                      >
+                        {Object.entries(SCALE_LABELS).map(([k, lbl]) => (
+                          <option key={k} value={k}>{lbl}</option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                  <label className="flex items-center gap-2 pt-1 cursor-pointer text-[11px] text-slate-200">
+                    <input
+                      type="checkbox"
+                      checked={defaultBlankCanvas}
+                      onChange={(e) => {
+                        setDefaultBlankCanvas(e.target.checked);
+                        savePref('virgo_default_blank_canvas', e.target.checked ? 'on' : 'off');
+                      }}
+                      className="w-3.5 h-3.5 accent-emerald-400"
+                    />
+                    <span>Default to Blank Canvas (0 tracks)</span>
+                  </label>
+                </div>
+
+                <div className="p-3.5 rounded-md virgo-bg border border-[var(--v-border)] space-y-2.5">
+                  <div className="text-[10.5px] font-mono uppercase tracking-wider text-[var(--v-support-pink)]">
+                    Default Mastering Export
+                  </div>
+                  <div>
+                    <div className="text-[10px] text-[var(--v-muted)] mb-1">Audio Format</div>
+                    <select
+                      value={exportFmt}
+                      onChange={(e) => {
+                        const v = e.target.value as 'wav' | 'flac' | 'mp3';
+                        setExportFmt(v);
+                        savePref('virgo_exp_fmt', v);
+                      }}
+                      className="studio-input w-full py-1"
+                    >
+                      <option value="wav">24-bit Studio WAV</option>
+                      <option value="flac">Lossless FLAC</option>
+                      <option value="mp3">320kbps MP3</option>
+                    </select>
+                  </div>
+                  <div>
+                    <div className="text-[10px] text-[var(--v-muted)] mb-1">Loudness Target (LUFS)</div>
+                    <select
+                      value={exportLufs}
+                      onChange={(e) => {
+                        setExportLufs(e.target.value);
+                        savePref('virgo_exp_lufs', e.target.value);
+                      }}
+                      className="studio-input w-full py-1"
+                    >
+                      <option value="-14">-14 LUFS (Spotify / YouTube Streaming)</option>
+                      <option value="-10.6">-10.6 LUFS (Loud / Nightcore / Club)</option>
+                      <option value="-16">-16 LUFS (Apple / Podcast)</option>
+                      <option value="-23">-23 LUFS (Broadcast EBU R128)</option>
+                    </select>
+                  </div>
+                </div>
               </div>
             </div>
           )}
