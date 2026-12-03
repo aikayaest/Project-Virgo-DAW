@@ -1,11 +1,13 @@
-// Virgo DAW — Sandboxed Play Mode Live Jam Engine
-// Free-form, zero-genre-lock sound building blocks: mix and match ANY BPM, Key,
-// 13 Scales, 8 Drum Kits, 10 Chord Sounds, 5 Bass Voices, 10 Progressions, and 10 Melody Sounds!
+// Virgo DAW — Play Mode Sketch & Learning Engine
+// Multi-bar (1, 2, 4, or 8 bars) real-time playback engine for custom chord progressions,
+// editable multi-bar drum patterns, basslines, and live-recorded or step-edited MIDI melodies.
 
 import { audioEngine } from './AudioEngine';
-import { keyToPitchClass, SCALES } from './musicTheory';
+import { keyToPitchClass, NOTE_NAMES, SCALES } from './musicTheory';
 
-export type JamLayerId = 'drums' | 'bass' | 'chords' | 'arp' | 'melody';
+export type SketchTrackId = 'drums' | 'bass' | 'chords' | 'melody';
+export type ChordRhythmMode = 'sustain' | 'pulse' | 'arp' | 'syncopated';
+export type BassRhythmMode = 'root_whole' | 'octave_groove' | 'eighth_drive' | 'off';
 
 export type ChordSoundId =
   | 'piano'
@@ -13,209 +15,241 @@ export type ChordSoundId =
   | 'nylon_guitar'
   | 'steel_guitar'
   | 'clean_guitar'
-  | 'rock_guitar'
   | 'strings'
   | 'choir'
-  | 'brass'
   | 'analog_synth';
 
 export type BassSoundId =
   | 'analog_saw'
   | 'sub_808'
-  | 'acid_pluck'
   | 'electric_bass'
-  | 'rock_grit';
+  | 'acid_pluck';
 
 export type MelodyInstrumentId =
-  | 'synth_lead'
   | 'piano'
   | 'rhodes'
-  | 'steel_guitar'
+  | 'synth_lead'
   | 'nylon_guitar'
+  | 'steel_guitar'
   | 'clean_guitar'
   | 'strings'
-  | 'choir'
-  | 'brass'
   | 'pluck_harp'
   | 'glass_bell';
 
-export interface ChordProgressionSpec {
-  id: string;
-  name: string;
-  roots: [number, number, number, number]; // semitone offsets from key root
-  qualities: ['maj' | 'min', 'maj' | 'min', 'maj' | 'min', 'maj' | 'min'];
-}
-
-export const CHORD_PROGRESSIONS: ChordProgressionSpec[] = [
-  { id: 'emotional_minor', name: 'Emotional (i - VI - III - VII)', roots: [0, 8, 3, 10], qualities: ['min', 'maj', 'maj', 'maj'] },
-  { id: 'bright_pop', name: 'Classic Anthem (I - V - vi - IV)', roots: [0, 7, 9, 5], qualities: ['maj', 'maj', 'min', 'maj'] },
-  { id: 'jazz_neosoul', name: 'Neo-Soul / Jazz (ii - V - I - vi)', roots: [2, 7, 0, 9], qualities: ['min', 'maj', 'maj', 'min'] },
-  { id: 'chill_dorian', name: 'Smooth Dorian (i - IV - VII - v)', roots: [0, 5, 10, 7], qualities: ['min', 'maj', 'maj', 'min'] },
-  { id: 'anime_lift', name: 'Uplifting Anime (IV - V - iii - vi)', roots: [5, 7, 4, 9], qualities: ['maj', 'maj', 'min', 'min'] },
-  { id: 'dark_phrygian', name: 'Dark Tension (i - bII - VII - i)', roots: [0, 1, 10, 0], qualities: ['min', 'maj', 'maj', 'min'] },
-  { id: 'rock_drive', name: 'Driving Power (I - bVII - IV - I)', roots: [0, 10, 5, 0], qualities: ['maj', 'maj', 'maj', 'maj'] },
-  { id: 'dreamy_float', name: 'Dreamy Float (I - IV - ii - V)', roots: [0, 5, 2, 7], qualities: ['maj', 'maj', 'min', 'maj'] },
-  { id: 'cinematic_epic', name: 'Epic Heroic (i - III - VII - VI)', roots: [0, 3, 10, 8], qualities: ['min', 'maj', 'maj', 'maj'] },
-  { id: 'blues_groove', name: 'Groovy Bounce (i - IV - i - V)', roots: [0, 5, 0, 7], qualities: ['min', 'maj', 'min', 'maj'] },
-];
-
 export const DRUM_KIT_OPTIONS: Array<{ id: string; label: string }> = [
-  { id: 'synthpop_80s', label: 'Retro 80s Electronic' },
-  { id: 'trap_808', label: '808 Trap / Hip-Hop' },
-  { id: 'house_electronic', label: 'Club 909 Electronic' },
-  { id: 'chill_lofi', label: 'Dusty Lo-Fi' },
-  { id: 'folk_acoustic', label: 'Acoustic / Folk' },
-  { id: 'jazz_brush', label: 'Jazz / Neo-Soul Brush' },
-  { id: 'rock_studio', label: 'Live Studio Rock' },
-  { id: 'cinematic_impacts', label: 'Taiko & Impacts' },
+  { id: 'rock_studio', label: 'Acoustic Studio Kit' },
+  { id: 'chill_lofi', label: 'Warm Lo-Fi Kit' },
+  { id: 'synthpop_80s', label: '80s Electronic Kit' },
+  { id: 'trap_808', label: '808 Hip-Hop Kit' },
+  { id: 'house_electronic', label: 'Club 909 Kit' },
+  { id: 'folk_acoustic', label: 'Folk / Indie Kit' },
+  { id: 'jazz_brush', label: 'Jazz Brush Kit' },
+  { id: 'cinematic_impacts', label: 'Cinematic Percussion' },
 ];
 
 export const CHORD_SOUND_OPTIONS: Array<{ id: ChordSoundId; label: string; sf2Prog: number | null }> = [
   { id: 'piano', label: 'Acoustic Piano', sf2Prog: 0 },
-  { id: 'rhodes', label: 'Electric Rhodes', sf2Prog: 4 },
+  { id: 'rhodes', label: 'Electric Piano (Rhodes)', sf2Prog: 4 },
   { id: 'nylon_guitar', label: 'Nylon Guitar', sf2Prog: 24 },
-  { id: 'steel_guitar', label: 'Steel Guitar', sf2Prog: 25 },
+  { id: 'steel_guitar', label: 'Acoustic Steel Guitar', sf2Prog: 25 },
   { id: 'clean_guitar', label: 'Clean Electric Guitar', sf2Prog: 27 },
-  { id: 'rock_guitar', label: 'Overdriven Guitar', sf2Prog: 30 },
-  { id: 'strings', label: 'Warm String Ensemble', sf2Prog: 48 },
-  { id: 'choir', label: 'Ethereal Choir', sf2Prog: 52 },
-  { id: 'brass', label: 'Brass Section', sf2Prog: 61 },
+  { id: 'strings', label: 'String Ensemble', sf2Prog: 48 },
+  { id: 'choir', label: 'Vocal Pad / Choir', sf2Prog: 52 },
   { id: 'analog_synth', label: 'Warm Analog Synth', sf2Prog: null },
 ];
 
 export const BASS_SOUND_OPTIONS: Array<{ id: BassSoundId; label: string }> = [
+  { id: 'electric_bass', label: 'Fingered Electric Bass' },
   { id: 'analog_saw', label: 'Analog Synth Bass' },
   { id: 'sub_808', label: 'Deep 808 Sub' },
-  { id: 'acid_pluck', label: 'Acid / Funk Pluck' },
-  { id: 'electric_bass', label: 'Fingered Electric Bass' },
-  { id: 'rock_grit', label: 'Gritty Overdrive Bass' },
+  { id: 'acid_pluck', label: 'Plucked Funk Bass' },
 ];
 
 export const MELODY_SOUND_OPTIONS: Array<{ id: MelodyInstrumentId; label: string; sf2Prog: number | null }> = [
-  { id: 'synth_lead', label: 'Bright Synth Lead', sf2Prog: null },
   { id: 'piano', label: 'Acoustic Piano', sf2Prog: 0 },
-  { id: 'rhodes', label: 'Electric Rhodes', sf2Prog: 4 },
-  { id: 'steel_guitar', label: 'Steel Guitar', sf2Prog: 25 },
+  { id: 'rhodes', label: 'Electric Piano', sf2Prog: 4 },
+  { id: 'synth_lead', label: 'Analog Synth Lead', sf2Prog: null },
   { id: 'nylon_guitar', label: 'Nylon Guitar', sf2Prog: 24 },
+  { id: 'steel_guitar', label: 'Steel Guitar', sf2Prog: 25 },
   { id: 'clean_guitar', label: 'Clean Electric Guitar', sf2Prog: 27 },
   { id: 'strings', label: 'Warm Strings', sf2Prog: 48 },
-  { id: 'choir', label: 'Ethereal Choir', sf2Prog: 52 },
-  { id: 'brass', label: 'Brass Lead', sf2Prog: 61 },
-  { id: 'pluck_harp', label: 'Pluck Harp', sf2Prog: null },
-  { id: 'glass_bell', label: 'Crystal Bell', sf2Prog: null },
+  { id: 'pluck_harp', label: 'Plucked Harp', sf2Prog: null },
+  { id: 'glass_bell', label: 'Bell / Celesta', sf2Prog: null },
 ];
 
-export interface JamLayerState {
-  active: boolean;
-  solo: boolean;
-  pattern: 0 | 1 | 2; // A, B, C
-  volume: number;
+export interface DiatonicChord {
+  degreeIndex: number; // 0..6
+  roman: string;
+  name: string;
+  quality: 'maj' | 'min' | 'dim';
+  rootPc: number;
+  pitches: number[]; // MIDI notes around C3-C4
+  feelEn: string;
+  feelTr: string;
 }
 
-export interface LiveMidiHit {
+export interface SketchMidiNote {
   id: string;
-  step16: number; // 0..15
+  step: number; // 0 .. (bars * 16 - 1)
+  durationSteps: number; // e.g. 2 = eighth note, 4 = quarter note
   pitch: number;
   velocity: number;
-  kind: 'melody' | 'chord';
-  pitches?: number[];
 }
 
-export interface JamState {
-  styleLabel: string;
+export interface SketchTrackMix {
+  active: boolean;
+  solo: boolean;
+  volume: number; // 0..1
+}
+
+export interface SketchState {
   bpm: number;
   key: string;
   scale: string;
+  bars: 1 | 2 | 4 | 8;
   drumKit: string;
   chordSound: ChordSoundId;
+  chordRhythm: ChordRhythmMode;
   bassSound: BassSoundId;
-  progressionId: string;
-  energy: number; // 0..1 (Chill -> Hype)
+  bassRhythm: BassRhythmMode;
   melodyInstrument: MelodyInstrumentId;
-  layers: Record<JamLayerId, JamLayerState>;
-  melodyGrid: boolean[][];
-  miniBeatGrid: boolean[][];
-  useMiniBeat: boolean;
-  liveMidiHits: LiveMidiHit[];
+  // One chord degree index (0..6) per bar, or null for rest
+  barChords: Array<number | null>;
+  // 4 drum lanes (0=Kick, 1=Snare, 2=Hi-Hat, 3=Clap) x (bars * 16) steps
+  drumGrid: boolean[][];
+  // Real multi-bar MIDI notes (played live or drawn)
+  melodyNotes: SketchMidiNote[];
+  mix: Record<SketchTrackId, SketchTrackMix>;
 }
 
-// 3 drum patterns (16 steps)
-const DRUM_PATTERNS: Array<{ kick: number[]; snare: number[]; chh: number[]; ohh: number[]; clap: number[] }> = [
-  { kick: [0, 4, 8, 12], snare: [4, 12], chh: [0, 2, 4, 6, 8, 10, 12, 14], ohh: [14], clap: [4, 12] },
-  { kick: [0, 3, 6, 10, 12], snare: [4, 12], chh: [0, 2, 4, 6, 8, 9, 10, 12, 14, 15], ohh: [6, 14], clap: [12] },
-  { kick: [0, 6, 10], snare: [8], chh: [0, 2, 4, 6, 8, 10, 12, 14], ohh: [14], clap: [8, 15] },
-];
+/** Build the 7 diatonic triads of any Key + Scale so beginners see real chord names & functions. */
+export function getDiatonicChords(key: string, scale: string): DiatonicChord[] {
+  const rootPc = keyToPitchClass(key);
+  const rawScale = SCALES[scale] || SCALES.minor;
+  // Use up to 7 scale degrees (pad pentatonic/blues gracefully if fewer than 7)
+  const degs = rawScale.length >= 7 ? rawScale.slice(0, 7) : [...rawScale, ...rawScale.map((x) => x + 12)].slice(0, 7);
+  const isMinorLike = scale.includes('minor') || scale === 'dorian' || scale === 'phrygian' || scale === 'aeolian';
 
-export function getScaleNotesForBlocks(key: string, scale: string): number[] {
-  const root = 60 + keyToPitchClass(key);
-  const ivs = SCALES[scale] || SCALES.minor;
-  const out: number[] = [];
-  for (let oct = 0; oct < 3 && out.length < 8; oct++) {
-    for (const iv of ivs) {
-      if (out.length < 8) out.push(root + oct * 12 + iv);
+  const feelsEn = isMinorLike
+    ? ['Home / Root', 'Tense / Passing', 'Bright Lift', 'Deep / Emotional', 'Dramatic Pull', 'Warm / Hopeful', 'Open Resolve']
+    : ['Home / Tonic', 'Gentle / Pre-Dom', 'Dreamy / Soft', 'Warm / Uplifting', 'Strong Pull', 'Emotional Relative', 'Leading Tension'];
+  const feelsTr = isMinorLike
+    ? ['Ana Merkez (Kök)', 'Gerilimli Geçiş', 'Aydınlık Açılım', 'Derin / Duygusal', 'Dramatik Çekim', 'Sıcak / Umutlu', 'Açık Çözülüm']
+    : ['Ana Merkez (Kök)', 'Yumuşak Geçiş', 'Hafif / Düşsel', 'Sıcak / Yükselen', 'Güçlü Çekim', 'Duygusal İlgi', 'Çözülme Gerilimi'];
+  const romanBase = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII'];
+
+  return degs.map((degSemis, idx) => {
+    const r = 48 + rootPc + degSemis;
+    const thirdSemi = degs[(idx + 2) % degs.length] + (idx + 2 >= degs.length ? 12 : 0) - degSemis;
+    const fifthSemi = degs[(idx + 4) % degs.length] + (idx + 4 >= degs.length ? 12 : 0) - degSemis;
+    let quality: 'maj' | 'min' | 'dim' = 'maj';
+    if (thirdSemi <= 3 && fifthSemi <= 6) quality = 'dim';
+    else if (thirdSemi <= 3) quality = 'min';
+
+    const pc = (rootPc + degSemis) % 12;
+    const noteName = NOTE_NAMES[pc];
+    const suffix = quality === 'min' ? 'm' : quality === 'dim' ? 'dim' : '';
+    const roman = quality === 'min' ? romanBase[idx].toLowerCase() : quality === 'dim' ? `${romanBase[idx].toLowerCase()}°` : romanBase[idx];
+
+    return {
+      degreeIndex: idx,
+      roman,
+      name: `${noteName}${suffix}`,
+      quality,
+      rootPc: pc,
+      pitches: [r, r + thirdSemi, r + fifthSemi, r + 12],
+      feelEn: feelsEn[idx] || 'Chord',
+      feelTr: feelsTr[idx] || 'Akor',
+    };
+  });
+}
+
+export function createDrumGrid(bars: number, template: 'pop' | 'four_floor' | 'hiphop' | 'empty' = 'pop'): boolean[][] {
+  const totalSteps = bars * 16;
+  const g = Array.from({ length: 4 }, () => Array(totalSteps).fill(false));
+  if (template === 'empty') return g;
+  for (let b = 0; b < bars; b++) {
+    const off = b * 16;
+    if (template === 'four_floor') {
+      [0, 4, 8, 12].forEach((s) => (g[0][off + s] = true));
+      [4, 12].forEach((s) => (g[1][off + s] = true));
+      [2, 6, 10, 14].forEach((s) => (g[2][off + s] = true));
+      [4, 12].forEach((s) => (g[3][off + s] = true));
+    } else if (template === 'hiphop') {
+      [0, 7, 10].forEach((s) => (g[0][off + s] = true));
+      [4, 12].forEach((s) => (g[1][off + s] = true));
+      [0, 2, 4, 6, 8, 10, 12, 14].forEach((s) => (g[2][off + s] = true));
+    } else {
+      // Classic Pop / Rock groove
+      [0, 8, 10].forEach((s) => (g[0][off + s] = true));
+      [4, 12].forEach((s) => (g[1][off + s] = true));
+      [0, 2, 4, 6, 8, 10, 12, 14].forEach((s) => (g[2][off + s] = true));
     }
   }
-  return out.reverse(); // row 0 = highest pitch
-}
-
-export function createStarterMelodyGrid(): boolean[][] {
-  const g = Array.from({ length: 8 }, () => Array(16).fill(false));
-  const coords: Array<[number, number]> = [
-    [5, 0], [3, 2], [2, 4], [1, 6], [2, 8], [3, 10], [4, 12], [2, 14],
-  ];
-  for (const [r, c] of coords) g[r][c] = true;
   return g;
 }
 
-export function createStarterMiniBeat(): boolean[][] {
-  const g = Array.from({ length: 3 }, () => Array(16).fill(false));
-  [0, 4, 8, 12].forEach((s) => (g[0][s] = true));
-  [4, 12].forEach((s) => (g[1][s] = true));
-  [0, 2, 4, 6, 8, 10, 12, 14].forEach((s) => (g[2][s] = true));
-  return g;
+export function resizeSketchBars(state: SketchState, newBars: 1 | 2 | 4 | 8): SketchState {
+  const oldBars = state.bars;
+  const newSteps = newBars * 16;
+
+  // Tile or slice barChords cleanly
+  const barChords: Array<number | null> = Array.from({ length: newBars }, (_, i) => {
+    if (i < state.barChords.length) return state.barChords[i];
+    return state.barChords[i % Math.max(1, state.barChords.length)] ?? 0;
+  });
+
+  // Tile or slice drumGrid cleanly
+  const oldSteps = oldBars * 16;
+  const drumGrid = state.drumGrid.map((row) =>
+    Array.from({ length: newSteps }, (_, s) => row[s % Math.max(1, oldSteps)] ?? false)
+  );
+
+  // Keep melody notes within range
+  const melodyNotes = state.melodyNotes.filter((n) => n.step < newSteps);
+
+  return { ...state, bars: newBars, barChords, drumGrid, melodyNotes };
 }
 
-export function createDefaultJamState(): JamState {
+export function createDefaultSketchState(): SketchState {
   return {
-    styleLabel: 'Custom Mix',
-    bpm: 118,
+    bpm: 112,
     key: 'C',
     scale: 'minor',
-    drumKit: 'synthpop_80s',
-    chordSound: 'rhodes',
-    bassSound: 'analog_saw',
-    progressionId: 'emotional_minor',
-    energy: 0.62,
-    melodyInstrument: 'synth_lead',
-    layers: {
-      drums: { active: true, solo: false, pattern: 0, volume: 0.88 },
-      bass: { active: true, solo: false, pattern: 0, volume: 0.82 },
-      chords: { active: true, solo: false, pattern: 0, volume: 0.72 },
-      arp: { active: false, solo: false, pattern: 0, volume: 0.65 },
-      melody: { active: true, solo: false, pattern: 0, volume: 0.78 },
+    bars: 4,
+    drumKit: 'rock_studio',
+    chordSound: 'piano',
+    chordRhythm: 'sustain',
+    bassSound: 'electric_bass',
+    bassRhythm: 'root_whole',
+    melodyInstrument: 'piano',
+    barChords: [0, 5, 2, 6], // i - VI - III - VII across 4 bars
+    drumGrid: createDrumGrid(4, 'pop'),
+    melodyNotes: [],
+    mix: {
+      drums: { active: true, solo: false, volume: 0.85 },
+      bass: { active: true, solo: false, volume: 0.8 },
+      chords: { active: true, solo: false, volume: 0.72 },
+      melody: { active: true, solo: false, volume: 0.82 },
     },
-    melodyGrid: createStarterMelodyGrid(),
-    miniBeatGrid: createStarterMiniBeat(),
-    useMiniBeat: false,
-    liveMidiHits: [],
   };
 }
 
-class VirgoJamEngine {
+class VirgoSketchEngine {
   private isRunning = false;
   private timer: number | null = null;
   private step = 0;
   private nextStepTime = 0;
-  private state: JamState = createDefaultJamState();
+  private state: SketchState = createDefaultSketchState();
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
 
-  public onStep?: (step16: number, barIndex: number) => void;
+  public onStep?: (globalStep: number) => void;
 
-  public updateState(state: JamState) {
+  public updateState(state: SketchState) {
     this.state = state;
     if (this.isRunning) {
-      this.preloadKit(state.drumKit);
+      void this.preloadKit(state.drumKit);
     }
   }
 
@@ -235,23 +269,23 @@ class VirgoJamEngine {
   }
 
   private async preloadKit(kit: string) {
-    const keys = ['kick', 'snare', 'chh', 'ohh', 'clap', 'tom', 'perc', 'crash'];
+    const keys = ['kick', 'snare', 'chh', 'clap'];
     await Promise.allSettled([
       ...keys.map((k) => audioEngine.loadAudioBuffer(`assets/samples/kits/${kit}/${k}.wav`)),
       audioEngine.loadSF2('assets/soundfonts/AetherStudio_GM_Starter.sf2'),
     ]);
   }
 
-  public async start(state: JamState) {
+  public async start(state: SketchState, startAtStep = 0) {
     this.state = state;
     const { ctx } = await this.ensureBus();
     await this.preloadKit(state.drumKit);
 
     this.isRunning = true;
-    this.step = 0;
-    this.nextStepTime = ctx.currentTime + 0.04;
+    this.step = startAtStep % (state.bars * 16);
+    this.nextStepTime = ctx.currentTime + 0.03;
     if (this.timer !== null) window.clearInterval(this.timer);
-    this.timer = window.setInterval(() => this.tick(), 22);
+    this.timer = window.setInterval(() => this.tick(), 20);
     this.tick();
   }
 
@@ -262,134 +296,89 @@ class VirgoJamEngine {
       this.timer = null;
     }
     this.step = 0;
-    this.onStep?.(-1, 0);
+    this.onStep?.(-1);
   }
 
   private tick() {
     if (!this.isRunning || !this.ctx) return;
+    const totalSteps = Math.max(16, this.state.bars * 16);
     const stepDur = 60 / Math.max(40, this.state.bpm) / 4;
     while (this.nextStepTime < this.ctx.currentTime + 0.1) {
-      const s64 = this.step % 64;
-      const s16 = s64 % 16;
-      const bar = Math.floor(s64 / 16);
-      this.scheduleStep(s16, bar, this.nextStepTime, stepDur);
-      const uiStep = s16;
-      const uiBar = bar;
+      const globalStep = this.step % totalSteps;
+      this.scheduleStep(globalStep, this.nextStepTime, stepDur);
+      const uiStep = globalStep;
       const delayMs = Math.max(0, (this.nextStepTime - this.ctx.currentTime) * 1000);
       window.setTimeout(() => {
-        if (this.isRunning) this.onStep?.(uiStep, uiBar);
+        if (this.isRunning) this.onStep?.(uiStep);
       }, delayMs);
       this.nextStepTime += stepDur;
       this.step++;
     }
   }
 
-  private isLayerAudible(id: JamLayerId): boolean {
-    const anySolo = Object.values(this.state.layers).some((l) => l.solo);
-    const l = this.state.layers[id];
-    return l.active && (!anySolo || l.solo);
+  private isAudible(id: SketchTrackId): boolean {
+    const anySolo = Object.values(this.state.mix).some((m) => m.solo);
+    const m = this.state.mix[id];
+    return m.active && (!anySolo || m.solo);
   }
 
-  private getProgression(): ChordProgressionSpec {
-    return (
-      CHORD_PROGRESSIONS.find((p) => p.id === this.state.progressionId) ||
-      CHORD_PROGRESSIONS[0]
-    );
-  }
+  private scheduleStep(globalStep: number, when: number, stepDur: number) {
+    const barIdx = Math.floor(globalStep / 16);
+    const stepInBar = globalStep % 16;
+    const diatonic = getDiatonicChords(this.state.key, this.state.scale);
+    const deg = this.state.barChords[barIdx];
+    const activeChord = deg !== null && deg !== undefined ? diatonic[deg % diatonic.length] : null;
 
-  private scheduleStep(s16: number, bar: number, when: number, stepDur: number) {
-    const prog = this.getProgression();
-    const rootBase = 48 + keyToPitchClass(this.state.key);
-    const chordRoot = rootBase + prog.roots[bar % 4];
-    const chordQual = prog.qualities[bar % 4];
-    const chordPitches =
-      chordQual === 'min'
-        ? [chordRoot, chordRoot + 3, chordRoot + 7, chordRoot + 12]
-        : [chordRoot, chordRoot + 4, chordRoot + 7, chordRoot + 12];
-    const energy = this.state.energy;
-    const kit = this.state.drumKit;
-
-    // 1. Drums Layer
-    if (this.isLayerAudible('drums')) {
-      const vol = this.state.layers.drums.volume;
-      if (this.state.useMiniBeat) {
-        if (this.state.miniBeatGrid[0]?.[s16]) this.fireDrum(kit, 'kick', 115 * vol, when);
-        if (this.state.miniBeatGrid[1]?.[s16]) this.fireDrum(kit, 'snare', 110 * vol, when);
-        if (this.state.miniBeatGrid[2]?.[s16]) this.fireDrum(kit, 'chh', 84 * vol, when);
-      } else {
-        const pat = DRUM_PATTERNS[this.state.layers.drums.pattern];
-        if (pat.kick.includes(s16)) this.fireDrum(kit, 'kick', 116 * vol, when);
-        if (energy > 0.72 && s16 === 14 && bar === 3) this.fireDrum(kit, 'kick', 98 * vol, when);
-        if (pat.snare.includes(s16)) this.fireDrum(kit, 'snare', 112 * vol, when);
-        if (pat.clap.includes(s16) && energy > 0.35) this.fireDrum(kit, 'clap', 84 * vol, when);
-        if (pat.chh.includes(s16) || (energy > 0.78 && s16 % 2 === 1)) {
-          this.fireDrum(kit, 'chh', (s16 % 4 === 0 ? 84 : 62) * vol, when);
-        }
-        if (pat.ohh.includes(s16) && energy > 0.45) this.fireDrum(kit, 'ohh', 78 * vol, when);
-        if (bar === 0 && s16 === 0 && energy > 0.6) this.fireDrum(kit, 'crash', 72 * vol, when);
-      }
-    }
-
-    // 2. Bass Layer
-    if (this.isLayerAudible('bass')) {
-      const pat = this.state.layers.bass.pattern;
-      const vol = this.state.layers.bass.volume;
-      let bassPitch = chordRoot - 12;
-      while (bassPitch < 32) bassPitch += 12;
-      const hit =
-        pat === 0
-          ? s16 % 4 === 0 || (energy > 0.6 && s16 % 2 === 0)
-          : pat === 1
-          ? [0, 3, 6, 8, 10, 14].includes(s16)
-          : [0, 2, 4, 6, 8, 10, 12, 14].includes(s16);
-      if (hit) {
-        const octJump = pat === 1 && (s16 === 6 || s16 === 14) ? 12 : 0;
-        this.playBassVoice(bassPitch + octJump, when, stepDur * (pat === 2 ? 1.4 : 2.3), 0.3 * vol, energy);
-      }
-    }
-
-    // 3. Chords Layer
-    if (this.isLayerAudible('chords')) {
-      const pat = this.state.layers.chords.pattern;
-      const vol = this.state.layers.chords.volume;
-      const shouldHit =
-        pat === 0 ? s16 === 0 : pat === 1 ? s16 === 0 || s16 === 6 || s16 === 10 : s16 % 4 === 0;
-      if (shouldHit) {
-        const dur = pat === 0 ? stepDur * 15 : pat === 1 ? stepDur * 4.5 : stepDur * 3.2;
-        this.playChordVoices(chordPitches, when, dur, 0.22 * vol, energy);
-      }
-    }
-
-    // 4. Arp / Pluck Layer
-    if (this.isLayerAudible('arp')) {
-      const pat = this.state.layers.arp.pattern;
-      const vol = this.state.layers.arp.volume;
-      const stride = pat === 2 && energy > 0.55 ? 1 : 2;
-      if (s16 % stride === 0) {
-        const idx = Math.floor(s16 / stride);
-        const order = pat === 1 ? [3, 2, 1, 0] : [0, 1, 2, 3, 2, 1];
-        const p = chordPitches[order[idx % order.length]] + 12;
-        this.playSynthTone(p, when, stepDur * 1.6, 'triangle', 2200 + energy * 3200, 0.2 * vol);
-      }
-    }
-
-    // 5. Melody Blocks + Live Recorded MIDI Loop Layer
-    if (this.isLayerAudible('melody')) {
-      const vol = this.state.layers.melody.volume;
-      const scalePitches = getScaleNotesForBlocks(this.state.key, this.state.scale);
-      for (let r = 0; r < 8; r++) {
-        if (this.state.melodyGrid[r]?.[s16]) {
-          this.playMelodyVoice(scalePitches[r], when, stepDur * 1.9, 0.26 * vol);
+    // 1. Drums (exact user-edited grid across all bars!)
+    if (this.isAudible('drums')) {
+      const vol = this.state.mix.drums.volume;
+      const keys = ['kick', 'snare', 'chh', 'clap'];
+      const vels = [118, 110, 80, 96];
+      for (let lane = 0; lane < 4; lane++) {
+        if (this.state.drumGrid[lane]?.[globalStep]) {
+          void this.fireDrum(this.state.drumKit, keys[lane], vels[lane] * vol, when);
         }
       }
-      // Replay live-recorded piano / pad MIDI hits quantized cleanly to the 16-step loop!
-      for (const hit of this.state.liveMidiHits || []) {
-        if (hit.step16 === s16) {
-          if (hit.kind === 'chord' && hit.pitches && hit.pitches.length > 0) {
-            this.playChordVoices(hit.pitches, when, stepDur * 3.5, 0.22 * vol, energy);
-          } else {
-            this.playMelodyVoice(hit.pitch, when, stepDur * 2.2, 0.28 * vol * (hit.velocity / 127));
-          }
+    }
+
+    // 2. Chords (exact user-chosen chord per bar + voicing rhythm)
+    if (this.isAudible('chords') && activeChord) {
+      const vol = this.state.mix.chords.volume;
+      const mode = this.state.chordRhythm;
+      if (mode === 'sustain' && stepInBar === 0) {
+        void this.playChordVoices(activeChord.pitches, when, stepDur * 15.2, 0.24 * vol);
+      } else if (mode === 'pulse' && stepInBar % 4 === 0) {
+        void this.playChordVoices(activeChord.pitches, when, stepDur * 3.4, 0.22 * vol);
+      } else if (mode === 'syncopated' && (stepInBar === 0 || stepInBar === 6 || stepInBar === 10)) {
+        void this.playChordVoices(activeChord.pitches, when, stepDur * 3.8, 0.23 * vol);
+      } else if (mode === 'arp' && stepInBar % 2 === 0) {
+        const arpIdx = Math.floor(stepInBar / 2) % activeChord.pitches.length;
+        void this.playChordVoices([activeChord.pitches[arpIdx]], when, stepDur * 2.1, 0.25 * vol);
+      }
+    }
+
+    // 3. Bass (follows user's custom bar chord roots!)
+    if (this.isAudible('bass') && activeChord && this.state.bassRhythm !== 'off') {
+      const vol = this.state.mix.bass.volume;
+      let root = activeChord.pitches[0] - 12;
+      while (root < 33) root += 12;
+      const mode = this.state.bassRhythm;
+      if (mode === 'root_whole' && (stepInBar === 0 || stepInBar === 8)) {
+        void this.playBassVoice(root, when, stepDur * 7.2, 0.32 * vol);
+      } else if (mode === 'octave_groove' && [0, 3, 6, 8, 10, 14].includes(stepInBar)) {
+        const oct = stepInBar === 6 || stepInBar === 14 ? 12 : 0;
+        void this.playBassVoice(root + oct, when, stepDur * 2.1, 0.3 * vol);
+      } else if (mode === 'eighth_drive' && stepInBar % 2 === 0) {
+        void this.playBassVoice(root, when, stepDur * 1.6, 0.28 * vol);
+      }
+    }
+
+    // 4. Melody (exact user-played or drawn MIDI notes across all bars!)
+    if (this.isAudible('melody')) {
+      const vol = this.state.mix.melody.volume;
+      for (const n of this.state.melodyNotes) {
+        if (n.step === globalStep) {
+          void this.playMelodyVoice(n.pitch, when, stepDur * Math.max(1.2, n.durationSteps), 0.3 * vol * (n.velocity / 127));
         }
       }
     }
@@ -397,13 +386,12 @@ class VirgoJamEngine {
 
   public async fireDrum(kit: string, sampleKey: string, velocity = 110, when?: number) {
     const { ctx, out } = await this.ensureBus();
-    const t = when ?? ctx.currentTime + 0.005;
+    const t = Math.max(ctx.currentTime + 0.002, when ?? ctx.currentTime + 0.004);
     const buf =
       (await audioEngine.loadAudioBuffer(`assets/samples/kits/${kit}/${sampleKey}.wav`)) ||
-      (await audioEngine.loadAudioBuffer(`assets/samples/kits/synthpop_80s/${sampleKey}.wav`));
+      (await audioEngine.loadAudioBuffer(`assets/samples/kits/rock_studio/${sampleKey}.wav`));
     const safeT = Math.max(ctx.currentTime + 0.002, t);
     if (!buf) {
-      // Built-in Web Audio synth drum fallback so Play Mode drums ALWAYS produce sound immediately!
       this.playFallbackDrum(ctx, out, sampleKey, velocity, safeT);
       return;
     }
@@ -418,12 +406,12 @@ class VirgoJamEngine {
 
   private playFallbackDrum(ctx: AudioContext, out: GainNode, sampleKey: string, velocity: number, t: number) {
     const gainLvl = Math.min(0.85, (velocity / 127) * 0.65);
-    if (sampleKey === 'kick' || sampleKey === 'tom') {
+    if (sampleKey === 'kick') {
       const osc = ctx.createOscillator();
       const g = ctx.createGain();
       osc.type = 'sine';
-      osc.frequency.setValueAtTime(sampleKey === 'kick' ? 145 : 190, t);
-      osc.frequency.exponentialRampToValueAtTime(sampleKey === 'kick' ? 42 : 75, t + 0.14);
+      osc.frequency.setValueAtTime(145, t);
+      osc.frequency.exponentialRampToValueAtTime(42, t + 0.14);
       g.gain.setValueAtTime(gainLvl, t);
       g.gain.exponentialRampToValueAtTime(0.0001, t + 0.24);
       osc.connect(g);
@@ -432,8 +420,7 @@ class VirgoJamEngine {
       osc.stop(t + 0.25);
       return;
     }
-    // Noise burst for snare / clap / hi-hat / crash
-    const dur = sampleKey === 'ohh' || sampleKey === 'crash' ? 0.28 : sampleKey === 'chh' ? 0.06 : 0.16;
+    const dur = sampleKey === 'chh' ? 0.06 : 0.16;
     const len = Math.max(1, Math.floor(ctx.sampleRate * dur));
     const noiseBuf = ctx.createBuffer(1, len, ctx.sampleRate);
     const ch = noiseBuf.getChannelData(0);
@@ -441,8 +428,8 @@ class VirgoJamEngine {
     const src = ctx.createBufferSource();
     src.buffer = noiseBuf;
     const filt = ctx.createBiquadFilter();
-    filt.type = sampleKey === 'chh' || sampleKey === 'ohh' || sampleKey === 'crash' ? 'highpass' : 'bandpass';
-    filt.frequency.setValueAtTime(sampleKey === 'chh' || sampleKey === 'ohh' ? 6500 : 1800, t);
+    filt.type = sampleKey === 'chh' ? 'highpass' : 'bandpass';
+    filt.frequency.setValueAtTime(sampleKey === 'chh' ? 6500 : 1800, t);
     const g = ctx.createGain();
     g.gain.setValueAtTime(gainLvl * (sampleKey === 'chh' ? 0.45 : 0.75), t);
     g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
@@ -453,66 +440,48 @@ class VirgoJamEngine {
     src.stop(t + dur + 0.01);
   }
 
-  public async triggerPad(padIndex: number) {
-    const { ctx } = await this.ensureBus();
-    const now = ctx.currentTime + 0.004;
-    const prog = this.getProgression();
-    const rootBase = 48 + keyToPitchClass(this.state.key);
-    const scalePitches = getScaleNotesForBlocks(this.state.key, this.state.scale);
-
-    if (padIndex >= 0 && padIndex <= 3) {
-      const cr = rootBase + prog.roots[padIndex];
-      const q = prog.qualities[padIndex];
-      const notes = q === 'min' ? [cr, cr + 3, cr + 7, cr + 12] : [cr, cr + 4, cr + 7, cr + 12];
-      this.playChordVoices(notes, now, 0.9, 0.24, this.state.energy);
-      return;
+  public async playChordVoices(pitches: number[], when?: number, durSec = 0.85, gainVal = 0.24) {
+    const { ctx, out } = await this.ensureBus();
+    const t = Math.max(ctx.currentTime + 0.002, when ?? ctx.currentTime + 0.004);
+    const meta = CHORD_SOUND_OPTIONS.find((c) => c.id === this.state.chordSound);
+    if (meta && meta.sf2Prog !== null) {
+      const sf2 = await audioEngine.loadSF2('assets/soundfonts/AetherStudio_GM_Starter.sf2');
+      if (sf2) {
+        const vel = Math.min(115, Math.round(gainVal * 320));
+        pitches.forEach((p, idx) => {
+          sf2.triggerNote(ctx, out, 0, meta.sf2Prog!, p, vel, Math.max(ctx.currentTime + 0.002, t + idx * 0.012), durSec);
+        });
+        return;
+      }
     }
-    if (padIndex >= 4 && padIndex <= 7) {
-      const pick = [7, 5, 3, 0][padIndex - 4];
-      this.playMelodyVoice(scalePitches[pick], now, 0.52, 0.34);
-      return;
-    }
-    if (padIndex === 8) {
-      this.playBassVoice(rootBase - 12, now, 0.45, 0.34, this.state.energy);
-    } else if (padIndex === 9) {
-      this.playBassVoice(rootBase - 5, now, 0.45, 0.34, this.state.energy);
-    } else if (padIndex === 10) {
-      [scalePitches[6], scalePitches[4], scalePitches[2], scalePitches[0]].forEach((p, idx) => {
-        this.playSynthTone(p, now + idx * 0.07, 0.25, 'triangle', 4800, 0.24);
-      });
-    } else if (padIndex === 11) {
-      this.playSynthTone(scalePitches[0] + 12, now, 0.65, 'sine', 6000, 0.28);
-    } else {
-      const keys = ['kick', 'snare', 'chh', 'clap'];
-      await this.fireDrum(this.state.drumKit, keys[padIndex - 12] || 'kick', 118, now);
-    }
+    pitches.forEach((p, idx) => {
+      this.playSynthTone(p, t + idx * 0.01, durSec, 'sawtooth', 2100, gainVal * 0.34);
+    });
   }
 
-  private async playBassVoice(pitch: number, when: number, durSec: number, gainVal: number, energy: number) {
+  public async playBassVoice(pitch: number, when?: number, durSec = 0.5, gainVal = 0.3) {
     const { ctx, out } = await this.ensureBus();
+    const t = Math.max(ctx.currentTime + 0.002, when ?? ctx.currentTime + 0.004);
     if (this.state.bassSound === 'electric_bass') {
       const sf2 = await audioEngine.loadSF2('assets/soundfonts/AetherStudio_GM_Starter.sf2');
       if (sf2) {
-        sf2.triggerNote(ctx, out, 0, 33, pitch, Math.min(125, Math.round(gainVal * 360)), when, durSec);
+        sf2.triggerNote(ctx, out, 0, 33, pitch, Math.min(125, Math.round(gainVal * 360)), t, durSec);
         return;
       }
     }
     if (this.state.bassSound === 'sub_808') {
-      this.playSynthTone(pitch, when, durSec * 1.4, 'sine', 380 + energy * 450, gainVal * 1.15);
+      this.playSynthTone(pitch, t, durSec * 1.25, 'sine', 420, gainVal * 1.1);
     } else if (this.state.bassSound === 'acid_pluck') {
-      this.playSynthTone(pitch, when, durSec * 0.7, 'sawtooth', 900 + energy * 2600, gainVal, 5.5);
-    } else if (this.state.bassSound === 'rock_grit') {
-      this.playSynthTone(pitch, when, durSec, 'square', 1100 + energy * 1800, gainVal * 0.85, 2.5);
+      this.playSynthTone(pitch, t, durSec * 0.7, 'sawtooth', 1800, gainVal, 4.5);
     } else {
-      this.playSynthTone(pitch, when, durSec, 'sawtooth', 320 + energy * 1400, gainVal);
+      this.playSynthTone(pitch, t, durSec, 'sawtooth', 850, gainVal);
     }
   }
 
-  public async playMelodyVoice(pitch: number, when?: number, durSec = 0.38, gainVal = 0.26) {
+  public async playMelodyVoice(pitch: number, when?: number, durSec = 0.45, gainVal = 0.3) {
     const { ctx, out } = await this.ensureBus();
     const t = Math.max(ctx.currentTime + 0.002, when ?? ctx.currentTime + 0.004);
     const meta = MELODY_SOUND_OPTIONS.find((m) => m.id === this.state.melodyInstrument);
-
     if (meta && meta.sf2Prog !== null) {
       const sf2 = await audioEngine.loadSF2('assets/soundfonts/AetherStudio_GM_Starter.sf2');
       if (sf2) {
@@ -521,72 +490,46 @@ class VirgoJamEngine {
       }
     }
     if (this.state.melodyInstrument === 'glass_bell') {
-      this.playSynthTone(pitch, t, durSec * 1.5, 'sine', 7500, gainVal * 0.9);
-      this.playSynthTone(pitch + 19, t, durSec * 0.6, 'sine', 9000, gainVal * 0.3);
+      this.playSynthTone(pitch, t, durSec * 1.4, 'sine', 7500, gainVal * 0.85);
       return;
     }
     const wave: OscillatorType = this.state.melodyInstrument === 'pluck_harp' ? 'triangle' : 'sawtooth';
-    this.playSynthTone(pitch, t, durSec, wave, this.state.melodyInstrument === 'pluck_harp' ? 2800 : 3800, gainVal);
-  }
-
-  private async playChordVoices(
-    pitches: number[],
-    when: number,
-    durSec: number,
-    gainVal: number,
-    energy: number
-  ) {
-    const { ctx, out } = await this.ensureBus();
-    const meta = CHORD_SOUND_OPTIONS.find((c) => c.id === this.state.chordSound);
-    if (meta && meta.sf2Prog !== null) {
-      const sf2 = await audioEngine.loadSF2('assets/soundfonts/AetherStudio_GM_Starter.sf2');
-      if (sf2) {
-        for (const p of pitches) {
-          sf2.triggerNote(ctx, out, 0, meta.sf2Prog, p, Math.round(75 + energy * 35), when, durSec);
-        }
-        return;
-      }
-    }
-    for (const p of pitches) {
-      this.playSynthTone(p, when, durSec, 'sawtooth', 1400 + energy * 2600, gainVal / pitches.length);
-    }
+    this.playSynthTone(pitch, t, durSec, wave, 3400, gainVal);
   }
 
   private playSynthTone(
     pitch: number,
     when: number,
     durSec: number,
-    type: OscillatorType,
+    wave: OscillatorType,
     cutoffHz: number,
     gainVal: number,
-    qVal = 1.6
+    q = 1.2
   ) {
     if (!this.ctx || !this.masterGain) return;
     const ctx = this.ctx;
+    const t = Math.max(ctx.currentTime + 0.002, when);
     const freq = 440 * Math.pow(2, (pitch - 69) / 12);
-
     const osc = ctx.createOscillator();
-    osc.type = type;
-    osc.frequency.setValueAtTime(freq, when);
+    osc.type = wave;
+    osc.frequency.setValueAtTime(freq, t);
 
-    const filt = ctx.createBiquadFilter();
-    filt.type = 'lowpass';
-    filt.frequency.setValueAtTime(Math.min(14000, cutoffHz * 1.4), when);
-    filt.frequency.exponentialRampToValueAtTime(Math.max(180, cutoffHz * 0.55), when + durSec);
-    filt.Q.value = qVal;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(cutoffHz, t);
+    filter.Q.setValueAtTime(q, t);
 
     const env = ctx.createGain();
-    env.gain.setValueAtTime(0.0005, when);
-    env.gain.linearRampToValueAtTime(gainVal, when + 0.012);
-    env.gain.exponentialRampToValueAtTime(0.0005, when + Math.max(0.05, durSec));
+    env.gain.setValueAtTime(0.0001, t);
+    env.gain.linearRampToValueAtTime(Math.max(0.01, gainVal), t + 0.015);
+    env.gain.exponentialRampToValueAtTime(0.0001, t + Math.max(0.06, durSec));
 
-    osc.connect(filt);
-    filt.connect(env);
+    osc.connect(filter);
+    filter.connect(env);
     env.connect(this.masterGain);
-
-    osc.start(when);
-    osc.stop(when + durSec + 0.04);
+    osc.start(t);
+    osc.stop(t + Math.max(0.08, durSec) + 0.02);
   }
 }
 
-export const jamEngine = new VirgoJamEngine();
+export const jamEngine = new VirgoSketchEngine();

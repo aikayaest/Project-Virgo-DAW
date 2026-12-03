@@ -24,69 +24,58 @@ export interface TourStep {
 export const PLAY_MODE_TOUR: TourStep[] = [
   {
     selector: '[data-tour="jam-play"]',
-    title: '1. Start Your Loop & Set Speed / Key',
-    titleTr: '1. Döngüyü Başlat & Hız / Gam Seç',
+    title: '1. Transport, Bar Length & Key',
+    titleTr: '1. Oynatma, Ölçü Uzunluğu & Ton',
     whatItDoes:
-      'Press PLAY LOOP (or Space) to start your backing beat. Change BPM for speed, and pick any Key & Scale — everything in Play Mode automatically stays in tune with your choice.',
+      'Press Play (Space) to audition your sketch. Choose 1, 2, 4, or 8 Bars for your loop length, set BPM, and pick any Key & Scale.',
     whatItDoesTr:
-      'Arka plan ritmini başlatmak için DÖNGÜYÜ BAŞLAT (veya Space) tuşuna bas. BPM hızı ayarlar; seçtiğin Ton ve Gam tüm tuşları otomatik uyumlu yapar.',
-    tryNow: 'Click PLAY LOOP (or press Space) now to hear the beat!',
-    tryNowTr: 'Ritmi duymak için şimdi DÖNGÜYÜ BAŞLAT (veya Space) tuşuna bas!',
-  },
-  {
-    selector: '[data-tour="jam-rec"]',
-    title: '2. Live Record Button (REC)',
-    titleTr: '2. Canlı Kayıt Butonu (REC)',
-    whatItDoes:
-      'When REC is ON, every Drum Pad, Chord Pad, Live Piano key, or USB MIDI note you press is recorded directly onto your 16-step loop and repeats automatically!',
-    whatItDoesTr:
-      'REC açıkken bastığın her Davul Padi, Akor Padi, Canlı Piyano tuşu veya USB MIDI notası anında 16 adımlık döngüne kaydedilir ve sürekli tekrar eder!',
-    tryNow: 'Click REC to arm live loop recording!',
-    tryNowTr: 'Canlı kaydı açmak için REC butonuna tıkla!',
+      'Taslağını dinlemek için Oynat (Space) bas. 1, 2, 4 veya 8 Ölçü uzunluk seç, BPM hızını ve şarkının Ton/Gamını belirle.',
+    tryNow: 'Click Play (or press Space) and try switching between 4 Bars and 8 Bars.',
+    tryNowTr: 'Oynat (Space) tuşuna bas ve 4 Ölçü / 8 Ölçü arasında geçiş dene.',
   },
   {
     selector: '[data-tour="jam-timeline"]',
-    title: '3. Visual 16-Step Loop Timeline',
-    titleTr: '3. Görsel 16 Adımlık Döngü Çizelgesi',
+    title: '2. Multi-Bar Arrangement Overview',
+    titleTr: '2. Çok Ölçülü Düzenleme Çizelgesi',
     whatItDoes:
-      'Shows every Drum hit, Chord, and Live MIDI note you play in real time as the yellow playhead sweeps across the bar. Use Undo Note or Clear Rec anytime to refine your loop.',
+      'Shows your Chords, Bass, Melody (MIDI), and Drums across every bar. Click any Bar (Bar 1, Bar 2, Bar 3…) to select and edit it, or Mute (M) / Solo (S) any track.',
     whatItDoesTr:
-      'Sarı imleç ilerlerken çaldığın her Davul, Akor ve Canlı MIDI notasını anında gösterir. Beğenmediğin notayı "Son Notayı Sil" ile hemen geri alabilirsin.',
-    tryNow: 'Watch the yellow playhead move across steps 1–16 as your loop plays!',
-    tryNowTr: 'Sarı imlecin 1–16 adımları arasında nasıl aktığını izle!',
+      'Akor, Bas, Melodi (MIDI) ve Davul kanallarını tüm ölçüler boyunca gösterir. Düzenlemek istediğin Ölçüye tıkla veya M/S ile kanalları sustur/tek dinle.',
+    tryNow: 'Click Bar 2 or Bar 3 in the ruler above to jump to editing that bar.',
+    tryNowTr: 'Yukarıdaki cetvelden Ölçü 2 veya Ölçü 3\'e tıklayarak o ölçüyü seç.',
   },
   {
     selector: '[data-tour="jam-pads"]',
-    title: '4. Playable Pads & 4 Play Modes',
-    titleTr: '4. Çalınabilir Padler & 4 Farklı Mod',
+    title: '3. Diatonic Chord & Harmony Builder',
+    titleTr: '3. Gam Akor & Armoni Kurucu',
     whatItDoes:
-      'Tap pads with your mouse or keyboard (1–4 Chords, Q–R Melody, A–F Bass/FX, Z–V Drums). Switch tabs above to try Live Scale Piano, Melody Painter, or Band Loop Mixer!',
+      'Displays all 7 chords that naturally belong to your chosen Key & Scale, with Roman numerals, chord notes, and harmonic feel. Click any chord to hear it and assign it to the selected bar.',
     whatItDoesTr:
-      'Padlere fareyle veya klavyeden (1–4 Akor, Q–R Melodi, A–F Bas, Z–V Davul) bas. Yukarıdaki sekmelerden Canlı Piyano, Melodi Boyama veya Grup Mikserini dene!',
-    tryNow: 'Tap a few green Drum pads (Z, X, C) or blue Lead pads (Q, W, E, R) right now!',
-    tryNowTr: 'Şimdi birkaç yeşil Davul (Z, X, C) veya mavi Melodi (Q, W, E, R) padine bas!',
+      'Seçili tona doğal olarak uyan 7 akoru Roma rakamları, notaları ve duygusal işleviyle listeler. Dinlemek ve seçili ölçüye yerleştirmek için bir akora tıkla.',
+    tryNow: 'Click a chord card to hear it and place it on your selected bar.',
+    tryNowTr: 'Dinlemek ve seçili ölçüye atamak için bir akor kartına tıkla.',
   },
   {
-    selector: '[data-tour="jam-controls"]',
-    title: '5. Pick Your Instruments & Sounds',
-    titleTr: '5. Enstrümanlarını ve Seslerini Seç',
+    selector: '[data-tour="jam-rec"]',
+    title: '4. Live MIDI Recording & Scale Keyboard',
+    titleTr: '4. Canlı MIDI Kaydı & Gam Klavyesi',
     whatItDoes:
-      'Swap Drum Kits, Chord Progressions, Piano/Guitar/Synth Chord sounds, Bass voices, and Melody leads live while your loop is playing.',
+      'Click Record MIDI to open the 2-octave Scale Keyboard (with scale degrees 1–7) and record melodies live across all bars using your mouse, computer keyboard (Z–M, Q–U), or a USB MIDI keyboard.',
     whatItDoesTr:
-      'Döngün çalarken canlı olarak Davul Setini, Akor Yürüyüşünü, Piyano/Gitar/Synth seslerini ve Bas tonunu anında değiştirebilirsin.',
-    tryNow: 'Try switching the Drum Kit or Melody Sound dropdown!',
-    tryNowTr: 'Davul Seti veya Melodi Sesi menüsünden farklı bir ses dene!',
+      'MIDI Kaydet ile 2 oktav Gam Klavyesini (1–7 derece numaralarıyla) aç; fare, bilgisayar klavyesi (Z–M, Q–U) veya USB MIDI klavye ile tüm ölçülere canlı melodi kaydet.',
+    tryNow: 'Click Record MIDI to test live melody recording.',
+    tryNowTr: 'Canlı melodi kaydını denemek için MIDI Kaydet butonuna tıkla.',
   },
   {
     selector: '[data-tour="jam-save"]',
-    title: '6. Save to Pro Studio — Ready to Build Your First Track?',
-    titleTr: '6. Pro Stüdyoya Aktar — İlk Şarkını Yapmaya Hazır mısın?',
+    title: '5. Send to Pro Studio',
+    titleTr: '5. Pro Stüdyoya Gönder',
     whatItDoes:
-      'When you love your loop, click Save to Pro Studio to turn your recorded notes & layers into full editable Pro Studio tracks. Want hands-on practice right now?',
+      'Exports your multi-bar Chords, Bass, Melody, and Drum Pattern into full editable Pro Studio tracks for detailed Piano Roll editing, FX mixing, vocals, and mastering.',
     whatItDoesTr:
-      'Döngünü beğendiğinde "Pro Stüdyoya Aktar" butonuyla tüm notalarını gerçek stüdyo kanallarına dönüştür. Şimdi adım adım ilk şarkını birlikte yapalım mı?',
-    tryNow: 'Click "Start First-Track Tutorial!" below for a guided 5-step hands-on song build!',
-    tryNowTr: 'Adım adım ilk şarkını yapmak için aşağıdaki "İlk Şarkım Dersini Başlat!" butonuna tıkla!',
+      'Çok ölçülü Akor, Bas, Melodi ve Davul taslağını detaylı Piano Roll, efekt, vokal ve mastering için gerçek Pro Stüdyo kanallarına aktarır.',
+    tryNow: 'Ready to build your first track step-by-step? Launch the Interactive Guide below!',
+    tryNowTr: 'Adım adım ilk parçanı kurmaya hazır mısın? Aşağıdan Etkileşimli Dersi başlat!',
   },
 ];
 
