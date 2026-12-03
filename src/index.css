@@ -1,0 +1,167 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ============================================================================
+   VIRGO DAW — 3 Switchable Parthenos / Greek Mythology Studio Themes
+   Primary: Emerald Green & Starlight Yellow
+   Supporting: Cosmic Purple & Rose Pink
+   Accents: Crimson Red & Celestial Blue
+   ============================================================================ */
+
+:root,
+[data-theme='cosmic-temple'] {
+  --v-bg: #0b0913;
+  --v-panel: #120f1e;
+  --v-surface: #1a152c;
+  --v-elevated: #231d3a;
+  --v-border: #31274f;
+  --v-border-soft: #241c3c;
+  --v-text: #f1f5f9;
+  --v-muted: #9b8fb8;
+
+  --v-primary-green: #4ade80;
+  --v-primary-green-deep: #15803d;
+  --v-primary-yellow: #facc15;
+  --v-support-purple: #a855f7;
+  --v-support-pink: #ec4899;
+  --v-accent-red: #f43f5e;
+  --v-accent-blue: #38bdf8;
+  --v-glow: rgba(74, 222, 128, 0.28);
+  --v-header-grad: linear-gradient(90deg, rgba(22, 163, 74, 0.14), rgba(250, 204, 21, 0.08) 45%, rgba(168, 85, 247, 0.16) 78%, rgba(236, 72, 153, 0.14));
+}
+
+[data-theme='botanical-sanctuary'] {
+  --v-bg: #07110c;
+  --v-panel: #0d1b14;
+  --v-surface: #13271d;
+  --v-elevated: #1b3628;
+  --v-border: #284d3a;
+  --v-border-soft: #1d3a2b;
+  --v-text: #eef7f0;
+  --v-muted: #86ad96;
+
+  --v-primary-green: #84cc16;
+  --v-primary-green-deep: #16a34a;
+  --v-primary-yellow: #fde047;
+  --v-support-purple: #c084fc;
+  --v-support-pink: #f472b6;
+  --v-accent-red: #fb7185;
+  --v-accent-blue: #38bdf8;
+  --v-glow: rgba(132, 204, 22, 0.3);
+  --v-header-grad: linear-gradient(90deg, rgba(132, 204, 22, 0.18), rgba(253, 224, 71, 0.1) 48%, rgba(244, 114, 182, 0.14) 80%, rgba(192, 132, 252, 0.15));
+}
+
+[data-theme='neon-mythwave'] {
+  --v-bg: #100719;
+  --v-panel: #180b26;
+  --v-surface: #231138;
+  --v-elevated: #2f174a;
+  --v-border: #4a2470;
+  --v-border-soft: #361952;
+  --v-text: #faf5ff;
+  --v-muted: #b997d9;
+
+  --v-primary-green: #34d399;
+  --v-primary-green-deep: #10b981;
+  --v-primary-yellow: #fde047;
+  --v-support-purple: #c084fc;
+  --v-support-pink: #f43f5e;
+  --v-accent-red: #ff3b5c;
+  --v-accent-blue: #38bdf8;
+  --v-glow: rgba(253, 224, 71, 0.3);
+  --v-header-grad: linear-gradient(90deg, rgba(52, 211, 153, 0.18), rgba(253, 224, 71, 0.14) 44%, rgba(244, 63, 94, 0.18) 76%, rgba(192, 132, 252, 0.22));
+}
+
+@layer base {
+  * {
+    box-sizing: border-box;
+    border-color: var(--v-border);
+  }
+
+  body {
+    background-color: var(--v-bg);
+    color: var(--v-text);
+  }
+
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  ::-webkit-scrollbar-track {
+    background: var(--v-bg);
+  }
+  ::-webkit-scrollbar-thumb {
+    background: var(--v-border);
+    border-radius: 4px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: var(--v-support-purple);
+  }
+}
+
+input[type='range'] {
+  accent-color: var(--v-primary-green);
+}
+
+.studio-btn {
+  padding: 0.25rem 0.625rem;
+  border-radius: 0.25rem;
+  font-size: 0.75rem;
+  font-weight: 500;
+  background-color: var(--v-surface);
+  color: var(--v-text);
+  border: 1px solid var(--v-border);
+  transition: background-color 150ms, border-color 150ms, color 150ms;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.studio-btn:hover {
+  background-color: var(--v-elevated);
+  border-color: color-mix(in srgb, var(--v-primary-yellow) 45%, var(--v-border));
+}
+
+.studio-btn-active {
+  background-color: color-mix(in srgb, var(--v-primary-green) 18%, var(--v-surface));
+  color: var(--v-primary-yellow);
+  border-color: color-mix(in srgb, var(--v-primary-green) 70%, transparent);
+  box-shadow: 0 0 10px -2px var(--v-glow);
+}
+
+.studio-input {
+  background-color: var(--v-bg);
+  border: 1px solid var(--v-border);
+  border-radius: 0.25rem;
+  padding: 0.25rem 0.5rem;
+  font-size: 0.75rem;
+  color: var(--v-text);
+}
+
+.studio-input:focus {
+  outline: none;
+  border-color: var(--v-primary-yellow);
+}
+
+.virgo-panel {
+  background-color: var(--v-panel);
+}
+
+.virgo-bg {
+  background-color: var(--v-bg);
+}
+
+.virgo-surface {
+  background-color: var(--v-surface);
+}
+
+.virgo-header-bar {
+  background: var(--v-header-grad), var(--v-panel);
+  border-bottom: 1px solid var(--v-border);
+}
+
+.virgo-accent-bar {
+  height: 2px;
+  background: linear-gradient(90deg, var(--v-primary-green), var(--v-primary-yellow), var(--v-support-pink), var(--v-support-purple));
+}

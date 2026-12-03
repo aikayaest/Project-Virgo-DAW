@@ -1,0 +1,35 @@
+# Secrets & Private Credentials (NEVER commit)
+.virgo-secrets.json
+.env
+.env.*
+!.env.example
+*.secret.json
+
+# User Projects & Audio Exports
+projects/
+exports/
+
+# Large Auto-Downloaded / Generated Runtime Assets
+assets/voicebanks/
+assets/samples/
+assets/sfx/
+assets/soundfonts/*.sf2
+!assets/soundfonts/README.txt
+
+# Build Outputs & Shortcuts
+app/
+dist/
+dist-electron/
+*.lnk
+Virgo DAW.exe
+
+# Dependencies & Caches
+node_modules/
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.log
+.DS_Store
+Thumbs.db

@@ -1,0 +1,157 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <!-- Cosmic Obsidian-Violet Backdrop -->
+    <radialGradient id="bgGrad" cx="48%" cy="42%" r="68%">
+      <stop offset="0%" stop-color="#261642"/>
+      <stop offset="52%" stop-color="#130e24"/>
+      <stop offset="100%" stop-color="#090812"/>
+    </radialGradient>
+    <!-- Pink/Purple Nebula Aura -->
+    <radialGradient id="nebulaPink" cx="68%" cy="30%" r="44%">
+      <stop offset="0%" stop-color="#ec4899" stop-opacity="0.34"/>
+      <stop offset="55%" stop-color="#a855f7" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#a855f7" stop-opacity="0"/>
+    </radialGradient>
+    <!-- Emerald-Gold Starlight Aura behind Spica -->
+    <radialGradient id="spicaHalo" cx="62%" cy="64%" r="36%">
+      <stop offset="0%" stop-color="#facc15" stop-opacity="0.45"/>
+      <stop offset="42%" stop-color="#22c55e" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#22c55e" stop-opacity="0"/>
+    </radialGradient>
+    <!-- Primary Green -> Gold Gradient -->
+    <linearGradient id="emeraldGold" x1="12%" y1="12%" x2="88%" y2="88%">
+      <stop offset="0%" stop-color="#4ade80"/>
+      <stop offset="48%" stop-color="#a3e635"/>
+      <stop offset="100%" stop-color="#facc15"/>
+    </linearGradient>
+    <!-- Gold -> Pink Rim Gradient -->
+    <linearGradient id="ringGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#fde047"/>
+      <stop offset="45%" stop-color="#34d399"/>
+      <stop offset="80%" stop-color="#c084fc"/>
+      <stop offset="100%" stop-color="#f472b6"/>
+    </linearGradient>
+    <!-- Spica Core Gradient -->
+    <radialGradient id="spicaCore" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="35%" stop-color="#fef08a"/>
+      <stop offset="75%" stop-color="#facc15"/>
+      <stop offset="100%" stop-color="#22c55e"/>
+    </radialGradient>
+    <filter id="starGlow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="5" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <filter id="softGlow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="2.5" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <clipPath id="tileClip">
+      <rect x="16" y="16" width="480" height="480" rx="110"/>
+    </clipPath>
+  </defs>
+
+  <!-- Rounded Studio App Tile -->
+  <rect x="14" y="14" width="484" height="484" rx="112" fill="url(#bgGrad)" stroke="url(#ringGrad)" stroke-width="5"/>
+  <rect x="26" y="26" width="460" height="460" rx="100" fill="none" stroke="#a855f7" stroke-opacity="0.25" stroke-width="1.5"/>
+
+  <!-- Cosmic Nebula & Spica Glow (Clipped cleanly inside tile) -->
+  <g clip-path="url(#tileClip)">
+    <circle cx="330" cy="170" r="190" fill="url(#nebulaPink)"/>
+    <circle cx="310" cy="316" r="170" fill="url(#spicaHalo)"/>
+  </g>
+
+  <!-- Subtle Celestial Astrolabe / Zodiac Circle -->
+  <circle cx="256" cy="256" r="194" fill="none" stroke="url(#emeraldGold)" stroke-opacity="0.32" stroke-width="1.8"/>
+  <circle cx="256" cy="256" r="176" fill="none" stroke="#f472b6" stroke-opacity="0.28" stroke-width="1.2" stroke-dasharray="4 7"/>
+
+  <!-- Greek Laurel Wreath Arcs (Left & Right Framing Medallion) -->
+  <g fill="url(#emeraldGold)" opacity="0.88">
+    <!-- Left Wreath Leaves -->
+    <ellipse cx="94" cy="336" rx="16" ry="6.5" transform="rotate(-48 94 336)"/>
+    <ellipse cx="77" cy="296" rx="16" ry="6.5" transform="rotate(-66 77 296)"/>
+    <ellipse cx="70" cy="254" rx="16.5" ry="6.5" transform="rotate(-84 70 254)"/>
+    <ellipse cx="75" cy="210" rx="16" ry="6.5" transform="rotate(-103 75 210)"/>
+    <ellipse cx="92" cy="170" rx="15.5" ry="6.2" transform="rotate(-122 92 170)"/>
+    <ellipse cx="118" cy="135" rx="14.5" ry="5.8" transform="rotate(-140 118 135)"/>
+    <ellipse cx="152" cy="108" rx="13.5" ry="5.5" transform="rotate(-158 152 108)"/>
+    <!-- Right Wreath Leaves -->
+    <ellipse cx="418" cy="336" rx="16" ry="6.5" transform="rotate(48 418 336)"/>
+    <ellipse cx="435" cy="296" rx="16" ry="6.5" transform="rotate(66 435 296)"/>
+    <ellipse cx="442" cy="254" rx="16.5" ry="6.5" transform="rotate(84 442 254)"/>
+    <ellipse cx="437" cy="210" rx="16" ry="6.5" transform="rotate(103 437 210)"/>
+    <ellipse cx="420" cy="170" rx="15.5" ry="6.2" transform="rotate(122 420 170)"/>
+    <ellipse cx="394" cy="135" rx="14.5" ry="5.8" transform="rotate(140 394 135)"/>
+    <ellipse cx="360" cy="108" rx="13.5" ry="5.5" transform="rotate(158 360 108)"/>
+  </g>
+  <!-- Bottom Greek Key / Laurel Crest Knot -->
+  <path d="M 150 404 Q 256 442 362 404" fill="none" stroke="url(#emeraldGold)" stroke-width="3.2" stroke-linecap="round"/>
+  <polygon points="256,408 263,421 256,434 249,421" fill="#fde047"/>
+
+  <!-- Background Starlight Dust (Pink, Violet, Blue Accents) -->
+  <g opacity="0.85">
+    <circle cx="144" cy="186" r="2.5" fill="#f472b6"/>
+    <circle cx="372" cy="196" r="2.2" fill="#38bdf8"/>
+    <circle cx="154" cy="350" r="2.2" fill="#c084fc"/>
+    <circle cx="364" cy="364" r="2.5" fill="#f472b6"/>
+    <circle cx="256" cy="90" r="3" fill="#fde047"/>
+    <circle cx="222" cy="116" r="1.8" fill="#38bdf8"/>
+    <circle cx="302" cy="126" r="2" fill="#4ade80"/>
+    <circle cx="182" cy="382" r="2" fill="#fb7185"/>
+  </g>
+
+  <!-- VIRGO CONSTELLATION LINES (Authentic Star Pattern) -->
+  <!-- Zavijava(116,232) - Zaniah(166,262) - Porrima(224,254) - Auva(268,200) - Vindemiatrix(244,142) -->
+  <!-- Diamond torso: Porrima(224,254) - Heze(302,256) - Auva(268,200) -->
+  <!-- Lower limbs to Spica(316,326) & Syrma(378,288) & Nu(146,184) -->
+  <g stroke="url(#emeraldGold)" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round" fill="none" filter="url(#softGlow)">
+    <polyline points="118,228 168,262 224,254 268,198 244,142"/>
+    <polyline points="224,254 302,254 268,198"/>
+    <line x1="224" y1="254" x2="318" y2="326"/>
+    <line x1="302" y1="254" x2="318" y2="326"/>
+    <polyline points="302,254 364,230 390,270"/>
+    <polyline points="268,198 338,166"/>
+    <line x1="168" y1="262" x2="178" y2="328"/>
+  </g>
+
+  <!-- Subtle Parthenos Soundwave / Golden Wheat Arcs around Spica -->
+  <path d="M 272 346 Q 318 372 362 342" fill="none" stroke="#f472b6" stroke-width="2.4" stroke-opacity="0.7" stroke-linecap="round"/>
+  <path d="M 284 360 Q 318 380 350 358" fill="none" stroke="#c084fc" stroke-width="2" stroke-opacity="0.55" stroke-linecap="round"/>
+
+  <!-- Constellation Star Nodes -->
+  <g filter="url(#softGlow)">
+    <!-- Vindemiatrix -->
+    <circle cx="244" cy="142" r="8.5" fill="#fde047"/>
+    <circle cx="244" cy="142" r="4" fill="#ffffff"/>
+    <!-- Auva -->
+    <circle cx="268" cy="198" r="8" fill="#4ade80"/>
+    <circle cx="268" cy="198" r="3.6" fill="#ffffff"/>
+    <!-- Porrima -->
+    <circle cx="224" cy="254" r="9.5" fill="#a3e635"/>
+    <circle cx="224" cy="254" r="4.5" fill="#ffffff"/>
+    <!-- Heze -->
+    <circle cx="302" cy="254" r="8" fill="#fde047"/>
+    <circle cx="302" cy="254" r="3.5" fill="#ffffff"/>
+    <!-- Zaniah & Zavijava -->
+    <circle cx="168" cy="262" r="6.5" fill="#4ade80"/>
+    <circle cx="118" cy="228" r="7" fill="#fde047"/>
+    <circle cx="178" cy="328" r="6" fill="#f472b6"/>
+    <!-- Eastern arm stars -->
+    <circle cx="338" cy="166" r="6.5" fill="#f472b6"/>
+    <circle cx="364" cy="230" r="6.5" fill="#4ade80"/>
+    <circle cx="390" cy="270" r="6" fill="#c084fc"/>
+  </g>
+
+  <!-- SPICA (Alpha Virginis — Radiant 8-Point Star of Parthenos) -->
+  <g transform="translate(318 326)" filter="url(#starGlow)">
+    <polygon points="0,-38 7,-10 38,0 7,10 0,38 -7,10 -38,0 -7,-10" fill="url(#spicaCore)"/>
+    <polygon points="0,-22 5,-5 22,0 5,5 0,22 -5,5 -22,0 -5,-5" transform="rotate(45)" fill="#4ade80" opacity="0.9"/>
+    <circle cx="0" cy="0" r="9" fill="#ffffff"/>
+  </g>
+</svg>

@@ -1,0 +1,145 @@
+<#
+.SYNOPSIS
+  One-command Windows installer for Virgo DAW.
+.DESCRIPTION
+  Sets up Python .venv, installs Python & Node.js dependencies, automatically
+  downloads/builds all extras (8 WAV drum kits, CHiAKi Neural DiffSinger voicebank,
+  CC0 orchestral SoundFonts), compiles the frontend & Electron backend, and builds
+  the native taskbar-pinnable Virgo DAW.exe + Desktop shortcut.
+.EXAMPLE
+  powershell -ExecutionPolicy Bypass -File .\setup.ps1
+.EXAMPLE
+  powershell -ExecutionPolicy Bypass -File .\setup.ps1 -SkipVoicebank -NoLaunch
+#>
+param(
+  [switch]$SkipVoicebank,
+  [switch]$SkipOrchestra,
+  [switch]$SkipExtras,
+  [switch]$NoExe,
+  [switch]$NoLaunch,
+  [switch]$RegisterFileType,
+  [switch]$ForceExtras
+)
+
+$ErrorActionPreference = "Stop"
+$Root = $PSScriptRoot
+Set-Location $Root
+
+function Write-Step([string]$Msg) {
+  Write-Host "`n============================================================" -ForegroundColor DarkCyan
+  Write-Host "  $Msg" -ForegroundColor Cyan
+  Write-Host "============================================================" -ForegroundColor DarkCyan
+}
+
+Write-Host @"
+ __     ___                   ____    ___        __
+ \ \   / (_)_ __ __ _  ___   |  _ \  / \ \      / /
+  \ \ / /| | '__/ _` |/ _ \  | | | |/ _ \ \ /\ / /
+   \ V / | | | | (_| | (_) | | |_| / ___ \ V  V /
+    \_/  |_|_|  \__, |\___/  |____/_/   \_\_/\_/
+                |___/   Open-Source One-Command Setup
+"@ -ForegroundColor Green
+
+# 1. Check Node.js & Python
+Write-Step "1/6 Checking Prerequisites (Node.js & Python)"
+
+$NodeCmd = Get-Command node -ErrorAction SilentlyContinue
+if (-not $NodeCmd) {
+  Write-Host "ERROR: Node.js (v18+) is required but was not found in PATH." -ForegroundColor Red
+  Write-Host "Install it with:  winget install OpenJS.NodeJS.LTS" -ForegroundColor Yellow
+  exit 1
+}
+$NodeVer = (& node -v).Trim()
+Write-Host "  Found Node.js: $NodeVer" -ForegroundColor Green
+
+$PyExe = $null
+$PyArgs = @()
+if (Get-Command py -ErrorAction SilentlyContinue) {
+  $PyExe = "py"
+  $PyArgs = @("-3")
+} elseif (Get-Command python -ErrorAction SilentlyContinue) {
+  $PyExe = "python"
+} else {
+  Write-Host "ERROR: Python 3.11+ is required but was not found in PATH." -ForegroundColor Red
+  Write-Host "Install it with:  winget install Python.Python.3.12" -ForegroundColor Yellow
+  exit 1
+}
+$PyVer = (& $PyExe @PyArgs --version 2>&1).Trim()
+Write-Host "  Found Python:  $PyVer" -ForegroundColor Green
+
+# 2. Create Python virtual environment & install requirements
+Write-Step "2/6 Setting up Python Virtual Environment (.venv)"
+
+$VenvDir = Join-Path $Root ".venv"
+$VenvPy = Join-Path $VenvDir "Scripts\python.exe"
+if (-not (Test-Path $VenvPy)) {
+  Write-Host "  Creating .venv..."
+  & $PyExe @PyArgs -m venv $VenvDir
+  if ($LASTEXITCODE -ne 0) { throw "Failed to create Python virtual environment." }
+} else {
+  Write-Host "  Using existing .venv"
+}
+
+Write-Host "  Upgrading pip and installing python/requirements.txt..."
+& $VenvPy -m pip install --upgrade pip --quiet
+& $VenvPy -m pip install -r (Join-Path $Root "python\requirements.txt")
+if ($LASTEXITCODE -ne 0) {
+  Write-Host "  Retrying without onnxruntime-directml (using CPU onnxruntime fallback)..." -ForegroundColor Yellow
+  $TempReq = Join-Path $env:TEMP "virgo-requirements-cpu.txt"
+  (Get-Content (Join-Path $Root "python\requirements.txt")) -replace "^onnxruntime-directml.*$", "onnxruntime>=1.20.0" | Set-Content -Encoding UTF8 $TempReq
+  & $VenvPy -m pip install -r $TempReq
+  if ($LASTEXITCODE -ne 0) { throw "Failed to install Python dependencies." }
+}
+
+# 3. Install Node.js dependencies
+Write-Step "3/6 Installing Node.js / Electron Dependencies"
+& npm install
+if ($LASTEXITCODE -ne 0) { throw "npm install failed." }
+
+# 4. Download & build extras (Drum kits, CHiAKi DiffSinger, SoundFonts)
+if (-not $SkipExtras) {
+  Write-Step "4/6 Downloading & Building Extras (Drum Kits, CHiAKi Vocaloid, SoundFonts)"
+  $ExtraArgs = @((Join-Path $Root "scripts\download_extras.py"))
+  if ($SkipVoicebank) { $ExtraArgs += "--skip-voicebank" }
+  if ($SkipOrchestra) { $ExtraArgs += "--skip-orchestra" }
+  if ($ForceExtras)   { $ExtraArgs += "--force" }
+  & $VenvPy @ExtraArgs
+  if ($LASTEXITCODE -ne 0) {
+    Write-Host "  WARNING: Extras setup returned exit code $LASTEXITCODE. You can re-run it anytime with: npm run setup:extras" -ForegroundColor Yellow
+  }
+} else {
+  Write-Step "4/6 Skipping Extras (-SkipExtras)"
+}
+
+# 5. Build Vite renderer & Electron TypeScript
+Write-Step "5/6 Building Virgo DAW Renderer & Electron Main"
+& npm run build
+if ($LASTEXITCODE -ne 0) { throw "npm run build failed." }
+
+# 6. Build native Virgo DAW.exe + Desktop Shortcut
+if (-not $NoExe) {
+  Write-Step "6/6 Building Native Virgo DAW.exe & Desktop Shortcut"
+  & powershell -ExecutionPolicy Bypass -File (Join-Path $Root "scripts\build-exe.ps1")
+  if ($LASTEXITCODE -ne 0) { throw "build-exe.ps1 failed." }
+} else {
+  Write-Step "6/6 Skipping .exe Build (-NoExe)"
+}
+
+if ($RegisterFileType) {
+  Write-Host "`nRegistering .virgodaw file association..." -ForegroundColor Cyan
+  & powershell -ExecutionPolicy Bypass -File (Join-Path $Root "scripts\register-virgodaw-filetype.ps1")
+}
+
+Write-Host "`n============================================================" -ForegroundColor Green
+Write-Host "  Virgo DAW is installed and ready!" -ForegroundColor Green
+Write-Host "============================================================" -ForegroundColor Green
+Write-Host "  Launch via Desktop shortcut 'Virgo DAW', or run:  .\app\Virgo DAW.exe" -ForegroundColor White
+Write-Host "  Dev mode:  npm run dev" -ForegroundColor Gray
+
+if (-not $NoLaunch -and -not $NoExe) {
+  $AppExe = Join-Path $Root "app\Virgo DAW.exe"
+  if (Test-Path $AppExe) {
+    Write-Host "`nLaunching Virgo DAW..." -ForegroundColor Cyan
+    Start-Process -FilePath $AppExe -WorkingDirectory $Root
+  }
+}

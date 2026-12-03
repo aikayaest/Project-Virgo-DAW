@@ -1,0 +1,155 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <!-- Cosmic Obsidian-Violet Document Body -->
+    <radialGradient id="docBg" cx="46%" cy="38%" r="72%">
+      <stop offset="0%" stop-color="#2b184a"/>
+      <stop offset="52%" stop-color="#140f26"/>
+      <stop offset="100%" stop-color="#090812"/>
+    </radialGradient>
+
+    <!-- Primary Green -> Gold Border & Badge -->
+    <linearGradient id="emeraldGold" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#4ade80"/>
+      <stop offset="50%" stop-color="#a3e635"/>
+      <stop offset="100%" stop-color="#facc15"/>
+    </linearGradient>
+
+    <!-- Full Virgo Theme Border -->
+    <linearGradient id="pageBorder" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#4ade80"/>
+      <stop offset="40%" stop-color="#facc15"/>
+      <stop offset="75%" stop-color="#c084fc"/>
+      <stop offset="100%" stop-color="#f472b6"/>
+    </linearGradient>
+
+    <!-- Folded Corner Gradient (Purple -> Pink) -->
+    <linearGradient id="foldGrad" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#9333ea"/>
+      <stop offset="55%" stop-color="#c084fc"/>
+      <stop offset="100%" stop-color="#f472b6"/>
+    </linearGradient>
+
+    <!-- Spica Starlight Halo -->
+    <radialGradient id="spicaHalo" cx="60%" cy="46%" r="34%">
+      <stop offset="0%" stop-color="#facc15" stop-opacity="0.48"/>
+      <stop offset="45%" stop-color="#4ade80" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#4ade80" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Nebula Glow -->
+    <radialGradient id="nebulaPink" cx="35%" cy="28%" r="42%">
+      <stop offset="0%" stop-color="#ec4899" stop-opacity="0.30"/>
+      <stop offset="60%" stop-color="#a855f7" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#a855f7" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Waveform Gradient -->
+    <linearGradient id="waveGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="30%" stop-color="#4ade80"/>
+      <stop offset="68%" stop-color="#facc15"/>
+      <stop offset="100%" stop-color="#f472b6"/>
+    </linearGradient>
+
+    <filter id="glow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="4.5" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+
+    <filter id="dropShadow" x="-15%" y="-10%" width="130%" height="130%">
+      <feDropShadow dx="0" dy="10" stdDeviation="10" flood-color="#000000" flood-opacity="0.55"/>
+    </filter>
+
+    <clipPath id="docClip">
+      <path d="M 96 24 L 326 24 L 444 142 L 444 456 Q 444 488 412 488 L 96 488 Q 64 488 64 456 L 64 56 Q 64 24 96 24 Z"/>
+    </clipPath>
+  </defs>
+
+  <!-- Main Folded Document Sheet -->
+  <g filter="url(#dropShadow)">
+    <path d="M 96 24 L 326 24 L 444 142 L 444 456 Q 444 488 412 488 L 96 488 Q 64 488 64 456 L 64 56 Q 64 24 96 24 Z"
+          fill="url(#docBg)" stroke="url(#pageBorder)" stroke-width="8" stroke-linejoin="round"/>
+  </g>
+
+  <!-- Clipped Cosmic Glow & Astrolabe Backdrop -->
+  <g clip-path="url(#docClip)">
+    <circle cx="190" cy="150" r="175" fill="url(#nebulaPink)"/>
+    <circle cx="300" cy="235" r="155" fill="url(#spicaHalo)"/>
+
+    <!-- Subtle Zodiac Ring -->
+    <circle cx="250" cy="198" r="118" fill="none" stroke="url(#emeraldGold)" stroke-opacity="0.26" stroke-width="2"/>
+    <circle cx="250" cy="198" r="102" fill="none" stroke="#f472b6" stroke-opacity="0.25" stroke-width="1.5" stroke-dasharray="5 8"/>
+
+    <!-- Subtle Star Dust -->
+    <circle cx="122" cy="96" r="3" fill="#38bdf8" opacity="0.8"/>
+    <circle cx="136" cy="282" r="2.8" fill="#c084fc" opacity="0.8"/>
+    <circle cx="380" cy="264" r="3" fill="#f472b6" opacity="0.8"/>
+    <circle cx="226" cy="78" r="2.5" fill="#fde047" opacity="0.85"/>
+    <circle cx="358" cy="186" r="2.5" fill="#4ade80" opacity="0.8"/>
+
+    <!-- Folded Top-Right Dog-Ear Shadow -->
+    <path d="M 326 24 L 326 116 Q 326 142 352 142 L 444 142 L 444 162 L 344 162 Q 312 162 312 130 L 312 24 Z"
+          fill="#000000" fill-opacity="0.38"/>
+
+    <!-- Folded Top-Right Dog-Ear Flap -->
+    <path d="M 326 24 L 444 142 L 352 142 Q 326 142 326 116 Z"
+          fill="url(#foldGrad)" stroke="#fde047" stroke-opacity="0.45" stroke-width="2.5" stroke-linejoin="round"/>
+  </g>
+
+  <!-- VIRGO / PARTHENOS CONSTELLATION (Centerpiece) -->
+  <g stroke="url(#emeraldGold)" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" fill="none" filter="url(#glow)">
+    <polyline points="134,186 176,214 222,208 258,162 238,116"/>
+    <polyline points="222,208 286,208 258,162"/>
+    <line x1="222" y1="208" x2="300" y2="262"/>
+    <line x1="286" y1="208" x2="300" y2="262"/>
+    <polyline points="286,208 338,190 360,222"/>
+    <polyline points="258,162 314,136"/>
+    <line x1="176" y1="214" x2="184" y2="264"/>
+  </g>
+
+  <!-- Constellation Stars -->
+  <g filter="url(#glow)">
+    <circle cx="134" cy="186" r="7" fill="#4ade80"/>
+    <circle cx="176" cy="214" r="6.5" fill="#fde047"/>
+    <circle cx="222" cy="208" r="8" fill="#ffffff"/>
+    <circle cx="258" cy="162" r="7.5" fill="#4ade80"/>
+    <circle cx="238" cy="116" r="7" fill="#f472b6"/>
+    <circle cx="286" cy="208" r="7" fill="#fde047"/>
+    <circle cx="338" cy="190" r="6" fill="#c084fc"/>
+    <circle cx="360" cy="222" r="6" fill="#38bdf8"/>
+    <circle cx="314" cy="136" r="5.5" fill="#f472b6"/>
+    <circle cx="184" cy="264" r="6" fill="#4ade80"/>
+
+    <!-- Brilliant Alpha Virginis (SPICA) 4-Point Star -->
+    <polygon points="300,236 306,256 326,262 306,268 300,288 294,268 274,262 294,256" fill="#fef08a"/>
+    <circle cx="300" cy="262" r="11" fill="#ffffff"/>
+  </g>
+
+  <!-- Studio Audio Waveform Ribbon -->
+  <g fill="url(#waveGrad)" opacity="0.95">
+    <rect x="108" y="328" width="12" height="20" rx="6"/>
+    <rect x="128" y="316" width="12" height="44" rx="6"/>
+    <rect x="148" y="302" width="12" height="72" rx="6"/>
+    <rect x="168" y="320" width="12" height="36" rx="6"/>
+    <rect x="188" y="294" width="12" height="88" rx="6"/>
+    <rect x="208" y="310" width="12" height="56" rx="6"/>
+    <rect x="228" y="324" width="12" height="28" rx="6"/>
+    <rect x="248" y="290" width="12" height="96" rx="6"/>
+    <rect x="268" y="308" width="12" height="60" rx="6"/>
+    <rect x="288" y="318" width="12" height="40" rx="6"/>
+    <rect x="308" y="298" width="12" height="80" rx="6"/>
+    <rect x="328" y="314" width="12" height="48" rx="6"/>
+    <rect x="348" y="306" width="12" height="64" rx="6"/>
+    <rect x="368" y="320" width="12" height="36" rx="6"/>
+    <rect x="388" y="328" width="12" height="20" rx="6"/>
+  </g>
+
+  <!-- Bold High-Contrast VIRGODAW Extension Badge -->
+  <rect x="82" y="398" width="348" height="68" rx="18" fill="url(#emeraldGold)" stroke="#090812" stroke-width="4"/>
+  <text x="256" y="445" text-anchor="middle"
+        font-family="Segoe UI, Arial Black, sans-serif" font-weight="900" font-size="38" letter-spacing="2.2"
+        fill="#090812">VIRGODAW</text>
+</svg>

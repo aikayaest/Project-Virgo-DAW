@@ -1,0 +1,408 @@
+import { app, BrowserWindow, ipcMain, powerMonitor, shell } from 'electron';
+import { ChildProcess, spawn } from 'child_process';
+import fs from 'fs';
+import http from 'http';
+import path from 'path';
+
+const WORKSPACE_ROOT = path.resolve(__dirname, '..');
+const BACKEND_URL = 'http://127.0.0.1:8765/api/health';
+const SMOKE_TEST = process.argv.includes('--smoke-test');
+
+// Allow Web Audio API playback immediately without Chromium gesture blocks
+app.setName('Virgo DAW');
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+if (process.platform === 'win32') {
+  app.setAppUserModelId('com.parthenos.virgo-daw');
+}
+
+// Keep a single desktop instance (skip lock during automated smoke tests)
+const gotSingleInstanceLock = SMOKE_TEST ? true : app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+}
+
+let mainWindow: BrowserWindow | null = null;
+let pythonProc: ChildProcess | null = null;
+let backendBootPromise: Promise<boolean> | null = null;
+let isQuitting = false;
+let backendRestartTimestamps: number[] = [];
+
+const REQUIRED_API_VERSION = 3;
+
+function logBackendLine(line: string): void {
+  try {
+    const logDir = app.getPath('userData');
+    fs.mkdirSync(logDir, { recursive: true });
+    const logPath = path.join(logDir, 'virgo-backend.log');
+    fs.appendFileSync(logPath, `[${new Date().toISOString()}] ${line}\n`, 'utf8');
+  } catch {
+    // never crash GUI process on logging failure
+  }
+}
+
+function fetchHealthVersion(url: string): Promise<{ alive: boolean; apiVersion: number }> {
+  return new Promise((resolve) => {
+    const req = http.get(url, { timeout: 1200 }, (res) => {
+      let body = '';
+      res.on('data', (chunk) => {
+        body += chunk;
+      });
+      res.on('end', () => {
+        try {
+          const parsed = JSON.parse(body);
+          resolve({ alive: (res.statusCode ?? 500) < 500, apiVersion: Number(parsed.api_version || 1) });
+        } catch {
+          resolve({ alive: (res.statusCode ?? 500) < 500, apiVersion: 1 });
+        }
+      });
+    });
+    req.on('error', () => resolve({ alive: false, apiVersion: 0 }));
+    req.on('timeout', () => {
+      req.destroy();
+      resolve({ alive: false, apiVersion: 0 });
+    });
+  });
+}
+
+function pingUrl(url: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const req = http.get(url, { timeout: 1200 }, (res) => {
+      res.resume();
+      resolve((res.statusCode ?? 500) < 500);
+    });
+    req.on('error', () => resolve(false));
+    req.on('timeout', () => {
+      req.destroy();
+      resolve(false);
+    });
+  });
+}
+
+function ensurePythonBackend(): Promise<boolean> {
+  if (backendBootPromise) return backendBootPromise;
+  backendBootPromise = _ensurePythonBackendImpl().finally(() => {
+    backendBootPromise = null;
+  });
+  return backendBootPromise;
+}
+
+async function _ensurePythonBackendImpl(): Promise<boolean> {
+  const health = await fetchHealthVersion(BACKEND_URL);
+  if (health.alive && health.apiVersion >= REQUIRED_API_VERSION) {
+    return true;
+  }
+
+  // If an existing child process is still starting, wait briefly before spawning a duplicate
+  if (pythonProc && !pythonProc.killed && pythonProc.exitCode === null) {
+    for (let i = 0; i < 20; i++) {
+      const h = await fetchHealthVersion(BACKEND_URL);
+      if (h.alive) return true;
+      await new Promise((r) => setTimeout(r, 250));
+    }
+  }
+
+  const venvPy = path.join(WORKSPACE_ROOT, '.venv', 'Scripts', 'python.exe');
+  const pythonBin = fs.existsSync(venvPy) ? venvPy : 'py';
+  const scriptPath = path.join(WORKSPACE_ROOT, 'python', 'state_server.py');
+  const args = pythonBin === 'py' ? ['-3', scriptPath] : [scriptPath];
+
+  // Write backend stdout/stderr directly to a file descriptor so a console-less Windows GUI
+  // Electron process NEVER hits EBADF/EPIPE on process.stdout/stderr!
+  let logFd: number | null = null;
+  try {
+    const logDir = app.getPath('userData');
+    fs.mkdirSync(logDir, { recursive: true });
+    const logPath = path.join(logDir, 'virgo-backend.log');
+    // Trim oversized log on startup
+    try {
+      const st = fs.statSync(logPath);
+      if (st.size > 2 * 1024 * 1024) {
+        fs.truncateSync(logPath, 0);
+      }
+    } catch {
+      // ignore if file does not exist yet
+    }
+    logFd = fs.openSync(logPath, 'a');
+  } catch {
+    logFd = null;
+  }
+
+  logBackendLine(`Spawning Python backend: ${pythonBin} ${args.join(' ')}`);
+
+  let exitedEarly = false;
+  const child = spawn(pythonBin, args, {
+    cwd: WORKSPACE_ROOT,
+    stdio: logFd !== null ? ['ignore', logFd, logFd] : 'ignore',
+    windowsHide: true,
+    env: {
+      ...process.env,
+      PYTHONUNBUFFERED: '1',
+      PYTHONUTF8: '1',
+      PYTHONIOENCODING: 'utf-8',
+    },
+  });
+  pythonProc = child;
+
+  // Parent can close its copy of the fd immediately after spawn inherits it
+  if (logFd !== null) {
+    try {
+      fs.closeSync(logFd);
+    } catch {
+      // ignore
+    }
+  }
+
+  child.on('error', (err) => {
+    exitedEarly = true;
+    logBackendLine(`Python spawn error: ${err.message}`);
+  });
+
+  child.on('exit', (code, signal) => {
+    exitedEarly = true;
+    logBackendLine(`Python backend exited (code=${code}, signal=${signal})`);
+    if (pythonProc === child) {
+      pythonProc = null;
+    }
+    // Auto-revive if the desktop window is still open and we are not quitting
+    if (!isQuitting && !SMOKE_TEST && mainWindow && !mainWindow.isDestroyed()) {
+      const now = Date.now();
+      backendRestartTimestamps = backendRestartTimestamps.filter((t) => now - t < 60_000);
+      if (backendRestartTimestamps.length < 5) {
+        backendRestartTimestamps.push(now);
+        setTimeout(() => {
+          if (!isQuitting && mainWindow && !mainWindow.isDestroyed()) {
+            void ensurePythonBackend();
+          }
+        }, 1200);
+      } else {
+        logBackendLine('Backend restart limit reached (5/min); waiting for manual ensure');
+      }
+    }
+  });
+
+  // Allow up to 20s for cold next-day boot (Windows Defender + cold disk cache)
+  for (let i = 0; i < 80; i++) {
+    const h = await fetchHealthVersion(BACKEND_URL);
+    if (h.alive) {
+      logBackendLine(`Python backend healthy (api_version=${h.apiVersion})`);
+      return true;
+    }
+    if (exitedEarly) break;
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  logBackendLine('Timed out waiting for Python backend health check');
+  return false;
+}
+
+interface WindowState {
+  width: number;
+  height: number;
+  x?: number;
+  y?: number;
+  maximized?: boolean;
+}
+
+function getWindowStatePath(): string {
+  return path.join(app.getPath('userData'), 'virgo-window-state.json');
+}
+
+function loadWindowState(): WindowState {
+  try {
+    const raw = fs.readFileSync(getWindowStatePath(), 'utf8');
+    const parsed = JSON.parse(raw);
+    return {
+      width: Math.max(1100, Number(parsed.width) || 1460),
+      height: Math.max(700, Number(parsed.height) || 920),
+      x: typeof parsed.x === 'number' ? parsed.x : undefined,
+      y: typeof parsed.y === 'number' ? parsed.y : undefined,
+      maximized: !!parsed.maximized,
+    };
+  } catch {
+    return { width: 1460, height: 920 };
+  }
+}
+
+function saveWindowState(win: BrowserWindow): void {
+  if (SMOKE_TEST) return;
+  try {
+    const maximized = win.isMaximized();
+    const bounds = maximized ? win.getNormalBounds() : win.getBounds();
+    const data: WindowState = {
+      width: bounds.width,
+      height: bounds.height,
+      x: bounds.x,
+      y: bounds.y,
+      maximized,
+    };
+    fs.writeFileSync(getWindowStatePath(), JSON.stringify(data, null, 2), 'utf8');
+  } catch {
+    // ignore disk errors
+  }
+}
+
+async function createWindow(): Promise<void> {
+  await ensurePythonBackend();
+
+  const iconPath = path.join(WORKSPACE_ROOT, 'assets', 'icons', 'virgo-daw.ico');
+  const savedWin = loadWindowState();
+  mainWindow = new BrowserWindow({
+    width: savedWin.width,
+    height: savedWin.height,
+    x: savedWin.x,
+    y: savedWin.y,
+    minWidth: 1100,
+    minHeight: 700,
+    backgroundColor: '#0b0913',
+    title: 'Virgo DAW — Parthenos Studio',
+    icon: fs.existsSync(iconPath) ? iconPath : undefined,
+    show: !SMOKE_TEST,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+
+  if (!SMOKE_TEST && savedWin.maximized) {
+    mainWindow.maximize();
+  }
+
+  let saveTimer: NodeJS.Timeout | null = null;
+  const scheduleSaveBounds = () => {
+    if (!mainWindow || SMOKE_TEST) return;
+    if (saveTimer) clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => {
+      if (mainWindow && !mainWindow.isDestroyed()) saveWindowState(mainWindow);
+    }, 250);
+  };
+  mainWindow.on('resize', scheduleSaveBounds);
+  mainWindow.on('move', scheduleSaveBounds);
+  mainWindow.on('maximize', scheduleSaveBounds);
+  mainWindow.on('unmaximize', scheduleSaveBounds);
+  mainWindow.on('close', () => {
+    if (mainWindow) saveWindowState(mainWindow);
+  });
+
+  const runtimeErrors: string[] = [];
+  mainWindow.webContents.on('console-message', (_e, level, message) => {
+    if (level >= 3) runtimeErrors.push(`console.error: ${message}`);
+  });
+  mainWindow.webContents.on('render-process-gone', (_e, details) => {
+    runtimeErrors.push(`render-process-gone: ${details.reason}`);
+  });
+
+  const devServerAlive = !SMOKE_TEST && (await pingUrl('http://127.0.0.1:5173'));
+  if (devServerAlive) {
+    await mainWindow.loadURL('http://127.0.0.1:5173');
+  } else {
+    const distIndex = path.join(WORKSPACE_ROOT, 'dist', 'index.html');
+    await mainWindow.loadFile(distIndex);
+  }
+
+  if (SMOKE_TEST) {
+    await new Promise((r) => setTimeout(r, 2400));
+    const check = await mainWindow.webContents.executeJavaScript(`(async () => {
+      const text = () => (document.getElementById('root')?.innerText || '').toLowerCase();
+      const rawText = () => document.getElementById('root')?.innerText || '';
+      const proText = text();
+      const hasVirgoEmoji = rawText().includes('♍');
+      const playModeBtn = Array.from(document.querySelectorAll('button')).find((b) => b.innerText.includes('Play Mode'));
+      if (playModeBtn) playModeBtn.click();
+      await new Promise((r) => setTimeout(r, 350));
+      const jamText = text();
+      const tourBtn = Array.from(document.querySelectorAll('button')).find((b) => b.innerText.includes('Interactive Walkthrough'));
+      if (tourBtn) tourBtn.click();
+      await new Promise((r) => setTimeout(r, 350));
+      const tourText = text();
+      return {
+        len: proText.length,
+        hasVirgo: proText.includes('virgo daw'),
+        hasNoEmoji: !hasVirgoEmoji,
+        hasMcpLive: proText.includes('mcp live'),
+        hasArrangement: proText.includes('arrangement'),
+        hasPlayMode: jamText.includes('play jam') && jamText.includes('melody blocks'),
+        hasSpotlightTour: tourText.includes('play mode interactive tour') && tourText.includes('try it here'),
+      };
+    })()`);
+    console.log('SMOKE_CHECK:', JSON.stringify(check));
+    console.log('SMOKE_ERRORS:', JSON.stringify(runtimeErrors));
+    const ok =
+      check.len > 100 &&
+      check.hasVirgo &&
+      check.hasNoEmoji &&
+      check.hasMcpLive &&
+      check.hasArrangement &&
+      check.hasPlayMode &&
+      check.hasSpotlightTour &&
+      runtimeErrors.length === 0;
+    if (pythonProc && !pythonProc.killed) {
+      pythonProc.kill();
+    }
+    app.exit(ok ? 0 : 1);
+  }
+
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+  });
+}
+
+ipcMain.handle('backend:status', async () => ({
+  online: await pingUrl(BACKEND_URL),
+}));
+
+ipcMain.handle('backend:ensure', async () => ({
+  online: await ensurePythonBackend(),
+}));
+
+ipcMain.handle('shell:openFolder', async (_evt, folderPath?: string) => {
+  const target = folderPath || path.join(WORKSPACE_ROOT, 'projects');
+  try {
+    if (fs.existsSync(target) && fs.statSync(target).isFile()) {
+      shell.showItemInFolder(target);
+      return true;
+    }
+    if (!fs.existsSync(target)) {
+      fs.mkdirSync(target, { recursive: true });
+    }
+    await shell.openPath(target);
+    return true;
+  } catch {
+    await shell.openPath(path.join(WORKSPACE_ROOT, 'projects'));
+    return false;
+  }
+});
+
+if (gotSingleInstanceLock) {
+  app.on('second-instance', () => {
+    void ensurePythonBackend();
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    }
+  });
+
+  app.whenReady().then(() => {
+    powerMonitor.on('resume', () => {
+      logBackendLine('System resumed from sleep/hibernate — verifying Python backend');
+      void ensurePythonBackend();
+    });
+    return createWindow();
+  });
+}
+
+app.on('window-all-closed', () => {
+  isQuitting = true;
+  if (pythonProc && !pythonProc.killed) {
+    pythonProc.kill();
+  }
+  if (process.platform !== 'darwin') {
+    app.quit();
+  }
+});
+
+app.on('before-quit', () => {
+  isQuitting = true;
+  if (pythonProc && !pythonProc.killed) {
+    pythonProc.kill();
+  }
+});

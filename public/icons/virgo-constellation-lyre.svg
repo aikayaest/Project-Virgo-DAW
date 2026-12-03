@@ -1,0 +1,94 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <radialGradient id="lyreBg" cx="50%" cy="44%" r="68%">
+      <stop offset="0%" stop-color="#2c1545"/>
+      <stop offset="55%" stop-color="#121426"/>
+      <stop offset="100%" stop-color="#080a12"/>
+    </radialGradient>
+    <radialGradient id="auraPink" cx="50%" cy="38%" r="48%">
+      <stop offset="0%" stop-color="#ec4899" stop-opacity="0.3"/>
+      <stop offset="55%" stop-color="#9333ea" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#9333ea" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="goldLyre" x1="15%" y1="10%" x2="85%" y2="90%">
+      <stop offset="0%" stop-color="#fef08a"/>
+      <stop offset="42%" stop-color="#facc15"/>
+      <stop offset="100%" stop-color="#22c55e"/>
+    </linearGradient>
+    <linearGradient id="emeraldTrim" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#4ade80"/>
+      <stop offset="60%" stop-color="#fde047"/>
+      <stop offset="100%" stop-color="#f472b6"/>
+    </linearGradient>
+    <filter id="glow" x="-35%" y="-35%" width="170%" height="170%">
+      <feGaussianBlur stdDeviation="4.5" result="b"/>
+      <feMerge>
+        <feMergeNode in="b"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+
+  <rect x="14" y="14" width="484" height="484" rx="112" fill="url(#lyreBg)" stroke="url(#emeraldTrim)" stroke-width="5"/>
+  <circle cx="256" cy="230" r="205" fill="url(#auraPink)"/>
+
+  <!-- Subtle Soundwave Rings Behind Lyre -->
+  <circle cx="256" cy="260" r="182" fill="none" stroke="#4ade80" stroke-opacity="0.22" stroke-width="2" stroke-dasharray="8 8"/>
+  <circle cx="256" cy="260" r="146" fill="none" stroke="#f472b6" stroke-opacity="0.22" stroke-width="1.5"/>
+
+  <!-- Classical Greek Lyre / Kithara Frame -->
+  <!-- Crossbar -->
+  <rect x="134" y="122" width="244" height="18" rx="9" fill="url(#goldLyre)" filter="url(#glow)"/>
+  <circle cx="136" cy="131" r="12" fill="#f472b6" stroke="#fde047" stroke-width="3"/>
+  <circle cx="376" cy="131" r="12" fill="#f472b6" stroke="#fde047" stroke-width="3"/>
+
+  <!-- Left & Right Graceful Horns -->
+  <path d="M 164 132 C 110 176, 102 262, 152 332 C 174 364, 206 382, 232 388"
+        fill="none" stroke="url(#goldLyre)" stroke-width="22" stroke-linecap="round"/>
+  <path d="M 348 132 C 402 176, 410 262, 360 332 C 338 364, 306 382, 280 388"
+        fill="none" stroke="url(#goldLyre)" stroke-width="22" stroke-linecap="round"/>
+
+  <!-- Inner Emerald Highlight on Horns -->
+  <path d="M 164 132 C 118 176, 112 258, 158 326" fill="none" stroke="#4ade80" stroke-width="5" stroke-linecap="round" opacity="0.85"/>
+  <path d="M 348 132 C 394 176, 400 258, 354 326" fill="none" stroke="#4ade80" stroke-width="5" stroke-linecap="round" opacity="0.85"/>
+
+  <!-- Sculpted Soundbox Base -->
+  <path d="M 182 346 Q 256 324 330 346 L 316 404 Q 256 426 196 404 Z"
+        fill="#1e1336" stroke="url(#goldLyre)" stroke-width="6"/>
+  <path d="M 204 374 Q 256 358 308 374" fill="none" stroke="#f472b6" stroke-width="3" stroke-linecap="round"/>
+
+  <!-- 5 Shimmering Harp Strings -->
+  <g stroke="#fef08a" stroke-opacity="0.72" stroke-width="2.6">
+    <line x1="204" y1="140" x2="214" y2="346"/>
+    <line x1="230" y1="140" x2="235" y2="342"/>
+    <line x1="256" y1="140" x2="256" y2="340"/>
+    <line x1="282" y1="140" x2="277" y2="342"/>
+    <line x1="308" y1="140" x2="298" y2="346"/>
+  </g>
+
+  <!-- Virgo Constellation Interwoven Across the Strings -->
+  <g stroke="#4ade80" stroke-width="3.8" fill="none" stroke-linecap="round" stroke-linejoin="round" filter="url(#glow)">
+    <polyline points="178,224 222,250 264,202 246,162"/>
+    <polyline points="222,250 288,248 264,202"/>
+    <line x1="222" y1="250" x2="256" y2="316"/>
+    <line x1="288" y1="248" x2="256" y2="316"/>
+    <polyline points="288,248 334,218"/>
+  </g>
+
+  <!-- Star Nodes -->
+  <g filter="url(#glow)">
+    <circle cx="178" cy="224" r="6.5" fill="#fde047"/>
+    <circle cx="222" cy="250" r="8" fill="#4ade80"/>
+    <circle cx="264" cy="202" r="7.5" fill="#fde047"/>
+    <circle cx="246" cy="162" r="6.5" fill="#f472b6"/>
+    <circle cx="288" cy="248" r="7.5" fill="#4ade80"/>
+    <circle cx="334" cy="218" r="6.5" fill="#38bdf8"/>
+  </g>
+
+  <!-- Blazing Spica Star at Heart of Lyre Bridge -->
+  <g transform="translate(256 316)" filter="url(#glow)">
+    <polygon points="0,-32 6,-8 32,0 6,8 0,32 -6,8 -32,0 -6,-8" fill="#fde047"/>
+    <polygon points="0,-18 4,-4 18,0 4,4 0,18 -4,4 -18,0 -4,-4" transform="rotate(45)" fill="#4ade80"/>
+    <circle cx="0" cy="0" r="7" fill="#ffffff"/>
+  </g>
+</svg>

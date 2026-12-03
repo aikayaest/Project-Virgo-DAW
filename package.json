@@ -1,0 +1,39 @@
+{
+  "name": "virgo-daw",
+  "version": "1.0.0",
+  "description": "Virgo DAW — Agent-Native Desktop DAW inspired by Parthenos & the Virgo Constellation, with Real-Time Audio Engine, Python Vocal/DSP Lab, MCP Server, and Parthenos Brain Integration",
+  "main": "dist-electron/main.js",
+  "scripts": {
+    "dev:vite": "vite",
+    "dev:electron": "tsc -p tsconfig.electron.json && electron .",
+    "dev": "concurrently -k \"npm run dev:vite\" \"wait-on http://127.0.0.1:5173 && npm run dev:electron\"",
+    "build:renderer": "vite build",
+    "build:electron": "tsc -p tsconfig.electron.json",
+    "build": "npm run build:renderer && npm run build:electron",
+    "start": "npm run build && electron .",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.electron.json --noEmit",
+    "test:python": ".venv\\Scripts\\python.exe -m pytest tests -v",
+    "setup:extras": ".venv\\Scripts\\python.exe scripts\\download_extras.py"
+  },
+  "dependencies": {
+    "lucide-react": "^0.468.0",
+    "zustand": "^5.0.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "@types/react": "^19.0.2",
+    "@types/react-dom": "^19.0.2",
+    "@vitejs/plugin-react": "^4.3.4",
+    "autoprefixer": "^10.4.20",
+    "concurrently": "^9.1.0",
+    "electron": "^34.0.0",
+    "postcss": "^8.4.49",
+    "rcedit": "^5.0.2",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "tailwindcss": "^3.4.17",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.6",
+    "wait-on": "^8.0.1"
+  }
+}

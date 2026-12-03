@@ -1,0 +1,191 @@
+import React, { useMemo, useState } from 'react';
+import { BookOpen, Compass, Lightbulb, Search, Sparkles, Volume2, X } from 'lucide-react';
+import { GUIDE_CATEGORIES, GUIDEBOOK_ENTRIES } from '../data/guidebook';
+import { useDawStore } from '../store/useDawStore';
+
+export const GuidebookModal: React.FC = () => {
+  const { showGuideModal, setShowGuideModal, guideInitialTopic, helpTipsEnabled, setHelpTipsEnabled, startTour } =
+    useDawStore();
+
+  const [query, setQuery] = useState('');
+  const [category, setCategory] = useState<string>('All');
+  const [selectedId, setSelectedId] = useState<string>('play-mode-playbook');
+
+  const activeId = guideInitialTopic && GUIDEBOOK_ENTRIES.some((e) => e.id === guideInitialTopic)
+    ? guideInitialTopic
+    : selectedId;
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return GUIDEBOOK_ENTRIES.filter((entry) => {
+      if (category !== 'All' && entry.category !== category) return false;
+      if (!q) return true;
+      return (
+        entry.title.toLowerCase().includes(q) ||
+        entry.shortTip.toLowerCase().includes(q) ||
+        entry.meaning.toLowerCase().includes(q) ||
+        entry.soundsLike.toLowerCase().includes(q) ||
+        entry.keywords.some((k) => k.toLowerCase().includes(q))
+      );
+    });
+  }, [query, category]);
+
+  const currentEntry =
+    filtered.find((e) => e.id === activeId) ||
+    GUIDEBOOK_ENTRIES.find((e) => e.id === activeId) ||
+    filtered[0] ||
+    GUIDEBOOK_ENTRIES[0];
+
+  if (!showGuideModal) return null;
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+      <div className="virgo-panel border border-[var(--v-border)] rounded-xl w-full max-w-4xl h-[82vh] flex flex-col overflow-hidden shadow-2xl">
+        <div className="virgo-accent-bar" />
+        {/* Header */}
+        <div className="px-4 py-3 border-b border-[var(--v-border)] flex items-center justify-between gap-3 shrink-0">
+          <div className="flex items-center gap-2">
+            <BookOpen className="w-4 h-4 text-[var(--v-primary-yellow)]" />
+            <div>
+              <h2 className="text-sm font-bold text-white">Virgo DAW · Studio Guidebook &amp; Music Glossary</h2>
+              <p className="text-[10px] text-[var(--v-muted)]">
+                Plain-English explanations for every button, sound term, and Play Mode trick
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => startTour('play')}
+              className="studio-btn border-[var(--v-primary-green)]/60 text-[var(--v-primary-yellow)]"
+            >
+              <Compass className="w-3.5 h-3.5 text-[var(--v-primary-green)]" /> Play Mode Tour
+            </button>
+            <button
+              onClick={() => startTour('pro')}
+              className="studio-btn border-[var(--v-support-purple)]/60 text-slate-100"
+            >
+              <Compass className="w-3.5 h-3.5 text-[var(--v-support-pink)]" /> Pro Studio Tour
+            </button>
+            <label className="flex items-center gap-1.5 text-xs text-slate-200 cursor-pointer bg-[var(--v-surface)] border border-[var(--v-border)] px-2.5 py-1 rounded">
+              <input
+                type="checkbox"
+                checked={helpTipsEnabled}
+                onChange={(e) => setHelpTipsEnabled(e.target.checked)}
+              />
+              <span>? Hover Hints</span>
+            </label>
+            <button onClick={() => setShowGuideModal(false)} className="text-[var(--v-muted)] hover:text-white">
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* Search & Category Pills */}
+        <div className="px-4 py-2.5 border-b border-[var(--v-border)] space-y-2 virgo-bg shrink-0">
+          <div className="relative">
+            <Search className="w-4 h-4 text-[var(--v-primary-green)] absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder='Search anything... e.g. "LUFS", "Auto-Tune", "formant", "muddy", "chords", "wrong note", "swing", "MCP"'
+              autoFocus
+              className="studio-input w-full pl-9 py-2 text-xs"
+            />
+          </div>
+          <div className="flex flex-wrap gap-1">
+            {GUIDE_CATEGORIES.map((cat) => (
+              <button
+                key={cat}
+                onClick={() => setCategory(cat)}
+                className={`studio-btn text-[11px] py-0.5 ${category === cat ? 'studio-btn-active' : ''}`}
+              >
+                {cat}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Two-Pane Reader */}
+        <div className="flex-1 flex min-h-0 overflow-hidden">
+          {/* Left Topic List */}
+          <div className="w-72 shrink-0 border-r border-[var(--v-border)] overflow-y-auto p-2 space-y-1 virgo-bg">
+            {filtered.length === 0 && (
+              <div className="p-4 text-xs text-[var(--v-muted)] text-center">
+                No entries matched "{query}". Try words like "beat", "vocal", "bass", "reverb", or "loud".
+              </div>
+            )}
+            {filtered.map((entry) => {
+              const active = currentEntry?.id === entry.id;
+              return (
+                <button
+                  key={entry.id}
+                  onClick={() => {
+                    useDawStore.setState({ guideInitialTopic: null });
+                    setSelectedId(entry.id);
+                  }}
+                  className={`w-full text-left p-2.5 rounded-lg border transition-colors ${
+                    active
+                      ? 'bg-[var(--v-elevated)] border-[var(--v-primary-green)] text-white'
+                      : 'border-transparent hover:bg-[var(--v-surface)] text-slate-300'
+                  }`}
+                >
+                  <div className="text-xs font-semibold leading-snug">{entry.title}</div>
+                  <div className="text-[10px] font-mono text-[var(--v-primary-yellow)] mt-0.5">
+                    {entry.category}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Right Detailed Article */}
+          {currentEntry && (
+            <div className="flex-1 overflow-y-auto p-5 space-y-4">
+              <div>
+                <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded bg-[var(--v-support-purple)]/20 text-[var(--v-support-pink)] border border-[var(--v-support-purple)]/40">
+                  {currentEntry.category}
+                </span>
+                <h3 className="text-lg font-bold text-white mt-2">{currentEntry.title}</h3>
+                <p className="text-xs text-[var(--v-primary-yellow)] mt-1 font-medium">
+                  {currentEntry.shortTip}
+                </p>
+              </div>
+
+              <div className="virgo-bg border border-[var(--v-border)] rounded-lg p-3.5 space-y-1.5">
+                <div className="text-[11px] font-semibold text-[var(--v-primary-green)] flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5" /> What It Means (Plain English)
+                </div>
+                <p className="text-xs text-slate-200 leading-relaxed">{currentEntry.meaning}</p>
+              </div>
+
+              <div className="virgo-bg border border-[var(--v-border)] rounded-lg p-3.5 space-y-1.5">
+                <div className="text-[11px] font-semibold text-[var(--v-accent-blue)] flex items-center gap-1.5">
+                  <Volume2 className="w-3.5 h-3.5" /> What It Sounds Like / Does
+                </div>
+                <p className="text-xs text-slate-200 leading-relaxed">{currentEntry.soundsLike}</p>
+              </div>
+
+              <div className="bg-emerald-950/30 border border-[var(--v-primary-green)]/40 rounded-lg p-3.5 space-y-1.5">
+                <div className="text-[11px] font-semibold text-[var(--v-primary-yellow)] flex items-center gap-1.5">
+                  <Lightbulb className="w-3.5 h-3.5" /> Try This!
+                </div>
+                <p className="text-xs text-emerald-100 leading-relaxed">{currentEntry.tryThis}</p>
+              </div>
+
+              <div className="flex items-center justify-between pt-2 border-t border-[var(--v-border)] text-[11px] text-[var(--v-muted)]">
+                <span className="flex items-center gap-1.5">
+                  <Compass className="w-3.5 h-3.5 text-[var(--v-support-pink)]" />
+                  <span>Where to find it: <strong className="text-slate-200">{currentEntry.where}</strong></span>
+                </span>
+                <span className="font-mono text-[10px]">
+                  Tags: {currentEntry.keywords.slice(0, 4).join(', ')}
+                </span>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
