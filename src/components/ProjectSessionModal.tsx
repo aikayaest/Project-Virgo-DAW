@@ -238,8 +238,19 @@ export const ProjectSessionModal: React.FC = () => {
 
             <button
               onClick={async () => {
-                await createProject(name, styleTag || 'Custom', bpm, key, scale, !blankCanvas);
-                setShowProjectModal(false);
+                try {
+                  await createProject(
+                    name.trim() || 'Untitled Session',
+                    styleTag.trim() || 'Custom',
+                    Math.max(40, Math.min(240, Number(bpm) || 115)),
+                    key,
+                    scale,
+                    !blankCanvas
+                  );
+                  setShowProjectModal(false);
+                } catch {
+                  // error toast already displayed by store; keep modal open
+                }
               }}
               className="w-full py-2 rounded font-bold text-xs bg-gradient-to-r from-[var(--v-primary-green)] to-[var(--v-primary-yellow)] text-black hover:brightness-110 flex items-center justify-center gap-1.5"
             >

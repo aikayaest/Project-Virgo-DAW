@@ -11,6 +11,9 @@ contextBridge.exposeInMainWorld('aetherDesktop', {
   windowIsMaximized: () => ipcRenderer.invoke('window:isMaximized'),
   setZoomFactor: (factor: number) => ipcRenderer.invoke('window:setZoomFactor', factor),
   openDevTools: () => ipcRenderer.invoke('window:openDevTools'),
+  getAppVersion: () => ipcRenderer.invoke('app:getVersion'),
+  checkForUpdates: () => ipcRenderer.invoke('app:checkUpdate'),
+  runUpdate: () => ipcRenderer.invoke('app:runUpdate'),
   onWindowMaximizedChange: (cb: (maximized: boolean) => void) => {
     const listener = (_evt: Electron.IpcRendererEvent, maximized: boolean) => cb(maximized);
     ipcRenderer.on('window:maximized-changed', listener);

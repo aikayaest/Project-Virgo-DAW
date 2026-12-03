@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  ArrowUpCircle,
   Copy,
   Minus,
   Settings,
@@ -40,10 +41,42 @@ export const VirgoTitleBar: React.FC = () => {
 
   const [openMenu, setOpenMenu] = useState<MenuKey>(null);
   const [isMaximized, setIsMaximized] = useState(false);
+  const [appVersion, setAppVersion] = useState<string>('1.2.0');
+  const [updateInfo, setUpdateInfo] = useState<{
+    currentVersion: string;
+    latestVersion: string;
+    updateAvailable: boolean;
+  } | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
 
   const desktop = typeof window !== 'undefined' ? (window as any).aetherDesktop : null;
   const hasNativeControls = Boolean(desktop?.windowClose);
+
+  useEffect(() => {
+    if (!desktop) return;
+    desktop.getAppVersion?.().then((v: string) => {
+      if (v) setAppVersion(v);
+    }).catch(() => {});
+
+    const timer = window.setTimeout(() => {
+      desktop.checkForUpdates?.().then((info: any) => {
+        if (info && typeof info.updateAvailable === 'boolean') {
+          setUpdateInfo(info);
+        }
+      }).catch(() => {});
+    }, 2000);
+
+    return () => window.clearTimeout(timer);
+  }, [desktop]);
+
+  const handleRunUpdate = async () => {
+    if (!desktop?.runUpdate || !updateInfo) return;
+    const ok = window.confirm(
+      `Update Virgo DAW from v${updateInfo.currentVersion} to v${updateInfo.latestVersion}?\n\nYour projects, voicebanks, and SoundFonts are preserved. Virgo DAW will close, pull the update, rebuild, and relaunch.`
+    );
+    if (!ok) return;
+    await desktop.runUpdate();
+  };
 
   useEffect(() => {
     if (!desktop?.windowIsMaximized) return;
@@ -138,8 +171,8 @@ export const VirgoTitleBar: React.FC = () => {
           <span className="font-bold tracking-wider text-[10.5px] bg-gradient-to-r from-[var(--v-primary-green)] via-[var(--v-primary-yellow)] to-[var(--v-support-pink)] bg-clip-text text-transparent">
             VIRGO DAW
           </span>
-          <span className="text-[9px] font-mono px-1 py-0.2 rounded bg-white/5 text-[var(--v-muted)] border border-white/10">
-            v1.1
+          <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-white/5 text-[var(--v-primary-green)] border border-[var(--v-primary-green)]/30">
+            v{appVersion}
           </span>
         </button>
 
@@ -212,8 +245,19 @@ export const VirgoTitleBar: React.FC = () => {
         )}
       </div>
 
-      {/* Right: Quick Settings + Native-Style Custom Window Controls */}
+      {/* Right: Update Pill + Quick Settings + Native-Style Custom Window Controls */}
       <div className="flex items-center h-full virgo-no-drag">
+        {updateInfo?.updateAvailable && (
+          <button
+            onClick={() => void handleRunUpdate()}
+            className="mr-1.5 px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-gradient-to-r from-[var(--v-primary-green)] to-[var(--v-primary-yellow)] text-black hover:brightness-110 flex items-center gap-1 shadow-[0_0_10px_rgba(74,222,128,0.4)] transition-all"
+            title={`New version v${updateInfo.latestVersion} is available — click to update!`}
+          >
+            <ArrowUpCircle className="w-3 h-3" />
+            <span>Update v{updateInfo.latestVersion}</span>
+          </button>
+        )}
+
         <button
           onClick={() => setShowSettingsModal(true)}
           className="h-full px-2.5 flex items-center gap-1 text-[var(--v-muted)] hover:text-[var(--v-primary-yellow)] hover:bg-white/5 transition-colors"

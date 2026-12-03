@@ -576,13 +576,41 @@ export const useDawStore = create<DawStore>((set, get) => ({
   },
 
   createProject: async (name, genre, bpm, key, scale, withStarterTracks = true) => {
-    set({ busyLabel: `Creating '${name}'...` });
+    const cleanName = (name || '').trim() || 'Untitled Session';
+    const cleanGenre = (genre || '').trim() || 'Custom';
+    const cleanBpm = Math.max(20, Math.min(300, Number(bpm) || 115));
+    set({ busyLabel: `Creating '${cleanName}'...` });
     try {
-      await apiFetch('/api/project/new', {
+      audioEngine.pause();
+      const res = await apiFetch<{ project: ProjectState }>('/api/project/new', {
         method: 'POST',
-        body: JSON.stringify({ name, genre, bpm, key, scale, with_starter_tracks: withStarterTracks, source: 'ui' }),
+        body: JSON.stringify({
+          name: cleanName,
+          genre: cleanGenre,
+          bpm: cleanBpm,
+          key,
+          scale,
+          with_starter_tracks: withStarterTracks,
+          source: 'ui',
+        }),
       });
-      get().notify(`Created session '${name}'`, 'ui');
+      if (res?.project) {
+        const firstTrack = res.project.tracks[0] || null;
+        const firstClip = firstTrack?.clips[0] || null;
+        set({
+          project: res.project,
+          isPlaying: false,
+          currentBeat: 0,
+          selectedTrackId: firstTrack?.id || null,
+          selectedClipId: firstClip?.id || null,
+        });
+        audioEngine.setPlayhead(0);
+        audioEngine.syncProject(res.project);
+      }
+      get().notify(`Created session '${cleanName}'`, 'ui');
+    } catch (err: any) {
+      get().notify(`Failed to create session: ${err?.message || err}`, 'error');
+      throw err;
     } finally {
       set({ busyLabel: null });
     }
@@ -598,11 +626,33 @@ export const useDawStore = create<DawStore>((set, get) => ({
   },
 
   loadProject: async (path) => {
-    await apiFetch('/api/project/load', {
-      method: 'POST',
-      body: JSON.stringify({ path, source: 'ui' }),
-    });
-    get().notify('Project loaded', 'ui');
+    set({ busyLabel: 'Loading session...' });
+    try {
+      audioEngine.pause();
+      const res = await apiFetch<{ project: ProjectState }>('/api/project/load', {
+        method: 'POST',
+        body: JSON.stringify({ path, source: 'ui' }),
+      });
+      if (res?.project) {
+        const firstTrack = res.project.tracks[0] || null;
+        const firstClip = firstTrack?.clips[0] || null;
+        set({
+          project: res.project,
+          isPlaying: false,
+          currentBeat: 0,
+          selectedTrackId: firstTrack?.id || null,
+          selectedClipId: firstClip?.id || null,
+        });
+        audioEngine.setPlayhead(0);
+        audioEngine.syncProject(res.project);
+      }
+      get().notify('Project loaded', 'ui');
+    } catch (err: any) {
+      get().notify(`Failed to load project: ${err?.message || err}`, 'error');
+      throw err;
+    } finally {
+      set({ busyLabel: null });
+    }
   },
 
   listSavedProjects: async () => {
@@ -632,7 +682,42 @@ export const useDawStore = create<DawStore>((set, get) => ({
   },
 
   deleteTrack: async (trackId) => {
-    await apiFetch(`/api/tracks/${encodeURIComponent(trackId)}?source=ui`, { method: 'DELETE' });
+    const prevProj = get().project;
+    if (prevProj) {
+      const remaining = prevProj.tracks.filter((t) => t.id !== trackId);
+      if (remaining.length === prevProj.tracks.length) return; // already removed
+      const nextProj: ProjectState = { ...prevProj, tracks: remaining };
+      const wasSelected = get().selectedTrackId === trackId;
+      const nextTrack = wasSelected ? remaining[0] || null : remaining.find((t) => t.id === get().selectedTrackId) || null;
+      const nextClip = wasSelected
+        ? nextTrack?.clips[0]?.id || null
+        : nextTrack?.clips.some((c) => c.id === get().selectedClipId)
+        ? get().selectedClipId
+        : nextTrack?.clips[0]?.id || null;
+      set({
+        project: nextProj,
+        selectedTrackId: nextTrack?.id || null,
+        selectedClipId: nextClip,
+      });
+      audioEngine.syncProject(nextProj);
+    }
+    try {
+      await apiFetch(`/api/tracks/${encodeURIComponent(trackId)}?source=ui`, { method: 'DELETE' });
+    } catch (err: any) {
+      // Ignore 404 from rapid double-click on already-deleted track; otherwise resync from server
+      if (!String(err?.message || '').includes('404')) {
+        get().notify(`Delete track error: ${err?.message || err}`, 'error');
+        try {
+          const fresh = await apiFetch<{ project: ProjectState }>('/api/state');
+          if (fresh?.project) {
+            set({ project: fresh.project });
+            audioEngine.syncProject(fresh.project);
+          }
+        } catch {
+          // ignore
+        }
+      }
+    }
   },
 
   updateTrackMixer: async (trackId, updates) => {

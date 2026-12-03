@@ -437,7 +437,14 @@ class ProjectManager:
                 scale=scale,
                 with_starter_tracks=with_starter_tracks,
             )
-            self.save_project()
+            # Pick a unique folder name so creating a new session never overwrites an existing saved project
+            base_slug = _slug(self._project.name)
+            candidate = PROJECTS_DIR / base_slug / "project.json"
+            suffix = 2
+            while candidate.exists():
+                candidate = PROJECTS_DIR / f"{base_slug}_{suffix}" / "project.json"
+                suffix += 1
+            self.save_project(str(candidate))
             return self._project
 
     def save_project(self, path: Optional[str] = None) -> Path:
@@ -607,6 +614,8 @@ class ProjectManager:
             self._snapshot()
             self._project.tracks = [t for t in self._project.tracks if t.id != trk.id]
             self._bump()
+            if self._project.file_path:
+                self.save_project()
             return trk.id
 
     def set_track_instrument(

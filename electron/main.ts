@@ -2,6 +2,7 @@ import { app, BrowserWindow, ipcMain, Menu, powerMonitor, screen, shell } from '
 import { ChildProcess, spawn } from 'child_process';
 import fs from 'fs';
 import http from 'http';
+import https from 'https';
 import path from 'path';
 
 const WORKSPACE_ROOT = path.resolve(__dirname, '..');
@@ -426,6 +427,111 @@ ipcMain.handle('window:openDevTools', () => {
     mainWindow.webContents.closeDevTools();
   } else {
     mainWindow.webContents.openDevTools({ mode: 'detach' });
+  }
+});
+
+function readPackageVersion(): string {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(WORKSPACE_ROOT, 'package.json'), 'utf8'));
+    return String(pkg.version || '1.0.0');
+  } catch {
+    return '1.0.0';
+  }
+}
+
+function compareSemver(a: string, b: string): number {
+  const pa = a.replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  const pb = b.replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < 3; i++) {
+    const diff = (pa[i] || 0) - (pb[i] || 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
+
+function fetchLatestGitHubTag(): Promise<{ latestVersion: string | null; error?: string }> {
+  return new Promise((resolve) => {
+    const req = https.get(
+      'https://api.github.com/repos/aikayaest/Project-Virgo-DAW/tags?per_page=15',
+      {
+        timeout: 6000,
+        headers: {
+          'User-Agent': `Virgo-DAW/${readPackageVersion()}`,
+          Accept: 'application/vnd.github+json',
+        },
+      },
+      (res) => {
+        let body = '';
+        res.on('data', (chunk) => {
+          body += chunk;
+        });
+        res.on('end', () => {
+          if ((res.statusCode ?? 500) >= 400) {
+            resolve({ latestVersion: null, error: `GitHub API HTTP ${res.statusCode}` });
+            return;
+          }
+          try {
+            const tags = JSON.parse(body);
+            if (!Array.isArray(tags)) {
+              resolve({ latestVersion: null });
+              return;
+            }
+            const semverTags = tags
+              .map((t: any) => String(t?.name || ''))
+              .filter((name: string) => /^v?\d+\.\d+\.\d+$/.test(name));
+            semverTags.sort((x: string, y: string) => compareSemver(y, x));
+            resolve({ latestVersion: semverTags[0] ? semverTags[0].replace(/^v/i, '') : null });
+          } catch {
+            resolve({ latestVersion: null, error: 'Invalid GitHub response' });
+          }
+        });
+      }
+    );
+    req.on('error', (err) => resolve({ latestVersion: null, error: err.message }));
+    req.on('timeout', () => {
+      req.destroy();
+      resolve({ latestVersion: null, error: 'Update check timed out' });
+    });
+  });
+}
+
+ipcMain.handle('app:getVersion', () => readPackageVersion());
+
+ipcMain.handle('app:checkUpdate', async () => {
+  const currentVersion = readPackageVersion();
+  const res = await fetchLatestGitHubTag();
+  const updateAvailable = Boolean(res.latestVersion && compareSemver(res.latestVersion, currentVersion) > 0);
+  return {
+    currentVersion,
+    latestVersion: res.latestVersion || currentVersion,
+    updateAvailable,
+    releaseUrl: 'https://github.com/aikayaest/Project-Virgo-DAW/tags',
+    error: res.error || null,
+  };
+});
+
+ipcMain.handle('app:runUpdate', async () => {
+  const updateScript = path.join(WORKSPACE_ROOT, 'update.ps1');
+  if (!fs.existsSync(updateScript)) {
+    return { ok: false, error: 'update.ps1 not found in workspace root.' };
+  }
+  try {
+    const child = spawn(
+      'powershell.exe',
+      ['-NoExit', '-ExecutionPolicy', 'Bypass', '-File', updateScript],
+      {
+        cwd: WORKSPACE_ROOT,
+        detached: true,
+        stdio: 'ignore',
+      }
+    );
+    child.unref();
+    setTimeout(() => {
+      app.quit();
+    }, 350);
+    return { ok: true };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || 'Failed to launch updater.' };
   }
 });
 
