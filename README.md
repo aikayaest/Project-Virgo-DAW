@@ -1,6 +1,9 @@
 # Virgo DAW
 
-An open-source, agent-native desktop Digital Audio Workstation (DAW) for Windows — built with React, Electron, Web Audio, a Python DSP & Neural Singing backend, and MCP support.
+An open-source, agent-native desktop Digital Audio Workstation (DAW) for Windows — built with React, Electron, Web Audio, a Python DSP & Neural Singing backend, and full MCP control for AI agents.
+
+- **Full Setup & Troubleshooting Guide:** [SETUP.md](SETUP.md)
+- **AI Agent & MCP Control Guide:** [AGENTS.md](AGENTS.md)
 
 ## Features
 
