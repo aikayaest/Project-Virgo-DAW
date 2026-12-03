@@ -199,6 +199,23 @@ export const PianoRoll: React.FC = () => {
           </button>
 
           <button
+            onClick={() =>
+              ensureClipAndMutate(
+                (notes) =>
+                  notes.map((n) => ({
+                    ...n,
+                    start_beat: Math.max(0, Math.round(n.start_beat / Math.max(0.0625, snapBeats)) * Math.max(0.0625, snapBeats)),
+                  })),
+                `Quantized MIDI notes to ${snapBeats} beat grid`
+              )
+            }
+            className="studio-btn text-emerald-300 border-emerald-500/30"
+            title="Quantize all notes cleanly onto the active Snap grid"
+          >
+            Quantize
+          </button>
+
+          <button
             onClick={() => humanizeMidi(track.id, clip?.id)}
             className="studio-btn text-amber-300 border-amber-500/30"
             title="Add natural micro-timing & velocity variation"

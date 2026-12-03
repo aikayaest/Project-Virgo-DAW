@@ -8,6 +8,7 @@ import {
   X,
 } from 'lucide-react';
 import { useDawStore } from '../store/useDawStore';
+import { useI18n } from '../data/i18n';
 
 type MenuKey = 'file' | 'edit' | 'view' | 'help' | null;
 
@@ -41,7 +42,8 @@ export const VirgoTitleBar: React.FC = () => {
 
   const [openMenu, setOpenMenu] = useState<MenuKey>(null);
   const [isMaximized, setIsMaximized] = useState(false);
-  const [appVersion, setAppVersion] = useState<string>('1.4.0');
+  const [appVersion, setAppVersion] = useState<string>('1.5.0');
+  const { t } = useI18n();
   const [updateInfo, setUpdateInfo] = useState<{
     currentVersion: string;
     latestVersion: string;
@@ -118,37 +120,44 @@ export const VirgoTitleBar: React.FC = () => {
 
   const menus: Record<Exclude<MenuKey, null>, MenuItem[]> = {
     file: [
-      { label: 'Sessions & New Project…', action: () => setShowProjectModal(true) },
-      { label: 'Save Project', shortcut: 'Ctrl+S', action: () => void saveProject() },
-      { label: 'Mix Analyzer & Export…', action: () => setShowAnalyzerModal(true), dividerBefore: true },
-      { label: 'Open Projects Folder', action: () => desktop?.openExportsFolder?.() },
-      { label: 'Studio Settings…', shortcut: 'Ctrl+,', action: () => setShowSettingsModal(true), dividerBefore: true },
+      { label: t('menu_sessions'), shortcut: 'Ctrl+O', action: () => setShowProjectModal(true) },
+      { label: t('menu_save'), shortcut: 'Ctrl+S', action: () => void saveProject() },
+      { label: t('menu_export'), action: () => setShowAnalyzerModal(true), dividerBefore: true },
+      { label: t('menu_open_folder'), action: () => desktop?.openExportsFolder?.() },
+      { label: t('menu_settings'), shortcut: 'Ctrl+,', action: () => setShowSettingsModal(true), dividerBefore: true },
       ...(hasNativeControls
-        ? [{ label: 'Exit Virgo DAW', shortcut: 'Alt+F4', action: () => desktop?.windowClose?.(), dividerBefore: true, danger: true }]
+        ? [{ label: t('menu_exit'), shortcut: 'Alt+F4', action: () => desktop?.windowClose?.(), dividerBefore: true, danger: true }]
         : []),
     ],
     edit: [
-      { label: 'Undo', shortcut: 'Ctrl+Z', action: () => void undo() },
-      { label: 'Redo', shortcut: 'Ctrl+Y', action: () => void redo() },
-      { label: 'Split Clip at Playhead', shortcut: 'Ctrl+B', action: () => void splitSelectedClipAtPlayhead(), dividerBefore: true },
-      { label: 'Duplicate Selected Clip', shortcut: 'Ctrl+D', action: () => void duplicateSelectedClip() },
-      { label: 'Audio & Studio Preferences…', shortcut: 'Ctrl+,', action: () => setShowSettingsModal(true), dividerBefore: true },
+      { label: t('menu_undo'), shortcut: 'Ctrl+Z', action: () => void undo() },
+      { label: t('menu_redo'), shortcut: 'Ctrl+Y', action: () => void redo() },
+      { label: t('menu_split'), shortcut: 'Ctrl+B', action: () => void splitSelectedClipAtPlayhead(), dividerBefore: true },
+      { label: t('menu_duplicate'), shortcut: 'Ctrl+D', action: () => void duplicateSelectedClip() },
+      { label: t('menu_prefs'), shortcut: 'Ctrl+,', action: () => setShowSettingsModal(true), dividerBefore: true },
     ],
     view: [
-      { label: uiMode === 'pro' ? 'Switch to Play Mode' : 'Switch to Pro Studio', action: () => setUiMode(uiMode === 'pro' ? 'play' : 'pro') },
-      { label: showInspector ? 'Hide Right Inspector' : 'Show Right Inspector', action: () => setShowInspector(!showInspector) },
-      { label: 'Zoom In UI', shortcut: '+10%', action: () => adjustZoom(0.1), dividerBefore: true },
-      { label: 'Zoom Out UI', shortcut: '-10%', action: () => adjustZoom(-0.1) },
-      { label: 'Reset UI Zoom', shortcut: '100%', action: () => adjustZoom('reset') },
+      { label: uiMode === 'pro' ? t('menu_switch_play') : t('menu_switch_pro'), shortcut: 'Tab', action: () => setUiMode(uiMode === 'pro' ? 'play' : 'pro') },
+      { label: showInspector ? t('menu_hide_inspector') : t('menu_show_inspector'), shortcut: 'I', action: () => setShowInspector(!showInspector) },
+      { label: t('menu_zoom_in'), shortcut: '+10%', action: () => adjustZoom(0.1), dividerBefore: true },
+      { label: t('menu_zoom_out'), shortcut: '-10%', action: () => adjustZoom(-0.1) },
+      { label: t('menu_zoom_reset'), shortcut: '100%', action: () => adjustZoom('reset') },
       ...(desktop?.openDevTools
-        ? [{ label: 'Toggle Developer Tools', action: () => desktop.openDevTools(), dividerBefore: true }]
+        ? [{ label: t('menu_devtools'), action: () => desktop.openDevTools(), dividerBefore: true }]
         : []),
     ],
     help: [
-      { label: 'Interactive Spotlight Tour', action: () => startTour(uiMode === 'play' ? 'play' : 'pro') },
-      { label: 'Virgo DAW Guidebook', action: () => setShowGuideModal(true) },
-      { label: 'Audio Devices & Settings…', action: () => setShowSettingsModal(true), dividerBefore: true },
+      { label: t('menu_tour'), action: () => startTour(uiMode === 'play' ? 'play' : 'pro') },
+      { label: t('menu_guidebook'), shortcut: 'F1', action: () => setShowGuideModal(true) },
+      { label: t('menu_audio_settings'), shortcut: 'Ctrl+,', action: () => setShowSettingsModal(true), dividerBefore: true },
     ],
+  };
+
+  const menuLabels: Record<Exclude<MenuKey, null>, string> = {
+    file: t('menu_file'),
+    edit: t('menu_edit'),
+    view: t('menu_view'),
+    help: t('menu_help'),
   };
 
   return (
@@ -193,7 +202,7 @@ export const VirgoTitleBar: React.FC = () => {
                       : 'text-[var(--v-muted)] hover:text-white hover:bg-white/5'
                   }`}
                 >
-                  {key}
+                  {menuLabels[key]}
                 </button>
 
                 {active && (
@@ -264,7 +273,7 @@ export const VirgoTitleBar: React.FC = () => {
           title="Studio Settings — Audio Devices, Preferences & Themes (Ctrl+,)"
         >
           <Settings className="w-3.5 h-3.5" />
-          <span className="hidden sm:inline text-[10.5px]">Settings</span>
+          <span className="hidden sm:inline text-[10.5px]">{t('settings_btn')}</span>
         </button>
 
         {hasNativeControls && (

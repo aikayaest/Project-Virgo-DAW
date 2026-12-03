@@ -215,9 +215,9 @@ class VirgoJamEngine {
   private async ensureBus(): Promise<{ ctx: AudioContext; out: GainNode }> {
     const ctx = await audioEngine.ensureContext();
     this.ctx = ctx;
-    if (!this.masterGain) {
+    if (!this.masterGain || this.masterGain.context !== ctx) {
       this.masterGain = ctx.createGain();
-      this.masterGain.gain.value = 0.82;
+      this.masterGain.gain.value = 0.85;
       this.masterGain.connect(ctx.destination);
     }
     return { ctx, out: this.masterGain };
@@ -380,14 +380,56 @@ class VirgoJamEngine {
     const buf =
       (await audioEngine.loadAudioBuffer(`assets/samples/kits/${kit}/${sampleKey}.wav`)) ||
       (await audioEngine.loadAudioBuffer(`assets/samples/kits/synthpop_80s/${sampleKey}.wav`));
-    if (!buf) return;
+    const safeT = Math.max(ctx.currentTime + 0.002, t);
+    if (!buf) {
+      // Built-in Web Audio synth drum fallback so Play Mode drums ALWAYS produce sound immediately!
+      this.playFallbackDrum(ctx, out, sampleKey, velocity, safeT);
+      return;
+    }
     const src = ctx.createBufferSource();
     src.buffer = buf;
     const g = ctx.createGain();
-    g.gain.setValueAtTime(Math.min(1.0, (velocity / 127) * 0.72), t);
+    g.gain.setValueAtTime(Math.min(1.0, (velocity / 127) * 0.72), safeT);
     src.connect(g);
     g.connect(out);
+    src.start(safeT);
+  }
+
+  private playFallbackDrum(ctx: AudioContext, out: GainNode, sampleKey: string, velocity: number, t: number) {
+    const gainLvl = Math.min(0.85, (velocity / 127) * 0.65);
+    if (sampleKey === 'kick' || sampleKey === 'tom') {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(sampleKey === 'kick' ? 145 : 190, t);
+      osc.frequency.exponentialRampToValueAtTime(sampleKey === 'kick' ? 42 : 75, t + 0.14);
+      g.gain.setValueAtTime(gainLvl, t);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.24);
+      osc.connect(g);
+      g.connect(out);
+      osc.start(t);
+      osc.stop(t + 0.25);
+      return;
+    }
+    // Noise burst for snare / clap / hi-hat / crash
+    const dur = sampleKey === 'ohh' || sampleKey === 'crash' ? 0.28 : sampleKey === 'chh' ? 0.06 : 0.16;
+    const len = Math.max(1, Math.floor(ctx.sampleRate * dur));
+    const noiseBuf = ctx.createBuffer(1, len, ctx.sampleRate);
+    const ch = noiseBuf.getChannelData(0);
+    for (let i = 0; i < len; i++) ch[i] = Math.random() * 2 - 1;
+    const src = ctx.createBufferSource();
+    src.buffer = noiseBuf;
+    const filt = ctx.createBiquadFilter();
+    filt.type = sampleKey === 'chh' || sampleKey === 'ohh' || sampleKey === 'crash' ? 'highpass' : 'bandpass';
+    filt.frequency.setValueAtTime(sampleKey === 'chh' || sampleKey === 'ohh' ? 6500 : 1800, t);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(gainLvl * (sampleKey === 'chh' ? 0.45 : 0.75), t);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    src.connect(filt);
+    filt.connect(g);
+    g.connect(out);
     src.start(t);
+    src.stop(t + dur + 0.01);
   }
 
   public async triggerPad(padIndex: number) {
@@ -447,7 +489,7 @@ class VirgoJamEngine {
 
   public async playMelodyVoice(pitch: number, when?: number, durSec = 0.38, gainVal = 0.26) {
     const { ctx, out } = await this.ensureBus();
-    const t = when ?? ctx.currentTime + 0.004;
+    const t = Math.max(ctx.currentTime + 0.002, when ?? ctx.currentTime + 0.004);
     const meta = MELODY_SOUND_OPTIONS.find((m) => m.id === this.state.melodyInstrument);
 
     if (meta && meta.sf2Prog !== null) {

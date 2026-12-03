@@ -23,6 +23,7 @@ import {
   loadKeybinds,
   matchesKeybind,
 } from './data/keybinds';
+import { useI18n } from './data/i18n';
 
 export default function App() {
   const {
@@ -61,6 +62,7 @@ export default function App() {
   } = useDawStore();
 
   const [keybinds, setKeybinds] = useState<KeybindMap>(() => loadKeybinds());
+  const { t } = useI18n();
 
   useEffect(() => {
     const reload = () => setKeybinds(loadKeybinds());
@@ -325,11 +327,11 @@ export default function App() {
   };
 
   const tabs: Array<{ id: BottomTab; label: string; icon: React.ReactNode }> = [
-    { id: 'piano_roll', label: 'Piano Roll (MIDI)', icon: <Music2 className="w-3.5 h-3.5" /> },
-    { id: 'step_seq', label: 'Step Sequencer', icon: <Grid3X3 className="w-3.5 h-3.5" /> },
-    { id: 'mixer', label: 'Console Mixer & FX', icon: <Sliders className="w-3.5 h-3.5" /> },
-    { id: 'vocal_studio', label: 'Vocaloid & AI Voices', icon: <Mic className="w-3.5 h-3.5" /> },
-    { id: 'sfx_library', label: 'SFX Library', icon: <Volume2 className="w-3.5 h-3.5" /> },
+    { id: 'piano_roll', label: t('tab_piano_roll'), icon: <Music2 className="w-3.5 h-3.5" /> },
+    { id: 'step_seq', label: t('tab_step_seq'), icon: <Grid3X3 className="w-3.5 h-3.5" /> },
+    { id: 'mixer', label: t('tab_mixer'), icon: <Sliders className="w-3.5 h-3.5" /> },
+    { id: 'vocal_studio', label: t('tab_vocal_studio'), icon: <Mic className="w-3.5 h-3.5" /> },
+    { id: 'sfx_library', label: t('tab_sfx_library'), icon: <Volume2 className="w-3.5 h-3.5" /> },
   ];
 
   return (
@@ -351,7 +353,7 @@ export default function App() {
             VIRGO DAW
           </h1>
           <p className="text-xs text-[var(--v-muted)] font-mono mt-1.5">
-            Warming up Python DSP &amp; Audio Lab engine…
+            {t('loading_dsp')}
           </p>
           <div className="w-56 h-1.5 rounded-full bg-white/10 overflow-hidden mt-4 border border-white/5">
             <div className="h-full w-1/2 rounded-full bg-gradient-to-r from-[var(--v-primary-green)] via-[var(--v-primary-yellow)] to-[var(--v-support-pink)] animate-pulse" />
@@ -391,7 +393,7 @@ export default function App() {
                 ))}
               </div>
               <div className="hidden xl:block shrink-0 text-[10px] font-mono text-[var(--v-muted)]">
-                Space: Play · Ctrl+B: Split · Ctrl+D: Dup · Ctrl+Z/Y: Undo/Redo · Ctrl+S: Save
+                {t('shortcut_hint')}
               </div>
             </div>
 

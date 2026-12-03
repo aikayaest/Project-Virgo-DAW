@@ -1,15 +1,17 @@
 import React, { useMemo, useState } from 'react';
 import { BookOpen, Compass, Lightbulb, Search, Sparkles, Volume2, X } from 'lucide-react';
-import { GUIDE_CATEGORIES, GUIDEBOOK_ENTRIES } from '../data/guidebook';
+import { GUIDE_CATEGORIES, GUIDE_CATEGORY_LABELS_TR, GUIDEBOOK_ENTRIES } from '../data/guidebook';
 import { useDawStore } from '../store/useDawStore';
+import { useI18n } from '../data/i18n';
 
 export const GuidebookModal: React.FC = () => {
   const { showGuideModal, setShowGuideModal, guideInitialTopic, helpTipsEnabled, setHelpTipsEnabled, startTour } =
     useDawStore();
+  const { lang, t } = useI18n();
 
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<string>('All');
-  const [selectedId, setSelectedId] = useState<string>('play-mode-playbook');
+  const [selectedId, setSelectedId] = useState<string>('lesson-1-first-beat');
 
   const activeId = guideInitialTopic && GUIDEBOOK_ENTRIES.some((e) => e.id === guideInitialTopic)
     ? guideInitialTopic
@@ -47,9 +49,11 @@ export const GuidebookModal: React.FC = () => {
           <div className="flex items-center gap-2">
             <BookOpen className="w-4 h-4 text-[var(--v-primary-yellow)]" />
             <div>
-              <h2 className="text-sm font-bold text-white">Virgo DAW · Studio Guidebook &amp; Music Glossary</h2>
+              <h2 className="text-sm font-bold text-white">{t('guide_title')}</h2>
               <p className="text-[10px] text-[var(--v-muted)]">
-                Plain-English explanations for every button, sound term, and Play Mode trick
+                {lang === 'tr'
+                  ? 'Sıfırdan müzik yapım dersleri, kısayollar ve tüm stüdyo terimlerinin sade açıklamaları'
+                  : 'Step-by-step beginner lessons, shortcuts, and plain-English explanations for every studio tool'}
               </p>
             </div>
           </div>
@@ -88,7 +92,7 @@ export const GuidebookModal: React.FC = () => {
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder='Search anything... e.g. "LUFS", "Auto-Tune", "formant", "muddy", "chords", "wrong note", "swing", "MCP"'
+              placeholder={t('guide_search')}
               autoFocus
               className="studio-input w-full pl-9 py-2 text-xs"
             />
@@ -100,7 +104,7 @@ export const GuidebookModal: React.FC = () => {
                 onClick={() => setCategory(cat)}
                 className={`studio-btn text-[11px] py-0.5 ${category === cat ? 'studio-btn-active' : ''}`}
               >
-                {cat}
+                {lang === 'tr' ? GUIDE_CATEGORY_LABELS_TR[cat] || cat : cat}
               </button>
             ))}
           </div>
@@ -130,9 +134,11 @@ export const GuidebookModal: React.FC = () => {
                       : 'border-transparent hover:bg-[var(--v-surface)] text-slate-300'
                   }`}
                 >
-                  <div className="text-xs font-semibold leading-snug">{entry.title}</div>
+                  <div className="text-xs font-semibold leading-snug">
+                    {lang === 'tr' && entry.titleTr ? entry.titleTr : entry.title}
+                  </div>
                   <div className="text-[10px] font-mono text-[var(--v-primary-yellow)] mt-0.5">
-                    {entry.category}
+                    {lang === 'tr' ? GUIDE_CATEGORY_LABELS_TR[entry.category] || entry.category : entry.category}
                   </div>
                 </button>
               );
@@ -144,39 +150,52 @@ export const GuidebookModal: React.FC = () => {
             <div className="flex-1 overflow-y-auto p-5 space-y-4">
               <div>
                 <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded bg-[var(--v-support-purple)]/20 text-[var(--v-support-pink)] border border-[var(--v-support-purple)]/40">
-                  {currentEntry.category}
+                  {lang === 'tr' ? GUIDE_CATEGORY_LABELS_TR[currentEntry.category] || currentEntry.category : currentEntry.category}
                 </span>
-                <h3 className="text-lg font-bold text-white mt-2">{currentEntry.title}</h3>
+                <h3 className="text-lg font-bold text-white mt-2">
+                  {lang === 'tr' && currentEntry.titleTr ? currentEntry.titleTr : currentEntry.title}
+                </h3>
                 <p className="text-xs text-[var(--v-primary-yellow)] mt-1 font-medium">
-                  {currentEntry.shortTip}
+                  {lang === 'tr' && currentEntry.shortTipTr ? currentEntry.shortTipTr : currentEntry.shortTip}
                 </p>
               </div>
 
               <div className="virgo-bg border border-[var(--v-border)] rounded-lg p-3.5 space-y-1.5">
                 <div className="text-[11px] font-semibold text-[var(--v-primary-green)] flex items-center gap-1.5">
-                  <Sparkles className="w-3.5 h-3.5" /> What It Means (Plain English)
+                  <Sparkles className="w-3.5 h-3.5" /> {lang === 'tr' ? 'Ne İşe Yarar?' : 'What It Means (Plain English)'}
                 </div>
-                <p className="text-xs text-slate-200 leading-relaxed">{currentEntry.meaning}</p>
+                <p className="text-xs text-slate-200 leading-relaxed">
+                  {lang === 'tr' && currentEntry.meaningTr ? currentEntry.meaningTr : currentEntry.meaning}
+                </p>
               </div>
 
               <div className="virgo-bg border border-[var(--v-border)] rounded-lg p-3.5 space-y-1.5">
                 <div className="text-[11px] font-semibold text-[var(--v-accent-blue)] flex items-center gap-1.5">
-                  <Volume2 className="w-3.5 h-3.5" /> What It Sounds Like / Does
+                  <Volume2 className="w-3.5 h-3.5" /> {lang === 'tr' ? 'Nasıl Duyulur?' : 'What It Sounds Like / Does'}
                 </div>
-                <p className="text-xs text-slate-200 leading-relaxed">{currentEntry.soundsLike}</p>
+                <p className="text-xs text-slate-200 leading-relaxed">
+                  {lang === 'tr' && currentEntry.soundsLikeTr ? currentEntry.soundsLikeTr : currentEntry.soundsLike}
+                </p>
               </div>
 
               <div className="bg-emerald-950/30 border border-[var(--v-primary-green)]/40 rounded-lg p-3.5 space-y-1.5">
                 <div className="text-[11px] font-semibold text-[var(--v-primary-yellow)] flex items-center gap-1.5">
-                  <Lightbulb className="w-3.5 h-3.5" /> Try This!
+                  <Lightbulb className="w-3.5 h-3.5" /> {lang === 'tr' ? 'Şimdi Dene!' : 'Try This!'}
                 </div>
-                <p className="text-xs text-emerald-100 leading-relaxed">{currentEntry.tryThis}</p>
+                <p className="text-xs text-emerald-100 leading-relaxed">
+                  {lang === 'tr' && currentEntry.tryThisTr ? currentEntry.tryThisTr : currentEntry.tryThis}
+                </p>
               </div>
 
               <div className="flex items-center justify-between pt-2 border-t border-[var(--v-border)] text-[11px] text-[var(--v-muted)]">
                 <span className="flex items-center gap-1.5">
                   <Compass className="w-3.5 h-3.5 text-[var(--v-support-pink)]" />
-                  <span>Where to find it: <strong className="text-slate-200">{currentEntry.where}</strong></span>
+                  <span>
+                    {lang === 'tr' ? 'Nerede bulunur:' : 'Where to find it:'}{' '}
+                    <strong className="text-slate-200">
+                      {lang === 'tr' && currentEntry.whereTr ? currentEntry.whereTr : currentEntry.where}
+                    </strong>
+                  </span>
                 </span>
                 <span className="font-mono text-[10px]">
                   Tags: {currentEntry.keywords.slice(0, 4).join(', ')}

@@ -1,7 +1,9 @@
 export interface GuideEntry {
   id: string;
   title: string;
+  titleTr?: string;
   category:
+    | 'Learn From Scratch'
     | 'Play Mode Playbook'
     | 'Getting Started'
     | 'Beats & Rhythm'
@@ -13,14 +15,34 @@ export interface GuideEntry {
     | 'Keyboard Shortcuts';
   keywords: string[];
   shortTip: string;
+  shortTipTr?: string;
   meaning: string;
+  meaningTr?: string;
   soundsLike: string;
+  soundsLikeTr?: string;
   tryThis: string;
+  tryThisTr?: string;
   where: string;
+  whereTr?: string;
 }
+
+export const GUIDE_CATEGORY_LABELS_TR: Record<string, string> = {
+  All: 'Tümü',
+  'Learn From Scratch': 'Sıfırdan Müzik Dersleri',
+  'Play Mode Playbook': 'Play Mode Rehberi',
+  'Getting Started': 'Başlangıç',
+  'Beats & Rhythm': 'Ritim & Davul',
+  'Melodies & Scales': 'Melodi & Gamlar',
+  'Synths & SoundFonts': 'Synth & SoundFont',
+  'Vocals & Auto-Tune': 'Vokal & Auto-Tune',
+  'Mixing & FX': 'Mikser & Efektler',
+  'Mastering & AI': 'Mastering & AI',
+  'Keyboard Shortcuts': 'Klavye Kısayolları',
+};
 
 export const GUIDE_CATEGORIES = [
   'All',
+  'Learn From Scratch',
   'Play Mode Playbook',
   'Getting Started',
   'Beats & Rhythm',
@@ -33,6 +55,93 @@ export const GUIDE_CATEGORIES = [
 ] as const;
 
 export const GUIDEBOOK_ENTRIES: GuideEntry[] = [
+  // --- LEARN FROM SCRATCH (BEGINNER STEP-BY-STEP LESSONS — NO AI NEEDED) ---
+  {
+    id: 'lesson-1-first-beat',
+    title: 'Lesson 1: Build Your First Drum Beat From Scratch',
+    titleTr: 'Ders 1: Sıfırdan İlk Davul Ritmini Yap',
+    category: 'Learn From Scratch',
+    keywords: ['beginner', 'lesson', 'drums', 'kick', 'snare', 'hi-hat', 'beat', 'başlangıç', 'ders', 'davul', 'ritim'],
+    shortTip: 'Every pop, hip-hop, rock, and electronic beat starts with just 3 sounds: Kick (boom), Snare (crack), and Hi-Hat (tick).',
+    shortTipTr: 'Pop, hip-hop, rock ve elektronik tüm ritimler sadece 3 sesle başlar: Kick (bas vuruş), Snare (trampet) ve Hi-Hat (zil).',
+    meaning: 'A 16-step bar has 4 main beats: steps 1, 5, 9, and 13. Put Kick on 1 & 9, Snare on 5 & 13, and Hi-Hat on every odd step (1, 3, 5, 7, 9, 11, 13, 15). That single pattern powers thousands of hit songs!',
+    meaningTr: '16 adımlık bir ölçüde 4 ana vuruş vardır: 1, 5, 9 ve 13. adımlar. Kick\'i 1 ve 9\'a, Snare\'i 5 ve 13\'e, Hi-Hat\'i tek sayılara (1, 3, 5, 7, 9, 11, 13, 15) koy. Bu temel kalıp binlerce hit şarkının kalbidir!',
+    soundsLike: 'BOOM – tick – CRACK – tick – BOOM – tick – CRACK – tick (classic head-nodding groove).',
+    soundsLikeTr: 'GÜM – tık – ÇAT – tık – GÜM – tık – ÇAT – tık (klasik kafa sallatan temel ritim).',
+    tryThis: 'Press 2 to open Step Sequencer (or open Play Mode → Melody & Beat Painter), set BPM to 100–120, place Kick on 1 & 9, Snare on 5 & 13, and Hi-Hat on every second box. Hit Space to listen!',
+    tryThisTr: 'Adım Sıralayıcıyı açmak için 2\'ye bas (veya Play Mode → Melodi & Ritim Boyama), BPM\'i 100–120 yap, Kick\'i 1 ve 9\'a, Snare\'i 5 ve 13\'e, Hi-Hat\'i birer atlayarak koy. Dinlemek için Space\'e bas!',
+    where: 'Bottom Dock → Step Sequencer (Key 2) or Play Mode',
+    whereTr: 'Alt Panel → Adım Sıralayıcı (2 tuşu) veya Play Mode',
+  },
+  {
+    id: 'lesson-2-chords-simple',
+    title: 'Lesson 2: Chords Made Simple (Emotional vs. Happy)',
+    titleTr: 'Ders 2: Akorları Kolayca Anla (Duygusal ve Neşeli)',
+    category: 'Learn From Scratch',
+    keywords: ['beginner', 'lesson', 'chords', 'major', 'minor', 'progression', 'akor', 'majör', 'minör', 'ders'],
+    shortTip: 'A chord is just 3 notes played together. Major chords sound bright and happy; Minor chords sound emotional, moody, or cinematic.',
+    shortTipTr: 'Akor, aynı anda çalınan 3 notadır. Majör akorlar parlak ve neşeli; Minör akorlar duygusal, hüzünlü veya sinematik tınlar.',
+    meaning: 'You do not need to memorize music theory to build great chords. Turn ON "Scale Guide" in the Piano Roll, pick any highlighted note as your base, skip 1 highlighted row, place a note, skip 1 more highlighted row, place a note — boom, you just built a real chord in key!',
+    meaningTr: 'Harika akorlar yazmak için teori ezberlemene gerek yok. Piano Roll\'da "Scale Guide"ı aç, vurgulanan bir notaya tıkla, bir vurgulu satır atlayıp ikinci notayı koy, bir vurgulu satır daha atlayıp üçüncüyü koy — tebrikler, gama tam uyumlu bir akor kurdun!',
+    soundsLike: 'Chords are the emotional "bed" of your song that tells the listener whether the track feels joyful, nostalgic, epic, or dark.',
+    soundsLikeTr: 'Akorlar şarkının duygusal zeminidir; dinleyiciye parçanın neşeli, nostaljik, epik ya da karanlık olduğunu hissettirir.',
+    tryThis: 'Try Play Mode → Live Scale Piano or Beat & Chord Pads (keys 1–4) to hear how 4 chords flow together, then open Piano Roll (Key 1) and draw 4 long chords across 4 bars.',
+    tryThisTr: 'Play Mode → Canlı Piyano Klavyesi veya Ritim & Akor Padleri (1–4 tuşları) ile 4 akorun uyumunu dinle, sonra Piano Roll\'u (1 tuşu) açıp 4 ölçü boyunca uzun akorlar çiz.',
+    where: 'Piano Roll (Key 1) or Play Mode → Beat & Chord Pads',
+    whereTr: 'Piano Roll (1 tuşu) veya Play Mode → Ritim & Akor Padleri',
+  },
+  {
+    id: 'lesson-3-bassline',
+    title: 'Lesson 3: Writing a Bassline That Locks With Your Kick',
+    titleTr: 'Ders 3: Davulla Bütünleşen Bas Hattı Yazmak',
+    category: 'Learn From Scratch',
+    keywords: ['beginner', 'lesson', 'bass', 'bassline', 'root note', 'kick', 'bas', 'ders', 'ritim'],
+    shortTip: 'Start your bassline by copying the lowest (root) note of each chord, dropped 1 octave lower, hitting at the same time as your Kick drum.',
+    shortTipTr: 'Bas hattına her akorun en alt (kök) notasını 1 oktav aşağı indirerek ve Kick davuluyla aynı anda vurdurarak başla.',
+    meaning: 'Bass connects your rhythm (Drums) and harmony (Chords). When the bass hits on the exact same beat as the Kick, the track immediately sounds tight, deep, and professional.',
+    meaningTr: 'Bas, ritim (Davul) ile armoni (Akorlar) arasındaki köprüdür. Bas notası Kick vuruşuyla aynı anda geldiğinde şarkı anında dolgun, sıkı ve profesyonel duyulur.',
+    soundsLike: 'Deep warmth and weight underneath your song — the part you feel in your chest.',
+    soundsLikeTr: 'Şarkının altındaki derin sıcaklık ve dolgunluk — göğsünde hissettiğin o güçlü temel.',
+    tryThis: 'Add a Bass track (Ctrl+Shift+T), pick an Analog Bass or 808 preset, and place low notes (C2–C3) on beat 1 and beat 3 matching your chord roots.',
+    tryThisTr: 'Yeni bir kanal ekle (Ctrl+Shift+T), Analog Bass veya 808 seç ve akorlarının kök notalarını düşük oktavda (C2–C3) 1. ve 3. vuruşlara yerleştir.',
+    where: 'Piano Roll (Key 1) · Low octaves C2–C3',
+    whereTr: 'Piano Roll (1 tuşu) · Alt oktavlar C2–C3',
+  },
+  {
+    id: 'lesson-4-melody-keyboard',
+    title: 'Lesson 4: Play & Record Melodies With Your Computer Keyboard',
+    titleTr: 'Ders 4: Bilgisayar Klavyesiyle Melodi Çal ve Kaydet',
+    category: 'Learn From Scratch',
+    keywords: ['beginner', 'lesson', 'melody', 'piano', 'keyboard', 'midi', 'quantize', 'melodi', 'piyano', 'klavye'],
+    shortTip: 'Turn ON "Keys" in the top bar (or open Play Mode → Live Scale Piano) to play melodies with Z–M and Q–U, then hit Quantize to tighten timing.',
+    shortTipTr: 'Üst bardan "Klavye"yi aç (veya Play Mode → Canlı Piyano) ve Z–M / Q–U tuşlarıyla melodi çal; ardından zamanlamayı oturtmak için Quantize (Hizala) kullan.',
+    meaning: 'Great melodies are simple, singable, and leave breathing room (silence between phrases). Repeat a short 4-note idea twice, then change the last note to create a catchy hook!',
+    meaningTr: 'İyi melodiler sade, akılda kalıcı ve nefes alan (aralarda boşluk bırakan) melodilerdir. Kısa 4 notalık bir fikri iki kez tekrarla, sonunda tek bir notayı değiştir — akılda kalıcı nakaratın hazır!',
+    soundsLike: 'A memorable lead line or vocal melody that someone can hum after hearing it once.',
+    soundsLikeTr: 'Bir kez dinleyen birinin mırıldanabileceği akılda kalıcı ana melodi.',
+    tryThis: 'Click "Keys" in the top bar, select a Piano or Synth Lead track, play along with your beat using Q–U keys, or paint notes in Play Mode → Melody & Beat Painter.',
+    tryThisTr: 'Üst bardaki "Klavye" butonuna tıkla, bir Piyano veya Synth kanalı seç, ritmin üstüne Q–U tuşlarıyla çal veya Play Mode → Melodi & Ritim Boyama\'da kutuları boya.',
+    where: 'Top Bar → Keys button · Play Mode → Live Scale Piano · Piano Roll',
+    whereTr: 'Üst Bar → Klavye butonu · Play Mode → Canlı Piyano · Piano Roll',
+  },
+  {
+    id: 'lesson-5-mix-export',
+    title: 'Lesson 5: Simple 3-Step Mixing & Exporting Your Song',
+    titleTr: 'Ders 5: Basit 3 Adımda Miks ve Şarkını Dışa Aktar',
+    category: 'Learn From Scratch',
+    keywords: ['beginner', 'lesson', 'mix', 'volume', 'pan', 'reverb', 'export', 'wav', 'mp3', 'miks', 'dışa aktar'],
+    shortTip: '1) Balance volumes in the Mixer (Key 3) so nothing clips red. 2) Add subtle Reverb for space. 3) Export WAV/MP3 at -14 LUFS.',
+    shortTipTr: '1) Mikserde (3 tuşu) ses seviyelerini kırmızıya taşmayacak şekilde dengele. 2) Derinlik için hafif Reverb ekle. 3) -14 LUFS ile WAV/MP3 dışa aktar.',
+    meaning: 'Mixing just means making sure every instrument has its own space. Keep Kick, Bass, and Lead Vocal centered; pan guitars/keys slightly left or right; lower anything that covers up your melody.',
+    meaningTr: 'Miks yapmak her enstrümana kendi alanını vermektir. Kick, Bas ve Ana Vokali ortada tut; gitar/klavyeleri hafif sağa-sola (Pan) aç; melodini bastıran kanalların sesini biraz kıs.',
+    soundsLike: 'Clear, balanced, streaming-ready audio that sounds great on both headphones and speakers.',
+    soundsLikeTr: 'Hem kulaklıkta hem hoparlörde temiz, dengeli ve yayına hazır profesyonel ses.',
+    tryThis: 'Press 3 to open the Mixer, pull down overly loud tracks, click Mix / Export in the top bar, and export a 24-bit WAV or 320kbps MP3 to share with friends!',
+    tryThisTr: 'Mikseri açmak için 3\'e bas, fazla yüksek kanalları biraz kıs, üst bardan Mix / Dışa Aktar\'a tıkla ve arkadaşlarınla paylaşmak için WAV veya MP3 olarak kaydet!',
+    where: 'Mixer (Key 3) & Top Bar → Mix / Export',
+    whereTr: 'Mikser (3 tuşu) & Üst Bar → Mix / Dışa Aktar',
+  },
+
   // --- PLAY MODE PLAYBOOK ---
   {
     id: 'play-mode-playbook',

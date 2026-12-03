@@ -18,6 +18,7 @@ import {
 import { useDawStore, VirgoIconId, VirgoThemeId } from '../store/useDawStore';
 import { audioEngine } from '../audio/AudioEngine';
 import { NOTE_NAMES, SCALE_LABELS } from '../audio/musicTheory';
+import { AppLanguage, useI18n } from '../data/i18n';
 import {
   eventToCombo,
   formatCombo,
@@ -90,6 +91,7 @@ export const ThemeSettingsModal: React.FC = () => {
     setIconId,
     notify,
   } = useDawStore();
+  const { lang, setLang, t } = useI18n();
 
   const [activeTab, setActiveTab] = useState<SettingsTab>('audio');
   const [outputs, setOutputs] = useState<MediaDeviceInfo[]>([]);
@@ -102,7 +104,7 @@ export const ThemeSettingsModal: React.FC = () => {
   const [micRawMode, setMicRawMode] = useState<boolean>(() => audioEngine.getAudioPreferences().micRawMode);
   const [deviceStatus, setDeviceStatus] = useState<string>('');
   const [needsMicPerm, setNeedsMicPerm] = useState<boolean>(false);
-  const [appVersion, setAppVersion] = useState<string>('1.4.0');
+  const [appVersion, setAppVersion] = useState<string>('1.5.0');
   const [updateCheck, setUpdateCheck] = useState<{
     checking: boolean;
     latestVersion?: string;
@@ -339,11 +341,11 @@ export const ThemeSettingsModal: React.FC = () => {
   };
 
   const tabs: Array<{ id: SettingsTab; label: string; icon: React.ReactNode }> = [
-    { id: 'audio', label: 'Audio & Devices', icon: <Headphones className="w-3.5 h-3.5" /> },
-    { id: 'general', label: 'General & Display', icon: <Sliders className="w-3.5 h-3.5" /> },
-    { id: 'keybinds', label: 'Keybinds', icon: <Keyboard className="w-3.5 h-3.5" /> },
-    { id: 'appearance', label: 'Appearance', icon: <Palette className="w-3.5 h-3.5" /> },
-    { id: 'about', label: 'About & Updates', icon: <Info className="w-3.5 h-3.5" /> },
+    { id: 'audio', label: t('settings_tab_audio'), icon: <Headphones className="w-3.5 h-3.5" /> },
+    { id: 'general', label: t('settings_tab_general'), icon: <Sliders className="w-3.5 h-3.5" /> },
+    { id: 'keybinds', label: t('settings_tab_keybinds'), icon: <Keyboard className="w-3.5 h-3.5" /> },
+    { id: 'appearance', label: t('settings_tab_appearance'), icon: <Palette className="w-3.5 h-3.5" /> },
+    { id: 'about', label: t('settings_tab_about'), icon: <Info className="w-3.5 h-3.5" /> },
   ];
 
   const defaultKeybinds = getDefaultKeybinds();
@@ -547,6 +549,35 @@ export const ThemeSettingsModal: React.FC = () => {
           {/* TAB 2: GENERAL & DISPLAY */}
           {activeTab === 'general' && (
             <div className="space-y-4">
+              {/* Language Switcher (English / Türkçe) */}
+              <div className="p-3.5 rounded-md virgo-bg border border-[var(--v-border)] flex items-center justify-between gap-3 flex-wrap">
+                <div>
+                  <div className="font-semibold text-white">{t('settings_language')}</div>
+                  <div className="text-[10.5px] text-[var(--v-muted)]">{t('settings_language_desc')}</div>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  {([
+                    ['en', 'English'],
+                    ['tr', 'Türkçe'],
+                  ] as Array<[AppLanguage, string]>).map(([code, label]) => (
+                    <button
+                      key={code}
+                      onClick={() => {
+                        setLang(code);
+                        notify(code === 'tr' ? 'Dil Türkçe olarak ayarlandı' : 'Language switched to English', 'ui');
+                      }}
+                      className={`px-3 py-1.5 rounded text-xs font-semibold border transition-all ${
+                        lang === code
+                          ? 'bg-[var(--v-elevated)] text-[var(--v-primary-yellow)] border-[var(--v-primary-green)]'
+                          : 'virgo-surface text-[var(--v-muted)] border-[var(--v-border)] hover:text-white'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               {/* UI Zoom / Scale */}
               <div className="p-3.5 rounded-md virgo-bg border border-[var(--v-border)] space-y-2.5">
                 <div className="flex items-center justify-between">

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   BookOpen,
@@ -10,6 +10,7 @@ import {
   HelpCircle,
   Palette,
   Pause,
+  Piano,
   Play,
   Radio,
   Redo2,
@@ -23,8 +24,15 @@ import {
   Wand2,
 } from 'lucide-react';
 import { useDawStore } from '../store/useDawStore';
+import { audioEngine } from '../audio/AudioEngine';
 import { NOTE_NAMES, SCALE_LABELS } from '../audio/musicTheory';
 import { HelpTip } from './HelpTip';
+import { useI18n } from '../data/i18n';
+
+const TYPING_PIANO_KEYS: Record<string, number> = {
+  z: 0, s: 1, x: 2, d: 3, c: 4, v: 5, g: 6, b: 7, h: 8, n: 9, j: 10, m: 11,
+  q: 12, '2': 13, w: 14, '3': 15, e: 16, r: 17, '5': 18, t: 19, '6': 20, y: 21, '7': 22, u: 23,
+};
 
 function formatBeatTime(beat: number, beatsPerBar: number): string {
   const bar = Math.floor(beat / beatsPerBar) + 1;
@@ -63,7 +71,93 @@ export const TransportBar: React.FC = () => {
     helpTipsEnabled,
     setHelpTipsEnabled,
     showBrainDrawer,
+    selectedTrackId,
+    notify,
   } = useDawStore();
+  const { t } = useI18n();
+
+  const [typingPianoOn, setTypingPianoOn] = useState(false);
+  const [typingOctave, setTypingOctave] = useState(4);
+  const tapTimesRef = useRef<number[]>([]);
+
+  const handleTapTempo = () => {
+    const now = performance.now();
+    const recent = tapTimesRef.current.filter((ts) => now - ts < 2200);
+    recent.push(now);
+    tapTimesRef.current = recent.slice(-6);
+    if (recent.length >= 2) {
+      let sum = 0;
+      for (let i = 1; i < recent.length; i++) sum += recent[i] - recent[i - 1];
+      const avgMs = sum / (recent.length - 1);
+      const bpm = Math.max(40, Math.min(240, Math.round(60000 / avgMs)));
+      void updateTransport({ bpm });
+    }
+  };
+
+  // Computer Typing Piano + Web MIDI Hardware Keyboard live play in Pro Studio
+  useEffect(() => {
+    const getPlayableTrack = () =>
+      project?.tracks.find((tr) => tr.id === selectedTrackId && (tr.type === 'midi' || tr.type === 'sf2')) ||
+      project?.tracks.find((tr) => tr.type === 'midi' || tr.type === 'sf2') ||
+      null;
+
+    // 1. Web MIDI (USB MIDI keyboards work automatically!)
+    let midiAccess: any = null;
+    const onMidiMessage = (ev: any) => {
+      const [status, note, velocity] = ev.data || [];
+      if ((status & 0xf0) === 0x90 && velocity > 0) {
+        const trk = getPlayableTrack();
+        if (trk) void audioEngine.previewNote(trk, note, velocity, 0.55);
+      }
+    };
+    if (typeof navigator !== 'undefined' && typeof (navigator as any).requestMIDIAccess === 'function') {
+      (navigator as any)
+        .requestMIDIAccess()
+        .then((access: any) => {
+          midiAccess = access;
+          for (const input of access.inputs.values()) {
+            input.onmidimessage = onMidiMessage;
+          }
+        })
+        .catch(() => {});
+    }
+
+    // 2. Computer Typing Piano when toggled ON
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!typingPianoOn || uiMode === 'play') return;
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+      const k = e.key.toLowerCase();
+      if (k === '-' || k === '_') {
+        e.preventDefault();
+        setTypingOctave((o) => Math.max(2, o - 1));
+        return;
+      }
+      if (k === '=' || k === '+') {
+        e.preventDefault();
+        setTypingOctave((o) => Math.min(6, o + 1));
+        return;
+      }
+      const off = TYPING_PIANO_KEYS[k];
+      if (off !== undefined) {
+        const trk = getPlayableTrack();
+        if (trk) {
+          e.preventDefault();
+          e.stopPropagation();
+          void audioEngine.previewNote(trk, typingOctave * 12 + off, 108, 0.5);
+        }
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      if (midiAccess) {
+        for (const input of midiAccess.inputs.values()) input.onmidimessage = null;
+      }
+    };
+  }, [typingPianoOn, typingOctave, uiMode, project, selectedTrackId]);
 
   if (!project) {
     return (
@@ -237,19 +331,49 @@ export const TransportBar: React.FC = () => {
               <span className="text-[9px] text-[var(--v-muted)] uppercase inline-flex items-center">
                 BPM <HelpTip topicId="bpm-tempo" />
               </span>
-              <input
-                type="number"
-                min={40}
-                max={260}
-                step={1}
-                value={Math.round(tr.bpm)}
-                onChange={(e) => {
-                  const v = Number(e.target.value);
-                  if (v >= 30 && v <= 280) updateTransport({ bpm: v });
-                }}
-                className="w-12 bg-transparent text-[var(--v-primary-yellow)] font-semibold focus:outline-none"
-              />
+              <div className="flex items-center gap-1">
+                <input
+                  type="number"
+                  min={40}
+                  max={260}
+                  step={1}
+                  value={Math.round(tr.bpm)}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    if (v >= 30 && v <= 280) updateTransport({ bpm: v });
+                  }}
+                  className="w-11 bg-transparent text-[var(--v-primary-yellow)] font-semibold focus:outline-none"
+                />
+                <button
+                  onClick={handleTapTempo}
+                  className="px-1.5 py-0.5 rounded text-[9px] font-mono bg-white/5 hover:bg-[var(--v-elevated)] text-slate-300 hover:text-[var(--v-primary-yellow)] border border-white/10 transition-colors"
+                  title={t('tap_tempo_title')}
+                >
+                  {t('tap_tempo')}
+                </button>
+              </div>
             </div>
+
+            <div className="h-6 w-px bg-[var(--v-border)]" />
+
+            <button
+              onClick={() => {
+                const next = !typingPianoOn;
+                setTypingPianoOn(next);
+                if (next) {
+                  notify(`Typing Piano ON (Z–M / Q–U, Oct C${typingOctave}, -/+ octave)`, 'ui');
+                }
+              }}
+              className={`px-2 py-1 rounded text-[10px] font-semibold flex items-center gap-1 border transition-all ${
+                typingPianoOn
+                  ? 'bg-emerald-500/20 text-[var(--v-primary-green)] border-[var(--v-primary-green)]/70'
+                  : 'border-transparent text-[var(--v-muted)] hover:text-white hover:bg-white/5'
+              }`}
+              title={t('typing_piano_title')}
+            >
+              <Piano className="w-3.5 h-3.5" />
+              <span>{t('typing_piano')}</span>
+            </button>
 
             <div className="h-6 w-px bg-[var(--v-border)]" />
 
