@@ -3,10 +3,12 @@ import {
   ArrowUpCircle,
   Check,
   Headphones,
+  Info,
   Keyboard,
   Mic,
   Palette,
   RefreshCw,
+  RotateCcw,
   Settings,
   Sliders,
   Sparkles,
@@ -15,8 +17,20 @@ import {
 } from 'lucide-react';
 import { useDawStore, VirgoIconId, VirgoThemeId } from '../store/useDawStore';
 import { audioEngine } from '../audio/AudioEngine';
+import {
+  eventToCombo,
+  formatCombo,
+  getDefaultKeybinds,
+  KEYBIND_CATEGORIES,
+  KEYBIND_DEFS,
+  KeybindActionId,
+  KeybindMap,
+  loadKeybinds,
+  resetKeybinds,
+  saveKeybinds,
+} from '../data/keybinds';
 
-type SettingsTab = 'audio' | 'general' | 'appearance' | 'shortcuts';
+type SettingsTab = 'audio' | 'general' | 'keybinds' | 'appearance' | 'about';
 
 const THEMES: Array<{
   id: VirgoThemeId;
@@ -65,17 +79,6 @@ const ICONS: Array<{ id: VirgoIconId; name: string; desc: string; file: string }
   },
 ];
 
-const SHORTCUTS: Array<[string, string]> = [
-  ['Space', 'Play / Pause transport'],
-  ['R', 'Start / Stop microphone recording'],
-  ['L', 'Toggle loop playback'],
-  ['Ctrl + S', 'Save project'],
-  ['Ctrl + Z / Ctrl + Y', 'Undo / Redo'],
-  ['Ctrl + B', 'Split selected clip at playhead'],
-  ['Ctrl + D', 'Duplicate selected clip'],
-  ['Ctrl + ,', 'Open Studio Settings'],
-];
-
 export const ThemeSettingsModal: React.FC = () => {
   const {
     showSettingsModal,
@@ -102,13 +105,18 @@ export const ThemeSettingsModal: React.FC = () => {
   const [micRawMode, setMicRawMode] = useState<boolean>(() => audioEngine.getAudioPreferences().micRawMode);
   const [deviceStatus, setDeviceStatus] = useState<string>('');
   const [needsMicPerm, setNeedsMicPerm] = useState<boolean>(false);
-  const [appVersion, setAppVersion] = useState<string>('1.2.0');
+  const [appVersion, setAppVersion] = useState<string>('1.3.0');
   const [updateCheck, setUpdateCheck] = useState<{
     checking: boolean;
     latestVersion?: string;
     updateAvailable?: boolean;
     error?: string | null;
   }>({ checking: false });
+
+  // Customizable Keybinds state
+  const [keybinds, setKeybinds] = useState<KeybindMap>(() => loadKeybinds());
+  const [recordingAction, setRecordingAction] = useState<KeybindActionId | null>(null);
+  const [keybindQuery, setKeybindQuery] = useState<string>('');
 
   // General & Display Preferences
   const [uiZoom, setUiZoom] = useState<number>(() => {
@@ -179,7 +187,11 @@ export const ThemeSettingsModal: React.FC = () => {
   };
 
   useEffect(() => {
-    if (!showSettingsModal) return;
+    if (!showSettingsModal) {
+      setRecordingAction(null);
+      return;
+    }
+    setKeybinds(loadKeybinds());
     void refreshDevices(false);
     const desk = typeof window !== 'undefined' ? (window as any).aetherDesktop : null;
     desk?.getAppVersion?.().then((v: string) => {
@@ -191,6 +203,28 @@ export const ThemeSettingsModal: React.FC = () => {
       navigator.mediaDevices?.removeEventListener?.('devicechange', onChange);
     };
   }, [showSettingsModal]);
+
+  // Listen for next key combination while rebinding a shortcut
+  useEffect(() => {
+    if (!recordingAction) return;
+    const onCaptureKey = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === 'Escape') {
+        setRecordingAction(null);
+        return;
+      }
+      const combo = eventToCombo(e);
+      if (!combo) return;
+      const next: KeybindMap = { ...keybinds, [recordingAction]: combo };
+      setKeybinds(next);
+      saveKeybinds(next);
+      setRecordingAction(null);
+      notify(`Updated shortcut to ${formatCombo(combo)}`, 'ui');
+    };
+    window.addEventListener('keydown', onCaptureKey, true);
+    return () => window.removeEventListener('keydown', onCaptureKey, true);
+  }, [recordingAction, keybinds, notify]);
 
   if (!showSettingsModal) return null;
 
@@ -258,9 +292,17 @@ export const ThemeSettingsModal: React.FC = () => {
   const tabs: Array<{ id: SettingsTab; label: string; icon: React.ReactNode }> = [
     { id: 'audio', label: 'Audio & Devices', icon: <Headphones className="w-3.5 h-3.5" /> },
     { id: 'general', label: 'General & Display', icon: <Sliders className="w-3.5 h-3.5" /> },
+    { id: 'keybinds', label: 'Keybinds', icon: <Keyboard className="w-3.5 h-3.5" /> },
     { id: 'appearance', label: 'Appearance', icon: <Palette className="w-3.5 h-3.5" /> },
-    { id: 'shortcuts', label: 'Shortcuts & About', icon: <Keyboard className="w-3.5 h-3.5" /> },
+    { id: 'about', label: 'About & Updates', icon: <Info className="w-3.5 h-3.5" /> },
   ];
+
+  const defaultKeybinds = getDefaultKeybinds();
+  const comboCounts = Object.values(keybinds).reduce<Record<string, number>>((acc, c) => {
+    const k = c.toLowerCase();
+    acc[k] = (acc[k] || 0) + 1;
+    return acc;
+  }, {});
 
   return (
     <div
@@ -563,7 +605,117 @@ export const ThemeSettingsModal: React.FC = () => {
             </div>
           )}
 
-          {/* TAB 3: APPEARANCE & THEMES */}
+          {/* TAB 3: CUSTOMIZABLE KEYBINDS */}
+          {activeTab === 'keybinds' && (
+            <div className="space-y-4">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div>
+                  <div className="text-[11px] font-mono uppercase tracking-wider text-[var(--v-primary-green)]">
+                    Custom Keyboard Shortcuts (Persisted Automatically)
+                  </div>
+                  <p className="text-[11px] text-[var(--v-muted)] mt-0.5">
+                    Click any shortcut badge and press a new key or combo (e.g. Ctrl+K, F2, Shift+M). Press Esc to cancel.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    value={keybindQuery}
+                    onChange={(e) => setKeybindQuery(e.target.value)}
+                    placeholder="Filter shortcuts…"
+                    className="studio-input py-1 text-xs w-40"
+                  />
+                  <button
+                    onClick={() => {
+                      const reset = resetKeybinds();
+                      setKeybinds(reset);
+                      setRecordingAction(null);
+                      notify('All keybinds reset to defaults', 'ui');
+                    }}
+                    className="studio-btn hover:text-amber-300"
+                    title="Restore all default DAW shortcuts"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" /> Reset All
+                  </button>
+                </div>
+              </div>
+
+              {KEYBIND_CATEGORIES.map((cat) => {
+                const q = keybindQuery.trim().toLowerCase();
+                const items = KEYBIND_DEFS.filter(
+                  (d) =>
+                    d.category === cat &&
+                    (!q ||
+                      d.label.toLowerCase().includes(q) ||
+                      d.description.toLowerCase().includes(q) ||
+                      (keybinds[d.id] || '').toLowerCase().includes(q))
+                );
+                if (items.length === 0) return null;
+                return (
+                  <div key={cat} className="p-3 rounded-md virgo-bg border border-[var(--v-border)] space-y-2">
+                    <div className="text-[10.5px] font-mono uppercase tracking-wider text-[var(--v-primary-yellow)]">
+                      {cat}
+                    </div>
+                    <div className="divide-y divide-white/5">
+                      {items.map((def) => {
+                        const combo = keybinds[def.id] || def.defaultCombo;
+                        const isRec = recordingAction === def.id;
+                        const isCustom = combo !== def.defaultCombo;
+                        const isDup = (comboCounts[combo.toLowerCase()] || 0) > 1;
+                        return (
+                          <div
+                            key={def.id}
+                            className="py-2 flex items-center justify-between gap-3 first:pt-0.5 last:pb-0.5"
+                          >
+                            <div className="min-w-0">
+                              <div className="text-slate-100 font-medium flex items-center gap-2">
+                                <span>{def.label}</span>
+                                {isDup && (
+                                  <span className="text-[9.5px] font-mono px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-400/30">
+                                    Conflict
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[10.5px] text-[var(--v-muted)] truncate">{def.description}</div>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                onClick={() => setRecordingAction(isRec ? null : def.id)}
+                                className={`px-2.5 py-1 rounded font-mono text-[11px] border transition-all min-w-[92px] text-center ${
+                                  isRec
+                                    ? 'bg-amber-400/20 border-[var(--v-primary-yellow)] text-[var(--v-primary-yellow)] animate-pulse'
+                                    : isCustom
+                                    ? 'bg-emerald-500/15 border-[var(--v-primary-green)]/60 text-[var(--v-primary-green)] hover:brightness-110'
+                                    : 'bg-[var(--v-elevated)] border-[var(--v-border)] text-slate-200 hover:border-[var(--v-primary-yellow)]'
+                                }`}
+                                title="Click to rebind this shortcut"
+                              >
+                                {isRec ? 'Press keys…' : formatCombo(combo)}
+                              </button>
+                              {isCustom && (
+                                <button
+                                  onClick={() => {
+                                    const next: KeybindMap = { ...keybinds, [def.id]: defaultKeybinds[def.id] };
+                                    setKeybinds(next);
+                                    saveKeybinds(next);
+                                  }}
+                                  className="p-1 rounded text-[var(--v-muted)] hover:text-white hover:bg-white/10"
+                                  title={`Reset to default (${defaultKeybinds[def.id]})`}
+                                >
+                                  <RotateCcw className="w-3 h-3" />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* TAB 4: APPEARANCE & THEMES */}
           {activeTab === 'appearance' && (
             <>
               <div className="space-y-2">
@@ -638,28 +790,9 @@ export const ThemeSettingsModal: React.FC = () => {
             </>
           )}
 
-          {/* TAB 4: SHORTCUTS & ABOUT */}
-          {activeTab === 'shortcuts' && (
+          {/* TAB 5: ABOUT & UPDATES */}
+          {activeTab === 'about' && (
             <div className="space-y-4">
-              <div className="p-3.5 rounded-md virgo-bg border border-[var(--v-border)]">
-                <div className="text-[11px] font-mono uppercase tracking-wider text-[var(--v-primary-green)] mb-2.5">
-                  Pro Studio Keyboard Shortcuts
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  {SHORTCUTS.map(([keys, desc]) => (
-                    <div
-                      key={keys}
-                      className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded bg-black/25 border border-white/5"
-                    >
-                      <span className="text-slate-300">{desc}</span>
-                      <kbd className="px-1.5 py-0.5 rounded bg-[var(--v-elevated)] border border-[var(--v-border)] font-mono text-[10px] text-[var(--v-primary-yellow)] shrink-0">
-                        {keys}
-                      </kbd>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
               <div className="p-3.5 rounded-md virgo-bg border border-[var(--v-border)] space-y-2.5">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <div>

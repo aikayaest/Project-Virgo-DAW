@@ -17,6 +17,12 @@ import { ThemeSettingsModal } from './components/ThemeSettingsModal';
 import { PlayModeView } from './components/PlayModeView';
 import { GuidebookModal } from './components/GuidebookModal';
 import { SpotlightTour } from './components/SpotlightTour';
+import {
+  KEYBINDS_CHANGED_EVENT,
+  KeybindMap,
+  loadKeybinds,
+  matchesKeybind,
+} from './data/keybinds';
 
 export default function App() {
   const {
@@ -24,23 +30,43 @@ export default function App() {
     theme,
     iconId,
     uiMode,
+    setUiMode,
     activeBottomTab,
     setActiveBottomTab,
+    showInspector,
+    setShowInspector,
+    showSettingsModal,
+    setShowSettingsModal,
+    setShowGuideModal,
+    setShowProjectModal,
     toast,
     busyLabel,
     isPlaying,
+    currentBeat,
     play,
     pause,
+    seek,
     toggleRecord,
     undo,
     redo,
     saveProject,
     updateTransport,
+    selectedTrackId,
+    updateTrackMixer,
+    addTrack,
     splitSelectedClipAtPlayhead,
     duplicateSelectedClip,
-    setShowSettingsModal,
+    deleteSelectedClip,
     project,
   } = useDawStore();
+
+  const [keybinds, setKeybinds] = useState<KeybindMap>(() => loadKeybinds());
+
+  useEffect(() => {
+    const reload = () => setKeybinds(loadKeybinds());
+    window.addEventListener(KEYBINDS_CHANGED_EVENT, reload);
+    return () => window.removeEventListener(KEYBINDS_CHANGED_EVENT, reload);
+  }, []);
 
   const [splitPct, setSplitPct] = useState<number>(() => {
     try {
@@ -75,45 +101,146 @@ export default function App() {
     }
   }, [init]);
 
-  // Global Pro Studio Keyboard Shortcuts (disabled while Play Mode owns 1-4 / Q-R / Space)
+  // Global Customizable DAW Keyboard Shortcuts (persisted in localStorage)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (uiMode === 'play') return;
+      // Do not intercept while rebinding/configuring inside Settings or typing in form fields
+      if (showSettingsModal) return;
       const tag = (e.target as HTMLElement)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
 
-      if (e.code === 'Space') {
-        e.preventDefault();
-        isPlaying ? pause() : play();
-      } else if (e.key.toLowerCase() === 'r' && !e.ctrlKey && !e.metaKey) {
-        e.preventDefault();
-        toggleRecord();
-      } else if (e.key.toLowerCase() === 'l' && !e.ctrlKey && project) {
-        e.preventDefault();
-        updateTransport({ loop_enabled: !project.transport.loop_enabled });
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
-        e.preventDefault();
-        e.shiftKey ? redo() : undo();
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
-        e.preventDefault();
-        redo();
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
-        e.preventDefault();
-        saveProject();
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') {
-        e.preventDefault();
-        splitSelectedClipAtPlayhead();
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd') {
-        e.preventDefault();
-        duplicateSelectedClip();
-      } else if ((e.ctrlKey || e.metaKey) && e.key === ',') {
+      // Always-available global shortcuts (even in Play Mode)
+      if (matchesKeybind(e, keybinds.open_settings)) {
         e.preventDefault();
         setShowSettingsModal(true);
+        return;
+      }
+      if (matchesKeybind(e, keybinds.open_guidebook)) {
+        e.preventDefault();
+        setShowGuideModal(true);
+        return;
+      }
+      if (matchesKeybind(e, keybinds.open_sessions)) {
+        e.preventDefault();
+        setShowProjectModal(true);
+        return;
+      }
+      if (matchesKeybind(e, keybinds.save)) {
+        e.preventDefault();
+        void saveProject();
+        return;
+      }
+      if (matchesKeybind(e, keybinds.toggle_play_mode)) {
+        e.preventDefault();
+        setUiMode(uiMode === 'pro' ? 'play' : 'pro');
+        return;
+      }
+
+      // Play Mode owns 1-4 / Q-R / A-F / Z-V / Space
+      if (uiMode === 'play') return;
+
+      if (matchesKeybind(e, keybinds.play_pause)) {
+        e.preventDefault();
+        isPlaying ? pause() : void play();
+      } else if (matchesKeybind(e, keybinds.stop_return_zero)) {
+        e.preventDefault();
+        pause();
+        seek(0);
+      } else if (matchesKeybind(e, keybinds.record)) {
+        e.preventDefault();
+        void toggleRecord();
+      } else if (matchesKeybind(e, keybinds.toggle_loop) && project) {
+        e.preventDefault();
+        void updateTransport({ loop_enabled: !project.transport.loop_enabled });
+      } else if (matchesKeybind(e, keybinds.toggle_metronome) && project) {
+        e.preventDefault();
+        void updateTransport({ metronome_enabled: !project.transport.metronome_enabled });
+      } else if (matchesKeybind(e, keybinds.nudge_back) && project) {
+        e.preventDefault();
+        const barBeats = project.transport.time_signature_num || 4;
+        seek(Math.max(0, currentBeat - barBeats));
+      } else if (matchesKeybind(e, keybinds.nudge_forward) && project) {
+        e.preventDefault();
+        const barBeats = project.transport.time_signature_num || 4;
+        seek(currentBeat + barBeats);
+      } else if (matchesKeybind(e, keybinds.undo)) {
+        e.preventDefault();
+        void undo();
+      } else if (matchesKeybind(e, keybinds.redo) || ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'z')) {
+        e.preventDefault();
+        void redo();
+      } else if (matchesKeybind(e, keybinds.split_clip)) {
+        e.preventDefault();
+        void splitSelectedClipAtPlayhead();
+      } else if (matchesKeybind(e, keybinds.duplicate_clip)) {
+        e.preventDefault();
+        void duplicateSelectedClip();
+      } else if (matchesKeybind(e, keybinds.delete_clip)) {
+        e.preventDefault();
+        void deleteSelectedClip();
+      } else if (matchesKeybind(e, keybinds.mute_track) && project && selectedTrackId) {
+        e.preventDefault();
+        const trk = project.tracks.find((t) => t.id === selectedTrackId);
+        if (trk) void updateTrackMixer(trk.id, { mute: !trk.mute });
+      } else if (matchesKeybind(e, keybinds.solo_track) && project && selectedTrackId) {
+        e.preventDefault();
+        const trk = project.tracks.find((t) => t.id === selectedTrackId);
+        if (trk) void updateTrackMixer(trk.id, { solo: !trk.solo });
+      } else if (matchesKeybind(e, keybinds.add_midi_track)) {
+        e.preventDefault();
+        const idx = (project?.tracks.length || 0) + 1;
+        void addTrack(`Synth Track ${idx}`, 'midi');
+      } else if (matchesKeybind(e, keybinds.tab_piano_roll)) {
+        e.preventDefault();
+        setActiveBottomTab('piano_roll');
+      } else if (matchesKeybind(e, keybinds.tab_step_seq)) {
+        e.preventDefault();
+        setActiveBottomTab('step_seq');
+      } else if (matchesKeybind(e, keybinds.tab_mixer)) {
+        e.preventDefault();
+        setActiveBottomTab('mixer');
+      } else if (matchesKeybind(e, keybinds.tab_vocal_studio)) {
+        e.preventDefault();
+        setActiveBottomTab('vocal_studio');
+      } else if (matchesKeybind(e, keybinds.tab_sfx_library)) {
+        e.preventDefault();
+        setActiveBottomTab('sfx_library');
+      } else if (matchesKeybind(e, keybinds.toggle_inspector)) {
+        e.preventDefault();
+        setShowInspector(!showInspector);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [uiMode, isPlaying, play, pause, toggleRecord, undo, redo, saveProject, updateTransport, splitSelectedClipAtPlayhead, duplicateSelectedClip, setShowSettingsModal, project]);
+  }, [
+    keybinds,
+    showSettingsModal,
+    uiMode,
+    setUiMode,
+    isPlaying,
+    currentBeat,
+    play,
+    pause,
+    seek,
+    toggleRecord,
+    undo,
+    redo,
+    saveProject,
+    updateTransport,
+    selectedTrackId,
+    updateTrackMixer,
+    addTrack,
+    splitSelectedClipAtPlayhead,
+    duplicateSelectedClip,
+    deleteSelectedClip,
+    setActiveBottomTab,
+    showInspector,
+    setShowInspector,
+    setShowSettingsModal,
+    setShowGuideModal,
+    setShowProjectModal,
+    project,
+  ]);
 
   const workspaceRef = useRef<HTMLDivElement | null>(null);
 

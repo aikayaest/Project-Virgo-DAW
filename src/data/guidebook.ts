@@ -9,7 +9,8 @@ export interface GuideEntry {
     | 'Synths & SoundFonts'
     | 'Vocals & Auto-Tune'
     | 'Mixing & FX'
-    | 'Mastering & AI';
+    | 'Mastering & AI'
+    | 'Keyboard Shortcuts';
   keywords: string[];
   shortTip: string;
   meaning: string;
@@ -28,6 +29,7 @@ export const GUIDE_CATEGORIES = [
   'Vocals & Auto-Tune',
   'Mixing & FX',
   'Mastering & AI',
+  'Keyboard Shortcuts',
 ] as const;
 
 export const GUIDEBOOK_ENTRIES: GuideEntry[] = [
@@ -353,5 +355,51 @@ export const GUIDEBOOK_ENTRIES: GuideEntry[] = [
     soundsLike: 'Having a co-producer sitting beside you: jam in Play Mode, Save to Timeline, then ask your AI agent to add harmonies, build a bridge, or balance the mix!',
     tryThis: 'Click Parthenos in the top-right bar to save your favorite synth sound or Song Hub to your Brain vault.',
     where: 'Top Bar → MCP LIVE badge & Parthenos button',
+  },
+
+  // --- KEYBOARD SHORTCUTS ---
+  {
+    id: 'shortcuts-transport',
+    title: 'Transport & Playback Shortcuts',
+    category: 'Keyboard Shortcuts',
+    keywords: ['shortcuts', 'keybinds', 'hotkeys', 'space', 'play', 'pause', 'stop', 'record', 'loop', 'metronome', 'arrows', 'home'],
+    shortTip: 'Space = Play/Pause · Home = Stop & Bar 1 · R = Record · L = Loop · C = Metronome · ← / → = Jump 1 Bar.',
+    meaning: 'Control playback without reaching for the mouse. Space toggles Play/Pause, Home stops and rewinds to bar 1, R starts/stops mic recording, L toggles loop mode, C toggles the metronome click, and Left/Right Arrow jump backward or forward by one full bar.',
+    soundsLike: 'Rapid studio workflow—audition a section, hit Home to snap back to bar 1, toggle C for a click track, and press R to punch in a vocal take.',
+    tryThis: 'Press L to loop your chorus, tap C to hear the click, and use ← / → to hop bar-by-bar through your arrangement.',
+    where: 'Global in Pro Studio (customize anytime in Settings → Keybinds)',
+  },
+  {
+    id: 'shortcuts-editing',
+    title: 'Editing, Clips & Save Shortcuts',
+    category: 'Keyboard Shortcuts',
+    keywords: ['shortcuts', 'keybinds', 'undo', 'redo', 'save', 'split', 'duplicate', 'delete', 'ctrl+z', 'ctrl+s', 'ctrl+b', 'ctrl+d'],
+    shortTip: 'Ctrl+Z = Undo · Ctrl+Y = Redo · Ctrl+S = Save · Ctrl+B = Split Clip · Ctrl+D = Duplicate Clip · Delete = Remove Clip.',
+    meaning: 'Standard DAW editing hotkeys work anywhere in Pro Studio. Split slices the selected clip right at the playhead, Duplicate places a copy immediately after it, Delete removes the selected clip, and Ctrl+Z/Ctrl+Y step cleanly through undo history (including AI/MCP edits).',
+    soundsLike: 'Building a full 32-bar arrangement in seconds by duplicating a 4-bar loop with Ctrl+D and slicing fills with Ctrl+B.',
+    tryThis: 'Select any MIDI or audio clip, move the playhead to the middle, press Ctrl+B to split, then Ctrl+D to duplicate the second half!',
+    where: 'Arrangement View & Global Pro Studio',
+  },
+  {
+    id: 'shortcuts-tracks-mixing',
+    title: 'Track & Mixer Shortcuts (Mute, Solo, Add Track)',
+    category: 'Keyboard Shortcuts',
+    keywords: ['shortcuts', 'keybinds', 'mute', 'solo', 'track', 'mixer', 'add track', 'm', 's'],
+    shortTip: 'M = Mute Selected Track · S = Solo Selected Track · Ctrl+Shift+T = Add New MIDI Track.',
+    meaning: 'Quickly audition or silence the currently selected track without hunting for tiny M/S buttons. Press M to mute/unmute, S to solo/unsolo, or Ctrl+Shift+T to drop a brand-new synth/MIDI track straight into your arrangement.',
+    soundsLike: 'Instant A/B mix checks—tap S to isolate your vocal or bass, adjust EQ, then tap S again to hear it back in the full band.',
+    tryThis: 'Click your drum track, press M to hear a breakdown without drums, then press M again to bring the beat right back.',
+    where: 'Pro Studio Arrangement & Mixer',
+  },
+  {
+    id: 'shortcuts-views-custom',
+    title: 'View Switching & Customizing Keybinds',
+    category: 'Keyboard Shortcuts',
+    keywords: ['shortcuts', 'keybinds', 'customize', 'rebind', 'piano roll', 'mixer', 'settings', 'guidebook', 'inspector', 'tab', 'f1'],
+    shortTip: '1–5 = Switch Bottom Tabs · I = Toggle Inspector · Tab = Play Mode · Ctrl+, = Settings · F1 = Guidebook · Ctrl+O = Sessions.',
+    meaning: 'Press 1 (Piano Roll), 2 (Step Sequencer), 3 (Mixer), 4 (Vocal Studio), or 5 (SFX Library) to switch editors instantly. Every single shortcut in Virgo DAW can be customized in Settings → Keybinds (Ctrl+,) and persists automatically across restarts.',
+    soundsLike: 'Your DAW, your muscle memory—rebind any shortcut to match FL Studio, Ableton Live, Logic, or Reaper in one click.',
+    tryThis: 'Press Ctrl+, → open the Keybinds tab → click any shortcut badge and press your preferred key combo (Esc cancels, Reset All restores defaults).',
+    where: 'Studio Settings (Ctrl+,) → Keybinds tab',
   },
 ];
