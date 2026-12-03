@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, powerMonitor, shell } from 'electron';
+import { app, BrowserWindow, ipcMain, powerMonitor, screen, shell } from 'electron';
 import { ChildProcess, spawn } from 'child_process';
 import fs from 'fs';
 import http from 'http';
@@ -207,18 +207,45 @@ function getWindowStatePath(): string {
 }
 
 function loadWindowState(): WindowState {
+  const primaryWa = screen.getPrimaryDisplay().workArea;
+  const defaultWidth = Math.max(960, Math.min(1840, Math.round(primaryWa.width * 0.85)));
+  const defaultHeight = Math.max(600, Math.min(1040, Math.round(primaryWa.height * 0.88)));
+
   try {
     const raw = fs.readFileSync(getWindowStatePath(), 'utf8');
     const parsed = JSON.parse(raw);
+    const rawW = Math.max(960, Number(parsed.width) || defaultWidth);
+    const rawH = Math.max(600, Number(parsed.height) || defaultHeight);
+    const hasPos = typeof parsed.x === 'number' && typeof parsed.y === 'number';
+
+    const targetDisplay = hasPos
+      ? screen.getDisplayMatching({ x: parsed.x, y: parsed.y, width: rawW, height: rawH })
+      : screen.getPrimaryDisplay();
+    const wa = targetDisplay.workArea;
+
+    const width = Math.min(rawW, wa.width);
+    const height = Math.min(rawH, wa.height);
+    let x: number | undefined;
+    let y: number | undefined;
+    if (hasPos) {
+      x = Math.max(wa.x, Math.min(wa.x + wa.width - width, parsed.x));
+      y = Math.max(wa.y, Math.min(wa.y + wa.height - height, parsed.y));
+    }
+
     return {
-      width: Math.max(1100, Number(parsed.width) || 1460),
-      height: Math.max(700, Number(parsed.height) || 920),
-      x: typeof parsed.x === 'number' ? parsed.x : undefined,
-      y: typeof parsed.y === 'number' ? parsed.y : undefined,
+      width,
+      height,
+      x,
+      y,
       maximized: !!parsed.maximized,
     };
   } catch {
-    return { width: 1460, height: 920 };
+    return {
+      width: defaultWidth,
+      height: defaultHeight,
+      x: primaryWa.x + Math.round((primaryWa.width - defaultWidth) / 2),
+      y: primaryWa.y + Math.round((primaryWa.height - defaultHeight) / 2),
+    };
   }
 }
 
@@ -250,8 +277,8 @@ async function createWindow(): Promise<void> {
     height: savedWin.height,
     x: savedWin.x,
     y: savedWin.y,
-    minWidth: 1100,
-    minHeight: 700,
+    minWidth: 960,
+    minHeight: 600,
     backgroundColor: '#0b0913',
     title: 'Virgo DAW — Parthenos Studio',
     icon: fs.existsSync(iconPath) ? iconPath : undefined,

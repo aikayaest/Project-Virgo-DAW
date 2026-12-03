@@ -79,9 +79,9 @@ export const TransportBar: React.FC = () => {
   const lufsText = meters.masterLufs <= -65 ? '-inf' : meters.masterLufs.toFixed(1);
 
   return (
-    <header className="shrink-0 select-none">
+    <header className="shrink-0 select-none virgo-header-bar">
       <div className="virgo-accent-bar" />
-      <div className="h-14 virgo-header-bar px-3 flex items-center justify-between gap-2">
+      <div className="min-h-14 py-1.5 px-3 flex flex-wrap items-center justify-between gap-2 max-w-[2400px] mx-auto w-full">
         {/* Left: Virgo DAW Emblem & Session Controls */}
         <div className="flex items-center gap-2 min-w-0">
           <div className="flex items-center gap-2 pr-2.5 border-r border-[var(--v-border)]">

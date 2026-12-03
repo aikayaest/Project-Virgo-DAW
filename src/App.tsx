@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Grid3X3, Mic, Music2, Sliders, Volume2 } from 'lucide-react';
 import { BottomTab, useDawStore } from './store/useDawStore';
 import { TransportBar } from './components/TransportBar';
@@ -101,10 +101,12 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [uiMode, isPlaying, play, pause, toggleRecord, undo, redo, saveProject, updateTransport, splitSelectedClipAtPlayhead, duplicateSelectedClip, project]);
 
+  const workspaceRef = useRef<HTMLDivElement | null>(null);
+
   const startResize = (e: React.MouseEvent) => {
     const startY = e.clientY;
     const startPct = splitPct;
-    const totalH = window.innerHeight - 58;
+    const totalH = Math.max(240, workspaceRef.current?.clientHeight || window.innerHeight - 58);
     const onMove = (me: MouseEvent) => {
       const dy = me.clientY - startY;
       setSplitPct(Math.max(24, Math.min(72, startPct + (dy / totalH) * 100)));
@@ -134,7 +136,7 @@ export default function App() {
       ) : (
         <div className="flex-1 flex min-h-0 overflow-hidden">
           {/* Center Workspace: Top Arrangement + Draggable Divider + Bottom Editor Dock */}
-          <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
+          <div ref={workspaceRef} className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
             <div data-tour="pro-arrangement" style={{ height: `${splitPct}%` }} className="min-h-0 overflow-hidden">
               <ArrangementView />
             </div>
@@ -142,14 +144,14 @@ export default function App() {
             {/* Horizontal Resizer + Bottom Tab Bar */}
             <div
               onMouseDown={startResize}
-              className="h-8 virgo-panel border-y border-[var(--v-border)] px-3 flex items-center justify-between cursor-ns-resize shrink-0 select-none"
+              className="min-h-8 py-0.5 virgo-panel border-y border-[var(--v-border)] px-3 flex items-center justify-between gap-2 cursor-ns-resize shrink-0 select-none"
             >
-              <div data-tour="pro-tabs" className="flex items-center gap-1" onMouseDown={(e) => e.stopPropagation()}>
+              <div data-tour="pro-tabs" className="flex items-center gap-1 overflow-x-auto" onMouseDown={(e) => e.stopPropagation()}>
                 {tabs.map((t) => (
                   <button
                     key={t.id}
                     onClick={() => setActiveBottomTab(t.id)}
-                    className={`px-3 py-1 rounded text-xs font-medium flex items-center gap-1.5 transition-colors border ${
+                    className={`px-3 py-1 rounded text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors border ${
                       activeBottomTab === t.id
                         ? 'bg-[var(--v-elevated)] text-[var(--v-primary-yellow)] border-[var(--v-primary-green)]/60 shadow-[0_0_10px_-3px_var(--v-glow)]'
                         : 'text-[var(--v-muted)] border-transparent hover:text-[var(--v-text)] hover:bg-[var(--v-surface)]'
@@ -162,7 +164,7 @@ export default function App() {
                   </button>
                 ))}
               </div>
-              <div className="text-[10px] font-mono text-[var(--v-muted)]">
+              <div className="hidden xl:block shrink-0 text-[10px] font-mono text-[var(--v-muted)]">
                 Space: Play · Ctrl+B: Split · Ctrl+D: Dup · Ctrl+Z/Y: Undo/Redo · Ctrl+S: Save
               </div>
             </div>

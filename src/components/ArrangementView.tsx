@@ -242,6 +242,19 @@ export const ArrangementView: React.FC = () => {
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const timelineRef = useRef<HTMLDivElement | null>(null);
+  const [viewportWidth, setViewportWidth] = useState<number>(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1440
+  );
+
+  useEffect(() => {
+    const el = scrollContainerRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const update = () => setViewportWidth(el.clientWidth || window.innerWidth);
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   const toggleFollowPlayhead = () => {
     setFollowPlayhead((prev) => {
@@ -304,12 +317,16 @@ export const ArrangementView: React.FC = () => {
     (mx, t) => Math.max(mx, ...t.clips.map((c) => c.start_beat + c.duration_beats), 0),
     0
   );
-  const totalBeats = Math.max(
+  const baseTotalBeats = Math.max(
     32,
     Math.ceil(Math.max(project.transport.song_length_bars * beatsPerBar, project.transport.loop_end_beat, maxClipEnd) / beatsPerBar) *
       beatsPerBar +
       beatsPerBar * 2
   );
+  // Ensure timeline grid seamlessly fills ultrawide (e.g. 49" 5120px) monitors without dead right-side void
+  const minViewportBeats =
+    Math.ceil(Math.max(0, viewportWidth - 268 + 120) / Math.max(12, pxPerBeat) / beatsPerBar) * beatsPerBar;
+  const totalBeats = Math.max(baseTotalBeats, minViewportBeats);
   const totalBars = Math.ceil(totalBeats / beatsPerBar);
   const timelineWidth = totalBeats * pxPerBeat;
   const barWidthPx = beatsPerBar * pxPerBeat;

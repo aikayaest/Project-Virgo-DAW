@@ -1,6 +1,6 @@
 {
   "name": "virgo-daw",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Virgo DAW — Agent-Native Desktop DAW inspired by Parthenos & the Virgo Constellation, with Real-Time Audio Engine, Python Vocal/DSP Lab, MCP Server, and Parthenos Brain Integration",
   "main": "dist-electron/main.js",
   "scripts": {

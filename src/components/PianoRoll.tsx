@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Sparkles, Trash2, Wand2 } from 'lucide-react';
 import { useDawStore } from '../store/useDawStore';
 import { audioEngine } from '../audio/AudioEngine';
@@ -37,6 +37,20 @@ export const PianoRoll: React.FC = () => {
   const [pxPerBeat, setPxPerBeat] = useState(56);
   const [chordVoicing, setChordVoicing] = useState<'block' | 'arpeggio' | 'strum' | 'pulse'>('block');
   const [chordProg, setChordProg] = useState('vi,IV,I,V');
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const [viewportWidth, setViewportWidth] = useState<number>(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1280
+  );
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const update = () => setViewportWidth(el.clientWidth || window.innerWidth);
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   const track = useMemo(
     () =>
@@ -56,7 +70,10 @@ export const PianoRoll: React.FC = () => {
   }
 
   const pitches = Array.from({ length: PITCH_MAX - PITCH_MIN + 1 }, (_, i) => PITCH_MAX - i);
-  const totalBeats = Math.max(16, clip ? clip.duration_beats : 16);
+  const beatsPerBar = Math.max(1, project.transport.time_signature_num || 4);
+  const minViewportBeats =
+    Math.ceil(Math.max(0, viewportWidth - 56 + 64) / Math.max(16, pxPerBeat) / beatsPerBar) * beatsPerBar;
+  const totalBeats = Math.max(16, clip ? clip.duration_beats : 16, minViewportBeats);
   const gridWidth = totalBeats * pxPerBeat;
 
   const snap = (b: number) => Math.max(0, Math.round(b / snapBeats) * snapBeats);
@@ -155,7 +172,7 @@ export const PianoRoll: React.FC = () => {
   return (
     <div className="flex flex-col h-full virgo-bg">
       {/* Piano Roll Toolbar */}
-      <div className="h-9 virgo-panel border-b border-[var(--v-border)] px-3 flex items-center justify-between gap-2 shrink-0 text-xs">
+      <div className="min-h-9 py-1 virgo-panel border-b border-[var(--v-border)] px-3 flex flex-wrap items-center justify-between gap-2 shrink-0 text-xs">
         <div className="flex items-center gap-2">
           <span className="font-semibold text-[var(--v-primary-green)]">{track.name}</span>
           <span className="text-slate-500">|</span>
@@ -243,7 +260,7 @@ export const PianoRoll: React.FC = () => {
       </div>
 
       {/* Note Grid + Piano Keys */}
-      <div className="flex-1 flex overflow-auto relative">
+      <div ref={scrollRef} className="flex-1 flex overflow-auto relative">
         {/* Left Piano Keyboard Rail */}
         <div className="w-14 shrink-0 sticky left-0 z-20 bg-[#10141e] border-r border-[#242c3e]">
           {pitches.map((p) => {

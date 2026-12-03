@@ -653,7 +653,7 @@ export const PlayModeView: React.FC = () => {
       </div>
 
       {/* Sub-mode View Tabs + Melody Sound */}
-      <div className="px-4 py-1.5 flex items-center justify-between border-b border-[var(--v-border-soft)] shrink-0">
+      <div className="px-4 py-1.5 flex flex-wrap items-center justify-between gap-2 border-b border-[var(--v-border-soft)] shrink-0">
         <div className="flex items-center gap-1.5">
           {[
             ['merged', 'All-in-One Playground', <Gamepad2 className="w-3.5 h-3.5" key="g" />],
@@ -689,14 +689,15 @@ export const PlayModeView: React.FC = () => {
       </div>
 
       {/* Main Playable Surface */}
-      <div className="flex-1 overflow-y-auto p-4 space-y-4">
+      <div className="flex-1 overflow-y-auto p-4">
+        <div className="max-w-[1920px] mx-auto w-full space-y-4">
         {/* 1. INCREDIBOX-STYLE ANIMATED LAYER CARDS */}
         <div data-tour="jam-layers">
           <div className="text-[10px] font-mono uppercase tracking-wider text-[var(--v-primary-green)] mb-2 flex items-center justify-between">
             <span>Live Loop Layers (Tap a card to turn it ON/OFF · Pick Groove A / B / C)</span>
             <span className="text-[var(--v-muted)]">Beat Step: {activeStep >= 0 ? activeStep + 1 : '—'}/16</span>
           </div>
-          <div className="grid grid-cols-5 gap-3">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
             {LAYER_META.map((meta) => {
               const layer = jam.layers[meta.id];
               const pulse = jamPlaying && layer.active && activeStep % 4 === 0;
@@ -954,6 +955,7 @@ export const PlayModeView: React.FC = () => {
               </div>
             </div>
           )}
+        </div>
         </div>
       </div>
     </div>

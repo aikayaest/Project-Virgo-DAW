@@ -198,10 +198,12 @@ export const SpotlightTour: React.FC = () => {
   const bottom = Math.min(vh, top + height);
   const right = Math.min(vw, left + width);
 
-  // Compute smart coach-card placement so it NEVER obscures the spotlighted control!
-  const cardW = 360;
+  // Compute smart coach-card placement so it NEVER obscures the spotlighted control
+  // and stays ergonomically centered over wide targets on ultrawide monitors!
+  const cardW = Math.min(360, Math.max(260, vw - 32));
   const cardH = 220;
-  let cardLeft = Math.max(16, Math.min(vw - cardW - 16, left));
+  const centeredLeft = width > cardW * 1.4 ? left + width / 2 - cardW / 2 : left;
+  let cardLeft = Math.max(16, Math.min(vw - cardW - 16, centeredLeft));
   let cardTop = bottom + 14;
   if (cardTop + cardH > vh - 14) {
     if (top - cardH - 14 >= 14) {
