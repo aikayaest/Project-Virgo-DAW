@@ -1,15 +1,11 @@
-// Virgo DAW — Play Mode Sketch & Learning Engine
-// Multi-bar (1, 2, 4, or 8 bars) real-time playback engine for custom chord progressions,
-// editable multi-bar drum patterns, basslines, and live-recorded or step-edited MIDI melodies.
+// Virgo DAW — Play Mode Mini-DAW Sandbox Engine
+// Multi-track, multi-bar (1, 2, 4, or 8 bars) real MIDI Roll & Drum Roll sandbox.
+// Every melodic track holds real editable MIDI notes (draw, resize, erase, chord-drop, live-record).
 
 import { audioEngine } from './AudioEngine';
 import { keyToPitchClass, NOTE_NAMES, SCALES } from './musicTheory';
 
-export type SketchTrackId = 'drums' | 'bass' | 'chords' | 'melody';
-export type ChordRhythmMode = 'sustain' | 'pulse' | 'arp' | 'syncopated';
-export type BassRhythmMode = 'root_whole' | 'octave_groove' | 'eighth_drive' | 'off';
-
-export type ChordSoundId =
+export type SandboxInstrumentId =
   | 'piano'
   | 'rhodes'
   | 'nylon_guitar'
@@ -17,24 +13,37 @@ export type ChordSoundId =
   | 'clean_guitar'
   | 'strings'
   | 'choir'
-  | 'analog_synth';
-
-export type BassSoundId =
-  | 'analog_saw'
-  | 'sub_808'
-  | 'electric_bass'
-  | 'acid_pluck';
-
-export type MelodyInstrumentId =
-  | 'piano'
-  | 'rhodes'
+  | 'brass'
+  | 'analog_synth'
   | 'synth_lead'
-  | 'nylon_guitar'
-  | 'steel_guitar'
-  | 'clean_guitar'
-  | 'strings'
+  | 'electric_bass'
+  | 'analog_bass'
+  | 'sub_808'
   | 'pluck_harp'
   | 'glass_bell';
+
+export const SANDBOX_INSTRUMENTS: Array<{
+  id: SandboxInstrumentId;
+  label: string;
+  sf2Prog: number | null;
+  role: 'melodic' | 'bass';
+}> = [
+  { id: 'piano', label: 'Acoustic Piano', sf2Prog: 0, role: 'melodic' },
+  { id: 'rhodes', label: 'Electric Piano (Rhodes)', sf2Prog: 4, role: 'melodic' },
+  { id: 'nylon_guitar', label: 'Nylon Guitar', sf2Prog: 24, role: 'melodic' },
+  { id: 'steel_guitar', label: 'Steel Guitar', sf2Prog: 25, role: 'melodic' },
+  { id: 'clean_guitar', label: 'Clean Electric Guitar', sf2Prog: 27, role: 'melodic' },
+  { id: 'strings', label: 'String Ensemble', sf2Prog: 48, role: 'melodic' },
+  { id: 'choir', label: 'Vocal Pad / Choir', sf2Prog: 52, role: 'melodic' },
+  { id: 'brass', label: 'Brass Section', sf2Prog: 61, role: 'melodic' },
+  { id: 'analog_synth', label: 'Warm Analog Synth', sf2Prog: null, role: 'melodic' },
+  { id: 'synth_lead', label: 'Bright Synth Lead', sf2Prog: null, role: 'melodic' },
+  { id: 'pluck_harp', label: 'Plucked Harp', sf2Prog: null, role: 'melodic' },
+  { id: 'glass_bell', label: 'Bell / Celesta', sf2Prog: null, role: 'melodic' },
+  { id: 'electric_bass', label: 'Fingered Electric Bass', sf2Prog: 33, role: 'bass' },
+  { id: 'analog_bass', label: 'Analog Synth Bass', sf2Prog: null, role: 'bass' },
+  { id: 'sub_808', label: 'Deep 808 Sub', sf2Prog: null, role: 'bass' },
+];
 
 export const DRUM_KIT_OPTIONS: Array<{ id: string; label: string }> = [
   { id: 'rock_studio', label: 'Acoustic Studio Kit' },
@@ -47,95 +56,59 @@ export const DRUM_KIT_OPTIONS: Array<{ id: string; label: string }> = [
   { id: 'cinematic_impacts', label: 'Cinematic Percussion' },
 ];
 
-export const CHORD_SOUND_OPTIONS: Array<{ id: ChordSoundId; label: string; sf2Prog: number | null }> = [
-  { id: 'piano', label: 'Acoustic Piano', sf2Prog: 0 },
-  { id: 'rhodes', label: 'Electric Piano (Rhodes)', sf2Prog: 4 },
-  { id: 'nylon_guitar', label: 'Nylon Guitar', sf2Prog: 24 },
-  { id: 'steel_guitar', label: 'Acoustic Steel Guitar', sf2Prog: 25 },
-  { id: 'clean_guitar', label: 'Clean Electric Guitar', sf2Prog: 27 },
-  { id: 'strings', label: 'String Ensemble', sf2Prog: 48 },
-  { id: 'choir', label: 'Vocal Pad / Choir', sf2Prog: 52 },
-  { id: 'analog_synth', label: 'Warm Analog Synth', sf2Prog: null },
-];
-
-export const BASS_SOUND_OPTIONS: Array<{ id: BassSoundId; label: string }> = [
-  { id: 'electric_bass', label: 'Fingered Electric Bass' },
-  { id: 'analog_saw', label: 'Analog Synth Bass' },
-  { id: 'sub_808', label: 'Deep 808 Sub' },
-  { id: 'acid_pluck', label: 'Plucked Funk Bass' },
-];
-
-export const MELODY_SOUND_OPTIONS: Array<{ id: MelodyInstrumentId; label: string; sf2Prog: number | null }> = [
-  { id: 'piano', label: 'Acoustic Piano', sf2Prog: 0 },
-  { id: 'rhodes', label: 'Electric Piano', sf2Prog: 4 },
-  { id: 'synth_lead', label: 'Analog Synth Lead', sf2Prog: null },
-  { id: 'nylon_guitar', label: 'Nylon Guitar', sf2Prog: 24 },
-  { id: 'steel_guitar', label: 'Steel Guitar', sf2Prog: 25 },
-  { id: 'clean_guitar', label: 'Clean Electric Guitar', sf2Prog: 27 },
-  { id: 'strings', label: 'Warm Strings', sf2Prog: 48 },
-  { id: 'pluck_harp', label: 'Plucked Harp', sf2Prog: null },
-  { id: 'glass_bell', label: 'Bell / Celesta', sf2Prog: null },
-];
-
 export interface DiatonicChord {
-  degreeIndex: number; // 0..6
+  degreeIndex: number;
   roman: string;
   name: string;
   quality: 'maj' | 'min' | 'dim';
   rootPc: number;
-  pitches: number[]; // MIDI notes around C3-C4
+  pitches: number[];
   feelEn: string;
   feelTr: string;
 }
 
-export interface SketchMidiNote {
+export interface SandboxMidiNote {
   id: string;
   step: number; // 0 .. (bars * 16 - 1)
-  durationSteps: number; // e.g. 2 = eighth note, 4 = quarter note
-  pitch: number;
-  velocity: number;
+  durationSteps: number; // >= 1
+  pitch: number; // MIDI 24..96
+  velocity: number; // 1..127
 }
 
-export interface SketchTrackMix {
-  active: boolean;
+export interface SandboxTrack {
+  id: string;
+  name: string;
+  kind: 'midi' | 'drums';
+  color: string;
+  instrument: SandboxInstrumentId;
+  drumKit: string;
+  mute: boolean;
   solo: boolean;
   volume: number; // 0..1
+  notes: SandboxMidiNote[];
+  drumGrid: boolean[][]; // 4 lanes (Kick, Snare, Hi-Hat, Clap) x (bars * 16)
 }
 
-export interface SketchState {
+export interface SandboxProject {
   bpm: number;
   key: string;
   scale: string;
   bars: 1 | 2 | 4 | 8;
-  drumKit: string;
-  chordSound: ChordSoundId;
-  chordRhythm: ChordRhythmMode;
-  bassSound: BassSoundId;
-  bassRhythm: BassRhythmMode;
-  melodyInstrument: MelodyInstrumentId;
-  // One chord degree index (0..6) per bar, or null for rest
-  barChords: Array<number | null>;
-  // 4 drum lanes (0=Kick, 1=Snare, 2=Hi-Hat, 3=Clap) x (bars * 16) steps
-  drumGrid: boolean[][];
-  // Real multi-bar MIDI notes (played live or drawn)
-  melodyNotes: SketchMidiNote[];
-  mix: Record<SketchTrackId, SketchTrackMix>;
+  tracks: SandboxTrack[];
 }
 
-/** Build the 7 diatonic triads of any Key + Scale so beginners see real chord names & functions. */
 export function getDiatonicChords(key: string, scale: string): DiatonicChord[] {
   const rootPc = keyToPitchClass(key);
   const rawScale = SCALES[scale] || SCALES.minor;
-  // Use up to 7 scale degrees (pad pentatonic/blues gracefully if fewer than 7)
   const degs = rawScale.length >= 7 ? rawScale.slice(0, 7) : [...rawScale, ...rawScale.map((x) => x + 12)].slice(0, 7);
   const isMinorLike = scale.includes('minor') || scale === 'dorian' || scale === 'phrygian' || scale === 'aeolian';
 
   const feelsEn = isMinorLike
     ? ['Home / Root', 'Tense / Passing', 'Bright Lift', 'Deep / Emotional', 'Dramatic Pull', 'Warm / Hopeful', 'Open Resolve']
-    : ['Home / Tonic', 'Gentle / Pre-Dom', 'Dreamy / Soft', 'Warm / Uplifting', 'Strong Pull', 'Emotional Relative', 'Leading Tension'];
+    : ['Home / Tonic', 'Gentle Move', 'Dreamy / Soft', 'Warm / Uplifting', 'Strong Pull', 'Emotional', 'Leading Tension'];
   const feelsTr = isMinorLike
-    ? ['Ana Merkez (Kök)', 'Gerilimli Geçiş', 'Aydınlık Açılım', 'Derin / Duygusal', 'Dramatik Çekim', 'Sıcak / Umutlu', 'Açık Çözülüm']
-    : ['Ana Merkez (Kök)', 'Yumuşak Geçiş', 'Hafif / Düşsel', 'Sıcak / Yükselen', 'Güçlü Çekim', 'Duygusal İlgi', 'Çözülme Gerilimi'];
+    ? ['Ana Merkez', 'Gerilimli Geçiş', 'Aydınlık Açılım', 'Derin / Duygusal', 'Dramatik Çekim', 'Sıcak / Umutlu', 'Açık Çözülüm']
+    : ['Ana Merkez', 'Yumuşak Geçiş', 'Hafif / Düşsel', 'Sıcak / Yükselen', 'Güçlü Çekim', 'Duygusal', 'Çözülme Gerilimi'];
   const romanBase = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII'];
 
   return degs.map((degSemis, idx) => {
@@ -157,7 +130,7 @@ export function getDiatonicChords(key: string, scale: string): DiatonicChord[] {
       name: `${noteName}${suffix}`,
       quality,
       rootPc: pc,
-      pitches: [r, r + thirdSemi, r + fifthSemi, r + 12],
+      pitches: [r, r + thirdSemi, r + fifthSemi],
       feelEn: feelsEn[idx] || 'Chord',
       feelTr: feelsTr[idx] || 'Akor',
     };
@@ -180,7 +153,6 @@ export function createDrumGrid(bars: number, template: 'pop' | 'four_floor' | 'h
       [4, 12].forEach((s) => (g[1][off + s] = true));
       [0, 2, 4, 6, 8, 10, 12, 14].forEach((s) => (g[2][off + s] = true));
     } else {
-      // Classic Pop / Rock groove
       [0, 8, 10].forEach((s) => (g[0][off + s] = true));
       [4, 12].forEach((s) => (g[1][off + s] = true));
       [0, 2, 4, 6, 8, 10, 12, 14].forEach((s) => (g[2][off + s] = true));
@@ -189,72 +161,128 @@ export function createDrumGrid(bars: number, template: 'pop' | 'four_floor' | 'h
   return g;
 }
 
-export function resizeSketchBars(state: SketchState, newBars: 1 | 2 | 4 | 8): SketchState {
-  const oldBars = state.bars;
+export function resizeSandboxBars(proj: SandboxProject, newBars: 1 | 2 | 4 | 8): SandboxProject {
+  const oldSteps = proj.bars * 16;
   const newSteps = newBars * 16;
-
-  // Tile or slice barChords cleanly
-  const barChords: Array<number | null> = Array.from({ length: newBars }, (_, i) => {
-    if (i < state.barChords.length) return state.barChords[i];
-    return state.barChords[i % Math.max(1, state.barChords.length)] ?? 0;
+  const tracks = proj.tracks.map((t) => {
+    if (t.kind === 'drums') {
+      const drumGrid = t.drumGrid.map((row) =>
+        Array.from({ length: newSteps }, (_, s) => row[s % Math.max(1, oldSteps)] ?? false)
+      );
+      return { ...t, drumGrid };
+    }
+    return { ...t, notes: t.notes.filter((n) => n.step < newSteps) };
   });
-
-  // Tile or slice drumGrid cleanly
-  const oldSteps = oldBars * 16;
-  const drumGrid = state.drumGrid.map((row) =>
-    Array.from({ length: newSteps }, (_, s) => row[s % Math.max(1, oldSteps)] ?? false)
-  );
-
-  // Keep melody notes within range
-  const melodyNotes = state.melodyNotes.filter((n) => n.step < newSteps);
-
-  return { ...state, bars: newBars, barChords, drumGrid, melodyNotes };
+  return { ...proj, bars: newBars, tracks };
 }
 
-export function createDefaultSketchState(): SketchState {
+export function createDefaultSandboxProject(): SandboxProject {
+  const bars: 4 = 4;
+  const chords = getDiatonicChords('C', 'minor');
+  const starterProg = [0, 5, 2, 6]; // Cm - Ab - Eb - Bb
+
+  const chordNotes: SandboxMidiNote[] = [];
+  const bassNotes: SandboxMidiNote[] = [];
+  starterProg.forEach((deg, bar) => {
+    const ch = chords[deg];
+    if (!ch) return;
+    ch.pitches.forEach((p) => {
+      chordNotes.push({
+        id: `n_${Math.random().toString(16).slice(2, 8)}`,
+        step: bar * 16,
+        durationSteps: 15,
+        pitch: p,
+        velocity: 92,
+      });
+    });
+    let bp = ch.pitches[0] - 12;
+    while (bp < 33) bp += 12;
+    [0, 8].forEach((off) => {
+      bassNotes.push({
+        id: `n_${Math.random().toString(16).slice(2, 8)}`,
+        step: bar * 16 + off,
+        durationSteps: 7,
+        pitch: bp,
+        velocity: 104,
+      });
+    });
+  });
+
   return {
     bpm: 112,
     key: 'C',
     scale: 'minor',
-    bars: 4,
-    drumKit: 'rock_studio',
-    chordSound: 'piano',
-    chordRhythm: 'sustain',
-    bassSound: 'electric_bass',
-    bassRhythm: 'root_whole',
-    melodyInstrument: 'piano',
-    barChords: [0, 5, 2, 6], // i - VI - III - VII across 4 bars
-    drumGrid: createDrumGrid(4, 'pop'),
-    melodyNotes: [],
-    mix: {
-      drums: { active: true, solo: false, volume: 0.85 },
-      bass: { active: true, solo: false, volume: 0.8 },
-      chords: { active: true, solo: false, volume: 0.72 },
-      melody: { active: true, solo: false, volume: 0.82 },
-    },
+    bars,
+    tracks: [
+      {
+        id: 'sb_drums',
+        name: 'Drums',
+        kind: 'drums',
+        color: '#4ade80',
+        instrument: 'piano',
+        drumKit: 'rock_studio',
+        mute: false,
+        solo: false,
+        volume: 0.85,
+        notes: [],
+        drumGrid: createDrumGrid(bars, 'pop'),
+      },
+      {
+        id: 'sb_chords',
+        name: 'Chords',
+        kind: 'midi',
+        color: '#c084fc',
+        instrument: 'piano',
+        drumKit: 'rock_studio',
+        mute: false,
+        solo: false,
+        volume: 0.72,
+        notes: chordNotes,
+        drumGrid: [],
+      },
+      {
+        id: 'sb_bass',
+        name: 'Bass',
+        kind: 'midi',
+        color: '#facc15',
+        instrument: 'electric_bass',
+        drumKit: 'rock_studio',
+        mute: false,
+        solo: false,
+        volume: 0.82,
+        notes: bassNotes,
+        drumGrid: [],
+      },
+      {
+        id: 'sb_melody',
+        name: 'Melody',
+        kind: 'midi',
+        color: '#38bdf8',
+        instrument: 'rhodes',
+        drumKit: 'rock_studio',
+        mute: false,
+        solo: false,
+        volume: 0.85,
+        notes: [],
+        drumGrid: [],
+      },
+    ],
   };
 }
 
-class VirgoSketchEngine {
+class VirgoSandboxEngine {
   private isRunning = false;
   private timer: number | null = null;
   private step = 0;
   private nextStepTime = 0;
-  private state: SketchState = createDefaultSketchState();
+  private proj: SandboxProject = createDefaultSandboxProject();
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
 
   public onStep?: (globalStep: number) => void;
 
-  public updateState(state: SketchState) {
-    this.state = state;
-    if (this.isRunning) {
-      void this.preloadKit(state.drumKit);
-    }
-  }
-
-  public getRunning(): boolean {
-    return this.isRunning;
+  public updateProject(proj: SandboxProject) {
+    this.proj = proj;
   }
 
   private async ensureBus(): Promise<{ ctx: AudioContext; out: GainNode }> {
@@ -268,21 +296,23 @@ class VirgoSketchEngine {
     return { ctx, out: this.masterGain };
   }
 
-  private async preloadKit(kit: string) {
-    const keys = ['kick', 'snare', 'chh', 'clap'];
-    await Promise.allSettled([
-      ...keys.map((k) => audioEngine.loadAudioBuffer(`assets/samples/kits/${kit}/${k}.wav`)),
-      audioEngine.loadSF2('assets/soundfonts/AetherStudio_GM_Starter.sf2'),
-    ]);
+  private async preloadAssets(proj: SandboxProject) {
+    const kits = Array.from(new Set(proj.tracks.filter((t) => t.kind === 'drums').map((t) => t.drumKit)));
+    const jobs: Promise<any>[] = [audioEngine.loadSF2('assets/soundfonts/AetherStudio_GM_Starter.sf2')];
+    for (const kit of kits) {
+      for (const k of ['kick', 'snare', 'chh', 'clap']) {
+        jobs.push(audioEngine.loadAudioBuffer(`assets/samples/kits/${kit}/${k}.wav`));
+      }
+    }
+    await Promise.allSettled(jobs);
   }
 
-  public async start(state: SketchState, startAtStep = 0) {
-    this.state = state;
+  public async start(proj: SandboxProject, startStep = 0) {
+    this.proj = proj;
     const { ctx } = await this.ensureBus();
-    await this.preloadKit(state.drumKit);
-
+    await this.preloadAssets(proj);
     this.isRunning = true;
-    this.step = startAtStep % (state.bars * 16);
+    this.step = startStep % (proj.bars * 16);
     this.nextStepTime = ctx.currentTime + 0.03;
     if (this.timer !== null) window.clearInterval(this.timer);
     this.timer = window.setInterval(() => this.tick(), 20);
@@ -301,8 +331,8 @@ class VirgoSketchEngine {
 
   private tick() {
     if (!this.isRunning || !this.ctx) return;
-    const totalSteps = Math.max(16, this.state.bars * 16);
-    const stepDur = 60 / Math.max(40, this.state.bpm) / 4;
+    const totalSteps = Math.max(16, this.proj.bars * 16);
+    const stepDur = 60 / Math.max(40, this.proj.bpm) / 4;
     while (this.nextStepTime < this.ctx.currentTime + 0.1) {
       const globalStep = this.step % totalSteps;
       this.scheduleStep(globalStep, this.nextStepTime, stepDur);
@@ -316,69 +346,29 @@ class VirgoSketchEngine {
     }
   }
 
-  private isAudible(id: SketchTrackId): boolean {
-    const anySolo = Object.values(this.state.mix).some((m) => m.solo);
-    const m = this.state.mix[id];
-    return m.active && (!anySolo || m.solo);
-  }
-
   private scheduleStep(globalStep: number, when: number, stepDur: number) {
-    const barIdx = Math.floor(globalStep / 16);
-    const stepInBar = globalStep % 16;
-    const diatonic = getDiatonicChords(this.state.key, this.state.scale);
-    const deg = this.state.barChords[barIdx];
-    const activeChord = deg !== null && deg !== undefined ? diatonic[deg % diatonic.length] : null;
-
-    // 1. Drums (exact user-edited grid across all bars!)
-    if (this.isAudible('drums')) {
-      const vol = this.state.mix.drums.volume;
-      const keys = ['kick', 'snare', 'chh', 'clap'];
-      const vels = [118, 110, 80, 96];
-      for (let lane = 0; lane < 4; lane++) {
-        if (this.state.drumGrid[lane]?.[globalStep]) {
-          void this.fireDrum(this.state.drumKit, keys[lane], vels[lane] * vol, when);
+    const anySolo = this.proj.tracks.some((t) => t.solo);
+    for (const trk of this.proj.tracks) {
+      if (trk.mute || (anySolo && !trk.solo)) continue;
+      if (trk.kind === 'drums') {
+        const keys = ['kick', 'snare', 'chh', 'clap'];
+        const vels = [118, 110, 82, 96];
+        for (let lane = 0; lane < 4; lane++) {
+          if (trk.drumGrid[lane]?.[globalStep]) {
+            void this.fireDrum(trk.drumKit, keys[lane], vels[lane] * trk.volume, when);
+          }
         }
-      }
-    }
-
-    // 2. Chords (exact user-chosen chord per bar + voicing rhythm)
-    if (this.isAudible('chords') && activeChord) {
-      const vol = this.state.mix.chords.volume;
-      const mode = this.state.chordRhythm;
-      if (mode === 'sustain' && stepInBar === 0) {
-        void this.playChordVoices(activeChord.pitches, when, stepDur * 15.2, 0.24 * vol);
-      } else if (mode === 'pulse' && stepInBar % 4 === 0) {
-        void this.playChordVoices(activeChord.pitches, when, stepDur * 3.4, 0.22 * vol);
-      } else if (mode === 'syncopated' && (stepInBar === 0 || stepInBar === 6 || stepInBar === 10)) {
-        void this.playChordVoices(activeChord.pitches, when, stepDur * 3.8, 0.23 * vol);
-      } else if (mode === 'arp' && stepInBar % 2 === 0) {
-        const arpIdx = Math.floor(stepInBar / 2) % activeChord.pitches.length;
-        void this.playChordVoices([activeChord.pitches[arpIdx]], when, stepDur * 2.1, 0.25 * vol);
-      }
-    }
-
-    // 3. Bass (follows user's custom bar chord roots!)
-    if (this.isAudible('bass') && activeChord && this.state.bassRhythm !== 'off') {
-      const vol = this.state.mix.bass.volume;
-      let root = activeChord.pitches[0] - 12;
-      while (root < 33) root += 12;
-      const mode = this.state.bassRhythm;
-      if (mode === 'root_whole' && (stepInBar === 0 || stepInBar === 8)) {
-        void this.playBassVoice(root, when, stepDur * 7.2, 0.32 * vol);
-      } else if (mode === 'octave_groove' && [0, 3, 6, 8, 10, 14].includes(stepInBar)) {
-        const oct = stepInBar === 6 || stepInBar === 14 ? 12 : 0;
-        void this.playBassVoice(root + oct, when, stepDur * 2.1, 0.3 * vol);
-      } else if (mode === 'eighth_drive' && stepInBar % 2 === 0) {
-        void this.playBassVoice(root, when, stepDur * 1.6, 0.28 * vol);
-      }
-    }
-
-    // 4. Melody (exact user-played or drawn MIDI notes across all bars!)
-    if (this.isAudible('melody')) {
-      const vol = this.state.mix.melody.volume;
-      for (const n of this.state.melodyNotes) {
-        if (n.step === globalStep) {
-          void this.playMelodyVoice(n.pitch, when, stepDur * Math.max(1.2, n.durationSteps), 0.3 * vol * (n.velocity / 127));
+      } else {
+        for (const n of trk.notes) {
+          if (n.step === globalStep) {
+            void this.playInstrumentNote(
+              trk.instrument,
+              n.pitch,
+              when,
+              stepDur * Math.max(0.85, n.durationSteps * 0.96),
+              0.28 * trk.volume * (n.velocity / 127)
+            );
+          }
         }
       }
     }
@@ -440,48 +430,17 @@ class VirgoSketchEngine {
     src.stop(t + dur + 0.01);
   }
 
-  public async playChordVoices(pitches: number[], when?: number, durSec = 0.85, gainVal = 0.24) {
+  public async playInstrumentNote(
+    instrument: SandboxInstrumentId,
+    pitch: number,
+    when?: number,
+    durSec = 0.48,
+    gainVal = 0.3
+  ) {
     const { ctx, out } = await this.ensureBus();
     const t = Math.max(ctx.currentTime + 0.002, when ?? ctx.currentTime + 0.004);
-    const meta = CHORD_SOUND_OPTIONS.find((c) => c.id === this.state.chordSound);
-    if (meta && meta.sf2Prog !== null) {
-      const sf2 = await audioEngine.loadSF2('assets/soundfonts/AetherStudio_GM_Starter.sf2');
-      if (sf2) {
-        const vel = Math.min(115, Math.round(gainVal * 320));
-        pitches.forEach((p, idx) => {
-          sf2.triggerNote(ctx, out, 0, meta.sf2Prog!, p, vel, Math.max(ctx.currentTime + 0.002, t + idx * 0.012), durSec);
-        });
-        return;
-      }
-    }
-    pitches.forEach((p, idx) => {
-      this.playSynthTone(p, t + idx * 0.01, durSec, 'sawtooth', 2100, gainVal * 0.34);
-    });
-  }
+    const meta = SANDBOX_INSTRUMENTS.find((i) => i.id === instrument);
 
-  public async playBassVoice(pitch: number, when?: number, durSec = 0.5, gainVal = 0.3) {
-    const { ctx, out } = await this.ensureBus();
-    const t = Math.max(ctx.currentTime + 0.002, when ?? ctx.currentTime + 0.004);
-    if (this.state.bassSound === 'electric_bass') {
-      const sf2 = await audioEngine.loadSF2('assets/soundfonts/AetherStudio_GM_Starter.sf2');
-      if (sf2) {
-        sf2.triggerNote(ctx, out, 0, 33, pitch, Math.min(125, Math.round(gainVal * 360)), t, durSec);
-        return;
-      }
-    }
-    if (this.state.bassSound === 'sub_808') {
-      this.playSynthTone(pitch, t, durSec * 1.25, 'sine', 420, gainVal * 1.1);
-    } else if (this.state.bassSound === 'acid_pluck') {
-      this.playSynthTone(pitch, t, durSec * 0.7, 'sawtooth', 1800, gainVal, 4.5);
-    } else {
-      this.playSynthTone(pitch, t, durSec, 'sawtooth', 850, gainVal);
-    }
-  }
-
-  public async playMelodyVoice(pitch: number, when?: number, durSec = 0.45, gainVal = 0.3) {
-    const { ctx, out } = await this.ensureBus();
-    const t = Math.max(ctx.currentTime + 0.002, when ?? ctx.currentTime + 0.004);
-    const meta = MELODY_SOUND_OPTIONS.find((m) => m.id === this.state.melodyInstrument);
     if (meta && meta.sf2Prog !== null) {
       const sf2 = await audioEngine.loadSF2('assets/soundfonts/AetherStudio_GM_Starter.sf2');
       if (sf2) {
@@ -489,12 +448,18 @@ class VirgoSketchEngine {
         return;
       }
     }
-    if (this.state.melodyInstrument === 'glass_bell') {
-      this.playSynthTone(pitch, t, durSec * 1.4, 'sine', 7500, gainVal * 0.85);
-      return;
+
+    if (instrument === 'sub_808') {
+      this.playSynthTone(pitch, t, durSec * 1.2, 'sine', 420, gainVal * 1.1);
+    } else if (instrument === 'analog_bass') {
+      this.playSynthTone(pitch, t, durSec, 'sawtooth', 780, gainVal);
+    } else if (instrument === 'glass_bell') {
+      this.playSynthTone(pitch, t, durSec * 1.35, 'sine', 7200, gainVal * 0.85);
+    } else if (instrument === 'pluck_harp') {
+      this.playSynthTone(pitch, t, durSec, 'triangle', 2600, gainVal);
+    } else {
+      this.playSynthTone(pitch, t, durSec, 'sawtooth', instrument === 'synth_lead' ? 3600 : 2100, gainVal * 0.85);
     }
-    const wave: OscillatorType = this.state.melodyInstrument === 'pluck_harp' ? 'triangle' : 'sawtooth';
-    this.playSynthTone(pitch, t, durSec, wave, 3400, gainVal);
   }
 
   private playSynthTone(
@@ -503,8 +468,7 @@ class VirgoSketchEngine {
     durSec: number,
     wave: OscillatorType,
     cutoffHz: number,
-    gainVal: number,
-    q = 1.2
+    gainVal: number
   ) {
     if (!this.ctx || !this.masterGain) return;
     const ctx = this.ctx;
@@ -517,11 +481,10 @@ class VirgoSketchEngine {
     const filter = ctx.createBiquadFilter();
     filter.type = 'lowpass';
     filter.frequency.setValueAtTime(cutoffHz, t);
-    filter.Q.setValueAtTime(q, t);
 
     const env = ctx.createGain();
     env.gain.setValueAtTime(0.0001, t);
-    env.gain.linearRampToValueAtTime(Math.max(0.01, gainVal), t + 0.015);
+    env.gain.linearRampToValueAtTime(Math.max(0.01, gainVal), t + 0.014);
     env.gain.exponentialRampToValueAtTime(0.0001, t + Math.max(0.06, durSec));
 
     osc.connect(filter);
@@ -532,4 +495,4 @@ class VirgoSketchEngine {
   }
 }
 
-export const jamEngine = new VirgoSketchEngine();
+export const jamEngine = new VirgoSandboxEngine();

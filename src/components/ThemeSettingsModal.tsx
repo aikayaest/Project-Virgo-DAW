@@ -104,7 +104,7 @@ export const ThemeSettingsModal: React.FC = () => {
   const [micRawMode, setMicRawMode] = useState<boolean>(() => audioEngine.getAudioPreferences().micRawMode);
   const [deviceStatus, setDeviceStatus] = useState<string>('');
   const [needsMicPerm, setNeedsMicPerm] = useState<boolean>(false);
-  const [appVersion, setAppVersion] = useState<string>('1.6.0');
+  const [appVersion, setAppVersion] = useState<string>('1.7.0');
   const [updateCheck, setUpdateCheck] = useState<{
     checking: boolean;
     latestVersion?: string;
