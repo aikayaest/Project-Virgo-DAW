@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Grid3X3, Mic, Music2, Sliders, Volume2 } from 'lucide-react';
 import { BottomTab, useDawStore } from './store/useDawStore';
 import { TransportBar } from './components/TransportBar';
+import { VirgoTitleBar } from './components/VirgoTitleBar';
 import { ArrangementView } from './components/ArrangementView';
 import { PianoRoll } from './components/PianoRoll';
 import { StepSequencer } from './components/StepSequencer';
@@ -36,6 +37,7 @@ export default function App() {
     updateTransport,
     splitSelectedClipAtPlayhead,
     duplicateSelectedClip,
+    setShowSettingsModal,
     project,
   } = useDawStore();
 
@@ -62,6 +64,14 @@ export default function App() {
 
   useEffect(() => {
     init();
+    try {
+      const savedZoom = Number(localStorage.getItem('virgo_ui_zoom') || '1');
+      if (Number.isFinite(savedZoom) && savedZoom >= 0.8 && savedZoom <= 1.35 && savedZoom !== 1) {
+        (window as any).aetherDesktop?.setZoomFactor?.(savedZoom);
+      }
+    } catch {
+      // ignore
+    }
   }, [init]);
 
   // Global Pro Studio Keyboard Shortcuts (disabled while Play Mode owns 1-4 / Q-R / Space)
@@ -95,11 +105,14 @@ export default function App() {
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd') {
         e.preventDefault();
         duplicateSelectedClip();
+      } else if ((e.ctrlKey || e.metaKey) && e.key === ',') {
+        e.preventDefault();
+        setShowSettingsModal(true);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [uiMode, isPlaying, play, pause, toggleRecord, undo, redo, saveProject, updateTransport, splitSelectedClipAtPlayhead, duplicateSelectedClip, project]);
+  }, [uiMode, isPlaying, play, pause, toggleRecord, undo, redo, saveProject, updateTransport, splitSelectedClipAtPlayhead, duplicateSelectedClip, setShowSettingsModal, project]);
 
   const workspaceRef = useRef<HTMLDivElement | null>(null);
 
@@ -129,6 +142,7 @@ export default function App() {
 
   return (
     <div className="h-screen w-screen flex flex-col virgo-bg text-[var(--v-text)] overflow-hidden">
+      <VirgoTitleBar />
       <TransportBar />
 
       {uiMode === 'play' ? (

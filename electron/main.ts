@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, powerMonitor, screen, shell } from 'electron';
+import { app, BrowserWindow, ipcMain, Menu, powerMonitor, screen, shell } from 'electron';
 import { ChildProcess, spawn } from 'child_process';
 import fs from 'fs';
 import http from 'http';
@@ -272,6 +272,7 @@ async function createWindow(): Promise<void> {
 
   const iconPath = path.join(WORKSPACE_ROOT, 'assets', 'icons', 'virgo-daw.ico');
   const savedWin = loadWindowState();
+  Menu.setApplicationMenu(null);
   mainWindow = new BrowserWindow({
     width: savedWin.width,
     height: savedWin.height,
@@ -279,8 +280,10 @@ async function createWindow(): Promise<void> {
     y: savedWin.y,
     minWidth: 960,
     minHeight: 600,
+    frame: false,
+    autoHideMenuBar: true,
     backgroundColor: '#0b0913',
-    title: 'Virgo DAW — Parthenos Studio',
+    title: 'Virgo DAW',
     icon: fs.existsSync(iconPath) ? iconPath : undefined,
     show: !SMOKE_TEST,
     webPreferences: {
@@ -289,6 +292,7 @@ async function createWindow(): Promise<void> {
       nodeIntegration: false,
     },
   });
+  mainWindow.setMenuBarVisibility(false);
 
   if (!SMOKE_TEST && savedWin.maximized) {
     mainWindow.maximize();
@@ -304,8 +308,14 @@ async function createWindow(): Promise<void> {
   };
   mainWindow.on('resize', scheduleSaveBounds);
   mainWindow.on('move', scheduleSaveBounds);
-  mainWindow.on('maximize', scheduleSaveBounds);
-  mainWindow.on('unmaximize', scheduleSaveBounds);
+  mainWindow.on('maximize', () => {
+    scheduleSaveBounds();
+    mainWindow?.webContents.send('window:maximized-changed', true);
+  });
+  mainWindow.on('unmaximize', () => {
+    scheduleSaveBounds();
+    mainWindow?.webContents.send('window:maximized-changed', false);
+  });
   mainWindow.on('close', () => {
     if (mainWindow) saveWindowState(mainWindow);
   });
@@ -380,6 +390,44 @@ ipcMain.handle('backend:status', async () => ({
 ipcMain.handle('backend:ensure', async () => ({
   online: await ensurePythonBackend(),
 }));
+
+ipcMain.handle('window:minimize', () => {
+  mainWindow?.minimize();
+});
+
+ipcMain.handle('window:maximizeToggle', () => {
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  if (mainWindow.isMaximized()) {
+    mainWindow.unmaximize();
+  } else {
+    mainWindow.maximize();
+  }
+  return mainWindow.isMaximized();
+});
+
+ipcMain.handle('window:close', () => {
+  mainWindow?.close();
+});
+
+ipcMain.handle('window:isMaximized', () => {
+  return mainWindow && !mainWindow.isDestroyed() ? mainWindow.isMaximized() : false;
+});
+
+ipcMain.handle('window:setZoomFactor', (_evt, factor: number) => {
+  if (!mainWindow || mainWindow.isDestroyed()) return 1;
+  const clamped = Math.max(0.75, Math.min(1.5, Number(factor) || 1));
+  mainWindow.webContents.setZoomFactor(clamped);
+  return clamped;
+});
+
+ipcMain.handle('window:openDevTools', () => {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.webContents.isDevToolsOpened()) {
+    mainWindow.webContents.closeDevTools();
+  } else {
+    mainWindow.webContents.openDevTools({ mode: 'detach' });
+  }
+});
 
 ipcMain.handle('shell:openFolder', async (_evt, folderPath?: string) => {
   const target = folderPath || path.join(WORKSPACE_ROOT, 'projects');

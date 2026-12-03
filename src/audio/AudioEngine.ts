@@ -101,7 +101,7 @@ class AetherAudioEngine {
   private scheduledClipKeys = new Set<string>();
   private countInRemainingBeats = 0;
 
-  // Mic Recording
+  // Mic Recording & Audio I/O Preferences
   private micStream: MediaStream | null = null;
   private micSource: MediaStreamAudioSourceNode | null = null;
   private recWorklet: AudioWorkletNode | null = null;
@@ -109,6 +109,35 @@ class AetherAudioEngine {
   private recChunksR: Float32Array[] = [];
   private recStartBeat = 0;
   private recTrackId: string | null = null;
+  private outputDeviceId: string = (() => {
+    try {
+      return localStorage.getItem('virgo_audio_output_id') || 'default';
+    } catch {
+      return 'default';
+    }
+  })();
+  private inputDeviceId: string = (() => {
+    try {
+      return localStorage.getItem('virgo_audio_input_id') || 'default';
+    } catch {
+      return 'default';
+    }
+  })();
+  private latencyHint: AudioContextLatencyCategory = (() => {
+    try {
+      const v = localStorage.getItem('virgo_audio_latency_hint');
+      return v === 'balanced' || v === 'playback' ? v : 'interactive';
+    } catch {
+      return 'interactive';
+    }
+  })();
+  private micRawMode: boolean = (() => {
+    try {
+      return localStorage.getItem('virgo_mic_raw_mode') !== 'off';
+    } catch {
+      return true;
+    }
+  })();
 
   // Callbacks
   public onPlayhead?: (beat: number, countInBeats: number) => void;
@@ -137,7 +166,17 @@ class AetherAudioEngine {
     }
     if (!this.ctx) {
       // Use OS native hardware sample rate so Windows USB / Realtek / WASAPI outputs never glitch
-      this.ctx = new AudioContext({ latencyHint: 'interactive' });
+      this.ctx = new AudioContext({ latencyHint: this.latencyHint });
+      if (this.outputDeviceId && this.outputDeviceId !== 'default') {
+        try {
+          const sinkFn = (this.ctx as any).setSinkId;
+          if (typeof sinkFn === 'function') {
+            await sinkFn.call(this.ctx, this.outputDeviceId);
+          }
+        } catch (err) {
+          console.warn('Could not apply saved output device, using system default:', err);
+        }
+      }
     }
     if (this.ctx.state !== 'running') {
       try {
@@ -941,15 +980,19 @@ class AetherAudioEngine {
     if (!this.project) return;
     if (this.isRecording) return;
 
-    // Always open mic with driver-safe raw constraints (fallback to { audio: true }) so Windows WASAPI never stalls!
+    // Always open mic with selected input device & studio-safe constraints (fallback to { audio: true })
     // Studio Noise Cancellation is applied non-destructively via our STFT Wiener denoiser right after capture.
+    const audioConstraints: MediaTrackConstraints = {
+      ...(this.inputDeviceId && this.inputDeviceId !== 'default'
+        ? { deviceId: { exact: this.inputDeviceId } }
+        : {}),
+      echoCancellation: !this.micRawMode,
+      noiseSuppression: !this.micRawMode,
+      autoGainControl: !this.micRawMode,
+    };
     try {
       this.micStream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: false,
-          noiseSuppression: false,
-          autoGainControl: false,
-        },
+        audio: audioConstraints,
       });
     } catch {
       this.micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -1022,6 +1065,99 @@ class AetherAudioEngine {
     }
     const blob = encodeWav16(fullL, fullR, this.ctx.sampleRate);
     return { blob, trackId: this.recTrackId, startBeat: this.recStartBeat };
+  }
+
+  public getAudioPreferences() {
+    return {
+      outputDeviceId: this.outputDeviceId,
+      inputDeviceId: this.inputDeviceId,
+      latencyHint: this.latencyHint,
+      micRawMode: this.micRawMode,
+    };
+  }
+
+  public async setOutputDevice(deviceId: string): Promise<{ ok: boolean; error?: string }> {
+    const id = deviceId || 'default';
+    this.outputDeviceId = id;
+    try {
+      localStorage.setItem('virgo_audio_output_id', id);
+    } catch {
+      // ignore storage errors
+    }
+    try {
+      const ctx = await this.ensureContext();
+      const sinkFn = (ctx as any).setSinkId;
+      if (typeof sinkFn === 'function') {
+        await sinkFn.call(ctx, id === 'default' ? '' : id);
+        return { ok: true };
+      }
+      return { ok: false, error: 'Output device routing (setSinkId) is not supported in this browser runtime.' };
+    } catch (err: any) {
+      return { ok: false, error: err?.message || 'Failed to switch output device.' };
+    }
+  }
+
+  public setInputDevice(deviceId: string): void {
+    const id = deviceId || 'default';
+    this.inputDeviceId = id;
+    try {
+      localStorage.setItem('virgo_audio_input_id', id);
+    } catch {
+      // ignore
+    }
+  }
+
+  public setLatencyHint(hint: AudioContextLatencyCategory): void {
+    this.latencyHint = hint;
+    try {
+      localStorage.setItem('virgo_audio_latency_hint', hint);
+    } catch {
+      // ignore
+    }
+  }
+
+  public setMicRawMode(raw: boolean): void {
+    this.micRawMode = raw;
+    try {
+      localStorage.setItem('virgo_mic_raw_mode', raw ? 'on' : 'off');
+    } catch {
+      // ignore
+    }
+  }
+
+  public async playTestTone(): Promise<void> {
+    const ctx = await this.ensureContext();
+    const now = ctx.currentTime + 0.02;
+    const notes = [440, 659.25]; // A4 -> E5 Virgo chime
+    notes.forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now + idx * 0.16);
+      gain.gain.setValueAtTime(0.0001, now + idx * 0.16);
+      gain.gain.exponentialRampToValueAtTime(0.16, now + idx * 0.16 + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.16 + 0.36);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + idx * 0.16);
+      osc.stop(now + idx * 0.16 + 0.38);
+    });
+  }
+
+  public getAudioDiagnostics() {
+    const ctx = this.ctx;
+    const supportsSinkId =
+      typeof AudioContext !== 'undefined' && typeof (AudioContext.prototype as any).setSinkId === 'function';
+    return {
+      state: ctx?.state || 'uninitialized',
+      sampleRate: ctx?.sampleRate || 48000,
+      baseLatencyMs: ctx && typeof ctx.baseLatency === 'number' ? Math.round(ctx.baseLatency * 1000 * 10) / 10 : null,
+      outputLatencyMs:
+        ctx && typeof (ctx as any).outputLatency === 'number'
+          ? Math.round((ctx as any).outputLatency * 1000 * 10) / 10
+          : null,
+      supportsSinkId,
+    };
   }
 }
 

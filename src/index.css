@@ -165,3 +165,11 @@ input[type='range'] {
   height: 2px;
   background: linear-gradient(90deg, var(--v-primary-green), var(--v-primary-yellow), var(--v-support-pink), var(--v-support-purple));
 }
+
+.virgo-drag {
+  -webkit-app-region: drag;
+}
+
+.virgo-no-drag {
+  -webkit-app-region: no-drag;
+}
