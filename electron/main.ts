@@ -269,7 +269,12 @@ function saveWindowState(win: BrowserWindow): void {
 }
 
 async function createWindow(): Promise<void> {
-  await ensurePythonBackend();
+  // Start Python DSP backend in parallel so the window appears INSTANTLY with a loading screen
+  // instead of making the user wait 5-20s staring at nothing!
+  const backendReadyPromise = ensurePythonBackend();
+  if (SMOKE_TEST) {
+    await backendReadyPromise;
+  }
 
   const iconPath = path.join(WORKSPACE_ROOT, 'assets', 'icons', 'virgo-daw.ico');
   const savedWin = loadWindowState();
@@ -329,11 +334,15 @@ async function createWindow(): Promise<void> {
     runtimeErrors.push(`render-process-gone: ${details.reason}`);
   });
 
-  const devServerAlive = !SMOKE_TEST && (await pingUrl('http://127.0.0.1:5173'));
+  const distIndex = path.join(WORKSPACE_ROOT, 'dist', 'index.html');
+  const isElectronDevBinary = path.basename(process.execPath).toLowerCase() === 'electron.exe';
+  const devServerAlive =
+    !SMOKE_TEST &&
+    (isElectronDevBinary || !fs.existsSync(distIndex)) &&
+    (await pingUrl('http://127.0.0.1:5173'));
   if (devServerAlive) {
     await mainWindow.loadURL('http://127.0.0.1:5173');
   } else {
-    const distIndex = path.join(WORKSPACE_ROOT, 'dist', 'index.html');
     await mainWindow.loadFile(distIndex);
   }
 

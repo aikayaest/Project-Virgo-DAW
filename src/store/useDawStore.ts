@@ -268,13 +268,13 @@ export const useDawStore = create<DawStore>((set, get) => ({
       }
     };
 
-    // Fetch initial project + catalog (with retry while Electron boots Python backend)
-    for (let attempt = 0; attempt < 24; attempt++) {
+    // Fetch initial project + catalog (with fast non-blocking retry while Electron boots Python backend)
+    for (let attempt = 0; attempt < 60; attempt++) {
       if (await hydrateFromBackend()) break;
-      if (attempt === 4 || attempt === 12) {
-        await ensureDesktopBackend();
+      if (attempt === 6 || attempt === 20 || attempt === 40) {
+        void ensureDesktopBackend();
       }
-      await new Promise((r) => setTimeout(r, 350));
+      await new Promise((r) => setTimeout(r, 300));
     }
 
     // Open persistent auto-reconnecting WebSocket for real-time MCP <-> UI sync

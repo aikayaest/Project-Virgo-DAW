@@ -22,6 +22,7 @@ export default function App() {
   const {
     init,
     theme,
+    iconId,
     uiMode,
     activeBottomTab,
     setActiveBottomTab,
@@ -145,7 +146,27 @@ export default function App() {
       <VirgoTitleBar />
       <TransportBar />
 
-      {uiMode === 'play' ? (
+      {!project ? (
+        <div className="flex-1 flex flex-col items-center justify-center p-6 text-center select-none">
+          <div className="relative mb-5">
+            <div className="absolute -inset-4 rounded-full bg-[var(--v-primary-green)]/15 blur-xl animate-pulse" />
+            <img
+              src={`./icons/${iconId}.svg`}
+              alt="Virgo DAW"
+              className="relative w-20 h-20 rounded-2xl shadow-2xl border border-[var(--v-border)]"
+            />
+          </div>
+          <h1 className="text-lg font-bold tracking-wider bg-gradient-to-r from-[var(--v-primary-green)] via-[var(--v-primary-yellow)] to-[var(--v-support-pink)] bg-clip-text text-transparent">
+            VIRGO DAW
+          </h1>
+          <p className="text-xs text-[var(--v-muted)] font-mono mt-1.5">
+            Warming up Python DSP &amp; Audio Lab engine…
+          </p>
+          <div className="w-56 h-1.5 rounded-full bg-white/10 overflow-hidden mt-4 border border-white/5">
+            <div className="h-full w-1/2 rounded-full bg-gradient-to-r from-[var(--v-primary-green)] via-[var(--v-primary-yellow)] to-[var(--v-support-pink)] animate-pulse" />
+          </div>
+        </div>
+      ) : uiMode === 'play' ? (
         <PlayModeView />
       ) : (
         <div className="flex-1 flex min-h-0 overflow-hidden">
