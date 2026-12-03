@@ -1,10 +1,13 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  CheckCircle2,
+  Circle,
   Compass,
   Dices,
   Drum,
   Flame,
   Gamepad2,
+  GraduationCap,
   Grid,
   Pause,
   Piano,
@@ -12,6 +15,9 @@ import {
   RotateCcw,
   Save,
   Sliders,
+  Trash2,
+  Undo2,
+  X,
 } from 'lucide-react';
 import {
   BASS_SOUND_OPTIONS,
@@ -81,6 +87,7 @@ export const PlayModeView: React.FC = () => {
 
   const [jam, setJam] = useState<JamState>(() => createDefaultJamState());
   const [jamPlaying, setJamPlaying] = useState(false);
+  const [liveRec, setLiveRec] = useState(false);
   const [activeStep, setActiveStep] = useState(-1);
   const [activeBar, setActiveBar] = useState(0);
   const [activePad, setActivePad] = useState<number | null>(null);
@@ -88,10 +95,30 @@ export const PlayModeView: React.FC = () => {
   const [subMode, setSubMode] = useState<PlaySubMode>('pads');
   const [pianoOctave, setPianoOctave] = useState<number>(4); // C4..B5
   const [highlightScale, setHighlightScale] = useState<boolean>(true);
+  const activeStepRef = useRef<number>(0);
+
+  // Interactive "Build Your First Track" guided tutorial state
+  const [tutorialActive, setTutorialActive] = useState(false);
+  const [tutDrumsRecorded, setTutDrumsRecorded] = useState(0);
+  const [tutNotesRecorded, setTutNotesRecorded] = useState(0);
+  const [tutLayerTouched, setTutLayerTouched] = useState(false);
+
+  useEffect(() => {
+    const startTutorialHandler = () => {
+      setTutorialActive(true);
+      setTutDrumsRecorded(0);
+      setTutNotesRecorded(0);
+      setTutLayerTouched(false);
+      setSubMode('pads');
+    };
+    window.addEventListener('virgo-start-first-track-tutorial', startTutorialHandler);
+    return () => window.removeEventListener('virgo-start-first-track-tutorial', startTutorialHandler);
+  }, []);
 
   useEffect(() => {
     pauseMainTransport();
     jamEngine.onStep = (s, b) => {
+      activeStepRef.current = s >= 0 ? s : 0;
       setActiveStep(s);
       setActiveBar(b);
     };
@@ -109,23 +136,116 @@ export const PlayModeView: React.FC = () => {
     if (jamPlaying) {
       jamEngine.stop();
       setJamPlaying(false);
+      setLiveRec(false);
     } else {
       await jamEngine.start(jam);
       setJamPlaying(true);
     }
   };
 
+  const toggleLiveRec = async () => {
+    if (liveRec) {
+      setLiveRec(false);
+      return;
+    }
+    if (!jamPlaying) {
+      await jamEngine.start(jam);
+      setJamPlaying(true);
+    }
+    setLiveRec(true);
+    notify(
+      lang === 'tr'
+        ? 'Canlı Kayıt AÇIK! Padlere veya Piyano tuşlarına basarak döngüne canlı ekle!'
+        : 'Live Loop Record ON! Tap any Pad or Piano key to record straight into your loop!',
+      'ui'
+    );
+  };
+
+  const recordLiveHit = (pitch: number, velocity = 112, kind: 'melody' | 'chord' = 'melody', pitches?: number[]) => {
+    const step16 = activeStepRef.current >= 0 ? activeStepRef.current % 16 : 0;
+    setJam((prev) => {
+      // Avoid exact duplicate pitch on same step
+      const exists = prev.liveMidiHits.some((h) => h.step16 === step16 && h.pitch === pitch && h.kind === kind);
+      if (exists) return prev;
+      return {
+        ...prev,
+        liveMidiHits: [
+          ...prev.liveMidiHits,
+          { id: `lm_${Math.random().toString(16).slice(2, 8)}`, step16, pitch, velocity, kind, pitches },
+        ],
+        layers: { ...prev.layers, melody: { ...prev.layers.melody, active: true } },
+      };
+    });
+    setTutNotesRecorded((c) => c + 1);
+  };
+
   const triggerPad = (idx: number) => {
     setActivePad(idx);
     void jamEngine.triggerPad(idx);
     window.setTimeout(() => setActivePad((p) => (p === idx ? null : p)), 150);
+
+    if (liveRec) {
+      const step16 = activeStepRef.current >= 0 ? activeStepRef.current % 16 : 0;
+      if (idx >= 12) {
+        // Drum pads (Kick, Snare, Hi-Hat, Clap -> rows 0, 1, 2, 1)
+        const drumRow = idx === 12 ? 0 : idx === 13 || idx === 15 ? 1 : 2;
+        setJam((prev) => ({
+          ...prev,
+          useMiniBeat: true,
+          miniBeatGrid: prev.miniBeatGrid.map((r, ri) =>
+            ri === drumRow ? r.map((v, ci) => (ci === step16 ? true : v)) : r
+          ),
+          layers: { ...prev.layers, drums: { ...prev.layers.drums, active: true } },
+        }));
+        setTutDrumsRecorded((c) => c + 1);
+      } else if (idx >= 0 && idx <= 3) {
+        const pr = CHORD_PROGRESSIONS.find((p) => p.id === jam.progressionId) || CHORD_PROGRESSIONS[0];
+        const rb = 48 + keyToPitchClass(jam.key);
+        const cr = rb + pr.roots[idx];
+        const q = pr.qualities[idx];
+        const chordNotes = q === 'min' ? [cr, cr + 3, cr + 7, cr + 12] : [cr, cr + 4, cr + 7, cr + 12];
+        recordLiveHit(cr, 108, 'chord', chordNotes);
+      } else if (idx >= 4 && idx <= 7) {
+        const sp = getScaleNotesForBlocks(jam.key, jam.scale);
+        const pick = [7, 5, 3, 0][idx - 4];
+        recordLiveHit(sp[pick], 112, 'melody');
+      }
+    }
   };
 
-  const triggerPianoNote = (pitch: number) => {
+  const triggerPianoNote = (pitch: number, velocity = 112) => {
     setActivePianoPitch(pitch);
-    void jamEngine.playMelodyVoice(pitch, undefined, 0.55, 0.34);
+    void jamEngine.playMelodyVoice(pitch, undefined, 0.55, 0.34 * (velocity / 127));
     window.setTimeout(() => setActivePianoPitch((p) => (p === pitch ? null : p)), 180);
+    if (liveRec) {
+      recordLiveHit(pitch, velocity, 'melody');
+    }
   };
+
+  // USB MIDI Hardware Keyboard directly inside Play Mode!
+  useEffect(() => {
+    let midiAccess: any = null;
+    const onMidi = (ev: any) => {
+      const [status, note, velocity] = ev.data || [];
+      if ((status & 0xf0) === 0x90 && velocity > 0) {
+        triggerPianoNote(note, velocity);
+      }
+    };
+    if (typeof navigator !== 'undefined' && typeof (navigator as any).requestMIDIAccess === 'function') {
+      (navigator as any)
+        .requestMIDIAccess()
+        .then((access: any) => {
+          midiAccess = access;
+          for (const input of access.inputs.values()) input.onmidimessage = onMidi;
+        })
+        .catch(() => {});
+    }
+    return () => {
+      if (midiAccess) {
+        for (const input of midiAccess.inputs.values()) input.onmidimessage = null;
+      }
+    };
+  }, [liveRec, jam]);
 
   // Keyboard bindings tailored to the active Play Mode!
   useEffect(() => {
@@ -170,6 +290,7 @@ export const PlayModeView: React.FC = () => {
   }, [jamPlaying, jam, subMode, pianoOctave]);
 
   const toggleLayer = (id: JamLayerId) => {
+    setTutLayerTouched(true);
     setJam((prev) => ({
       ...prev,
       layers: { ...prev.layers, [id]: { ...prev.layers[id], active: !prev.layers[id].active } },
@@ -177,6 +298,7 @@ export const PlayModeView: React.FC = () => {
   };
 
   const toggleLayerSolo = (id: JamLayerId) => {
+    setTutLayerTouched(true);
     setJam((prev) => ({
       ...prev,
       layers: { ...prev.layers, [id]: { ...prev.layers[id], solo: !prev.layers[id].solo } },
@@ -184,6 +306,7 @@ export const PlayModeView: React.FC = () => {
   };
 
   const setLayerPattern = (id: JamLayerId, pattern: 0 | 1 | 2) => {
+    setTutLayerTouched(true);
     setJam((prev) => ({
       ...prev,
       useMiniBeat: id === 'drums' ? false : prev.useMiniBeat,
@@ -311,6 +434,19 @@ export const PlayModeView: React.FC = () => {
           if (jam.melodyGrid[r]?.[c]) {
             melNotes.push({ id: `n_${Math.random().toString(16).slice(2, 8)}`, pitch: scalePitches[r], start_beat: bar * 4 + c * 0.25, duration_beat: 0.4, velocity: 102 });
           }
+        }
+      }
+      // Also export live-recorded Piano & Pad MIDI notes!
+      for (const hit of jam.liveMidiHits || []) {
+        const hitPitches = hit.kind === 'chord' && hit.pitches ? hit.pitches : [hit.pitch];
+        for (const p of hitPitches) {
+          melNotes.push({
+            id: `n_${Math.random().toString(16).slice(2, 8)}`,
+            pitch: p,
+            start_beat: bar * 4 + hit.step16 * 0.25,
+            duration_beat: hit.kind === 'chord' ? 1.0 : 0.45,
+            velocity: hit.velocity,
+          });
         }
       }
     }
@@ -476,6 +612,24 @@ export const PlayModeView: React.FC = () => {
             <span>{jamPlaying ? t('pm_stop_jam') : t('pm_play_jam')}</span>
           </button>
 
+          <button
+            data-tour="jam-rec"
+            onClick={() => void toggleLiveRec()}
+            className={`px-3 py-2 rounded-lg font-bold text-xs flex items-center gap-1.5 border transition-all ${
+              liveRec
+                ? 'bg-rose-600 text-white border-rose-400 shadow-[0_0_16px_rgba(244,63,94,0.65)] animate-pulse'
+                : 'virgo-bg text-rose-300 border-rose-500/40 hover:bg-rose-500/15'
+            }`}
+            title={
+              lang === 'tr'
+                ? 'Canlı Kayıt: Açıkken bastığın her Pad veya Piyano notası otomatik olarak döngüye kaydedilir!'
+                : 'Live Loop Record: While ON, every Pad or Piano key you press records straight into your loop timeline!'
+            }
+          >
+            <Circle className={`w-3.5 h-3.5 ${liveRec ? 'fill-white' : 'fill-rose-400'}`} />
+            <span>{liveRec ? (lang === 'tr' ? 'KAYITTA' : 'REC LIVE') : 'REC'}</span>
+          </button>
+
           <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md virgo-bg border border-[var(--v-border)]">
             {[0, 1, 2, 3].map((b) => (
               <span
@@ -549,6 +703,17 @@ export const PlayModeView: React.FC = () => {
           </button>
 
           <button
+            onClick={() => {
+              setTutorialActive(true);
+              setSubMode('pads');
+            }}
+            className={`studio-btn border-emerald-400/60 ${tutorialActive ? 'bg-emerald-500/25 text-emerald-200' : 'text-emerald-300'}`}
+            title={lang === 'tr' ? 'İlk şarkını adım adım birlikte yap!' : 'Interactive step-by-step tutorial to build your first track!'}
+          >
+            <GraduationCap className="w-3.5 h-3.5" /> {lang === 'tr' ? 'İlk Şarkım Dersi' : 'First Track Tutorial'}
+          </button>
+
+          <button
             data-tour="jam-save"
             onClick={() => void saveJamToTimeline()}
             className="px-3 py-1.5 rounded text-xs font-bold bg-gradient-to-r from-[var(--v-support-purple)] to-[var(--v-support-pink)] text-white hover:brightness-110 flex items-center gap-1.5 shadow"
@@ -587,6 +752,181 @@ export const PlayModeView: React.FC = () => {
       {/* Main Mode Workspace */}
       <div className="flex-1 overflow-y-auto p-4">
         <div className="max-w-[1600px] mx-auto w-full space-y-4">
+          {/* Interactive "Build Your First Track" Hands-On Tutorial Banner */}
+          {tutorialActive && (
+            <div className="p-3.5 rounded-xl bg-gradient-to-r from-emerald-950/70 via-[#121024] to-violet-950/70 border border-[var(--v-primary-green)]/70 shadow-xl space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-bold text-[var(--v-primary-yellow)]">
+                  <GraduationCap className="w-4 h-4 text-[var(--v-primary-green)]" />
+                  <span>
+                    {lang === 'tr'
+                      ? 'Etkileşimli Ders: Play Mode ile İlk Şarkını Yap (5 Adım)'
+                      : 'Interactive Tutorial: Build Your First Track in Play Mode (5 Steps)'}
+                  </span>
+                </div>
+                <button
+                  onClick={() => setTutorialActive(false)}
+                  className="text-slate-400 hover:text-white"
+                  title="Close tutorial"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-5 gap-2 text-[11px]">
+                {[
+                  {
+                    done: jamPlaying,
+                    title: lang === 'tr' ? '1. Döngüyü Başlat' : '1. Start the Loop',
+                    desc: lang === 'tr' ? 'DÖNGÜYÜ BAŞLAT (Space) tuşuna bas' : 'Click PLAY LOOP (or press Space)',
+                    onClick: () => void toggleJamPlay(),
+                  },
+                  {
+                    done: tutDrumsRecorded >= 2,
+                    title: lang === 'tr' ? '2. Davul Kaydet' : '2. Record Drums',
+                    desc: lang === 'tr' ? 'REC aç ve KICK/SNARE (Z, X, C) vur' : 'Turn REC ON & tap KICK/SNARE (Z, X, C)',
+                    onClick: () => {
+                      setSubMode('pads');
+                      if (!liveRec) void toggleLiveRec();
+                    },
+                  },
+                  {
+                    done: tutNotesRecorded >= 2,
+                    title: lang === 'tr' ? '3. Melodi Çal' : '3. Record Melody',
+                    desc: lang === 'tr' ? 'Canlı Piyanoda vurgulu tuşlara bas' : 'Play highlighted keys in Live Piano',
+                    onClick: () => {
+                      setSubMode('piano');
+                      if (!liveRec) void toggleLiveRec();
+                    },
+                  },
+                  {
+                    done: tutLayerTouched,
+                    title: lang === 'tr' ? '4. Grubu Miksle' : '4. Mix Your Band',
+                    desc: lang === 'tr' ? 'Mikserde A/B/C veya ON/OFF dene' : 'Try A/B/C or ON/OFF in Loop Mixer',
+                    onClick: () => setSubMode('mixer'),
+                  },
+                  {
+                    done: false,
+                    title: lang === 'tr' ? '5. Stüdyoya Aktar' : '5. Save to Studio',
+                    desc: lang === 'tr' ? 'Pro Stüdyoya Aktar butonuna tıkla!' : 'Click Save to Pro Studio!',
+                    onClick: () => void saveJamToTimeline(),
+                  },
+                ].map((st, idx) => (
+                  <button
+                    key={idx}
+                    onClick={st.onClick}
+                    className={`p-2 rounded-lg border text-left transition-all ${
+                      st.done
+                        ? 'bg-emerald-500/20 border-emerald-400 text-emerald-100'
+                        : 'bg-black/30 border-white/10 text-slate-200 hover:border-[var(--v-primary-yellow)]/60'
+                    }`}
+                  >
+                    <div className="font-bold flex items-center gap-1.5">
+                      <CheckCircle2 className={`w-3.5 h-3.5 shrink-0 ${st.done ? 'text-emerald-400' : 'text-slate-600'}`} />
+                      <span>{st.title}</span>
+                    </div>
+                    <div className="text-[10px] text-slate-400 mt-0.5 leading-snug">{st.desc}</div>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Beginner-Friendly Live 16-Step Loop Timeline (Shows everything you press live!) */}
+          <div data-tour="jam-timeline" className="p-3 rounded-xl virgo-panel border border-[var(--v-border)] space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2">
+                <span className={`w-2 h-2 rounded-full ${liveRec ? 'bg-rose-500 animate-ping' : jamPlaying ? 'bg-emerald-400' : 'bg-slate-600'}`} />
+                <span className="font-semibold text-white">
+                  {lang === 'tr' ? 'Canlı Döngü Zaman Çizelgesi (16 Adım)' : 'Live Loop Timeline (16 Steps)'}
+                </span>
+                <span className="text-[10.5px] text-[var(--v-muted)]">
+                  {liveRec
+                    ? lang === 'tr'
+                      ? '● Kayıtta — bastığın her tuş buraya eklenir!'
+                      : '● Recording — every Pad or Piano key you press lands right here!'
+                    : lang === 'tr'
+                    ? 'Pad veya Piyano ile canlı kaydetmek için yukarıdan REC butonuna bas'
+                    : 'Click REC above to record your Pad & Piano playing straight into this loop'}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  onClick={() =>
+                    setJam((p) => ({ ...p, liveMidiHits: p.liveMidiHits.slice(0, -1) }))
+                  }
+                  disabled={jam.liveMidiHits.length === 0}
+                  className="studio-btn py-0.5 text-[10.5px] disabled:opacity-40"
+                >
+                  <Undo2 className="w-3 h-3" /> {lang === 'tr' ? 'Son Notayı Sil' : 'Undo Note'}
+                </button>
+                <button
+                  onClick={() => setJam((p) => ({ ...p, liveMidiHits: [] }))}
+                  disabled={jam.liveMidiHits.length === 0}
+                  className="studio-btn py-0.5 text-[10.5px] hover:text-rose-400 disabled:opacity-40"
+                >
+                  <Trash2 className="w-3 h-3" /> {lang === 'tr' ? 'Kaydı Temizle' : 'Clear Rec'} ({jam.liveMidiHits.length})
+                </button>
+              </div>
+            </div>
+
+            {/* 3 Simple Visual Lanes: Drums, Chords/Live Pads, Live Piano/Melody */}
+            <div className="space-y-1">
+              {[
+                {
+                  label: lang === 'tr' ? 'Davul' : 'Drums',
+                  color: '#4ade80',
+                  hasAt: (s: number) =>
+                    jam.layers.drums.active &&
+                    (jam.useMiniBeat
+                      ? jam.miniBeatGrid[0]?.[s] || jam.miniBeatGrid[1]?.[s] || jam.miniBeatGrid[2]?.[s]
+                      : s % 4 === 0 || s % 4 === 2),
+                },
+                {
+                  label: lang === 'tr' ? 'Akor' : 'Chords',
+                  color: '#c084fc',
+                  hasAt: (s: number) =>
+                    (jam.layers.chords.active && s === 0) ||
+                    jam.liveMidiHits.some((h) => h.kind === 'chord' && h.step16 === s),
+                },
+                {
+                  label: lang === 'tr' ? 'Canlı MIDI' : 'Live MIDI',
+                  color: '#38bdf8',
+                  hasAt: (s: number) =>
+                    jam.liveMidiHits.some((h) => h.kind === 'melody' && h.step16 === s) ||
+                    jam.melodyGrid.some((row) => row[s]),
+                  noteLabel: (s: number) => {
+                    const hit = jam.liveMidiHits.find((h) => h.kind === 'melody' && h.step16 === s);
+                    return hit ? midiToNoteName(hit.pitch) : '';
+                  },
+                },
+              ].map((lane) => (
+                <div key={lane.label} className="flex items-center gap-2">
+                  <span className="w-16 text-[10px] font-mono text-slate-400 text-right shrink-0">{lane.label}</span>
+                  <div className="flex-1 grid gap-1" style={{ gridTemplateColumns: 'repeat(16, minmax(0, 1fr))' }}>
+                    {Array.from({ length: 16 }).map((_, s) => {
+                      const active = lane.hasAt(s);
+                      const isNow = jamPlaying && activeStep === s;
+                      const lbl = lane.noteLabel ? lane.noteLabel(s) : '';
+                      return (
+                        <div
+                          key={s}
+                          className="h-5 rounded-sm border flex items-center justify-center text-[8.5px] font-mono font-bold transition-all overflow-hidden"
+                          style={{
+                            backgroundColor: active ? lane.color : isNow ? 'rgba(250,204,21,0.16)' : 'rgba(10,12,20,0.85)',
+                            borderColor: isNow ? '#facc15' : active ? '#ffffff77' : s % 4 === 0 ? '#334155' : '#1e293b',
+                            color: active ? '#000000' : '#64748b',
+                          }}
+                        >
+                          {lbl}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
           {/* Sound Palette Bar */}
           <div data-tour="jam-controls" className="p-3 rounded-lg virgo-panel border border-[var(--v-border)] flex flex-wrap items-center gap-3 text-xs">
             <label className="flex items-center gap-1.5">

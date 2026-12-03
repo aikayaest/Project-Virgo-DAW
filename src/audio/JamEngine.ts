@@ -112,6 +112,15 @@ export interface JamLayerState {
   volume: number;
 }
 
+export interface LiveMidiHit {
+  id: string;
+  step16: number; // 0..15
+  pitch: number;
+  velocity: number;
+  kind: 'melody' | 'chord';
+  pitches?: number[];
+}
+
 export interface JamState {
   styleLabel: string;
   bpm: number;
@@ -127,6 +136,7 @@ export interface JamState {
   melodyGrid: boolean[][];
   miniBeatGrid: boolean[][];
   useMiniBeat: boolean;
+  liveMidiHits: LiveMidiHit[];
 }
 
 // 3 drum patterns (16 steps)
@@ -187,6 +197,7 @@ export function createDefaultJamState(): JamState {
     melodyGrid: createStarterMelodyGrid(),
     miniBeatGrid: createStarterMiniBeat(),
     useMiniBeat: false,
+    liveMidiHits: [],
   };
 }
 
@@ -362,13 +373,23 @@ class VirgoJamEngine {
       }
     }
 
-    // 5. Melody Blocks Layer
+    // 5. Melody Blocks + Live Recorded MIDI Loop Layer
     if (this.isLayerAudible('melody')) {
       const vol = this.state.layers.melody.volume;
       const scalePitches = getScaleNotesForBlocks(this.state.key, this.state.scale);
       for (let r = 0; r < 8; r++) {
         if (this.state.melodyGrid[r]?.[s16]) {
           this.playMelodyVoice(scalePitches[r], when, stepDur * 1.9, 0.26 * vol);
+        }
+      }
+      // Replay live-recorded piano / pad MIDI hits quantized cleanly to the 16-step loop!
+      for (const hit of this.state.liveMidiHits || []) {
+        if (hit.step16 === s16) {
+          if (hit.kind === 'chord' && hit.pitches && hit.pitches.length > 0) {
+            this.playChordVoices(hit.pitches, when, stepDur * 3.5, 0.22 * vol, energy);
+          } else {
+            this.playMelodyVoice(hit.pitch, when, stepDur * 2.2, 0.28 * vol * (hit.velocity / 127));
+          }
         }
       }
     }

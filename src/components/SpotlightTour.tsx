@@ -4,67 +4,89 @@ import {
   ArrowRight,
   CheckCircle2,
   Compass,
+  GraduationCap,
   Sparkles,
   X,
 } from 'lucide-react';
 import { useDawStore } from '../store/useDawStore';
+import { useI18n } from '../data/i18n';
 
 export interface TourStep {
   selector: string;
   title: string;
+  titleTr?: string;
   whatItDoes: string;
+  whatItDoesTr?: string;
   tryNow: string;
+  tryNowTr?: string;
 }
 
 export const PLAY_MODE_TOUR: TourStep[] = [
   {
     selector: '[data-tour="jam-play"]',
-    title: '1. Start Your Live Jam',
+    title: '1. Start Your Loop & Set Speed / Key',
+    titleTr: '1. Döngüyü Başlat & Hız / Gam Seç',
     whatItDoes:
-      'Starts or stops your sandboxed beat loop. Nothing here overwrites your Pro Studio song, so you can experiment totally fear-free.',
-    tryNow: 'Go ahead—click PLAY JAM (or press Space) right now to hear the beat kick in!',
+      'Press PLAY LOOP (or Space) to start your backing beat. Change BPM for speed, and pick any Key & Scale — everything in Play Mode automatically stays in tune with your choice.',
+    whatItDoesTr:
+      'Arka plan ritmini başlatmak için DÖNGÜYÜ BAŞLAT (veya Space) tuşuna bas. BPM hızı ayarlar; seçtiğin Ton ve Gam tüm tuşları otomatik uyumlu yapar.',
+    tryNow: 'Click PLAY LOOP (or press Space) now to hear the beat!',
+    tryNowTr: 'Ritmi duymak için şimdi DÖNGÜYÜ BAŞLAT (veya Space) tuşuna bas!',
   },
   {
-    selector: '[data-tour="jam-controls"]',
-    title: '2. Mix & Match Any Sound (Zero Genre Lock!)',
+    selector: '[data-tour="jam-rec"]',
+    title: '2. Live Record Button (REC)',
+    titleTr: '2. Canlı Kayıt Butonu (REC)',
     whatItDoes:
-      'Pick any BPM speed, any Key & 13 Musical Scales (Major, Minor, Dorian, Blues, Japanese Hirajoshi...), any of 8 Drum Kits, and mix-and-match Chord, Bass, and Progression styles freely.',
-    tryNow: 'Try changing the Drum Kit, Scale, or BPM right now and hear the band adapt live!',
+      'When REC is ON, every Drum Pad, Chord Pad, Live Piano key, or USB MIDI note you press is recorded directly onto your 16-step loop and repeats automatically!',
+    whatItDoesTr:
+      'REC açıkken bastığın her Davul Padi, Akor Padi, Canlı Piyano tuşu veya USB MIDI notası anında 16 adımlık döngüne kaydedilir ve sürekli tekrar eder!',
+    tryNow: 'Click REC to arm live loop recording!',
+    tryNowTr: 'Canlı kaydı açmak için REC butonuna tıkla!',
   },
   {
-    selector: '[data-tour="jam-layers"]',
-    title: '3. Live Loop Layer Cards (Tap to Mix)',
+    selector: '[data-tour="jam-timeline"]',
+    title: '3. Visual 16-Step Loop Timeline',
+    titleTr: '3. Görsel 16 Adımlık Döngü Çizelgesi',
     whatItDoes:
-      'Each glowing card is an instrument playing in your loop. Tap a card to turn it ON or OFF, hit SOLO to hear just that instrument, or click A / B / C to switch its rhythm groove.',
-    tryNow: 'Try clicking the Drums or Bass card off and back on, or switch Chords to pattern B!',
+      'Shows every Drum hit, Chord, and Live MIDI note you play in real time as the yellow playhead sweeps across the bar. Use Undo Note or Clear Rec anytime to refine your loop.',
+    whatItDoesTr:
+      'Sarı imleç ilerlerken çaldığın her Davul, Akor ve Canlı MIDI notasını anında gösterir. Beğenmediğin notayı "Son Notayı Sil" ile hemen geri alabilirsin.',
+    tryNow: 'Watch the yellow playhead move across steps 1–16 as your loop plays!',
+    tryNowTr: 'Sarı imlecin 1–16 adımları arasında nasıl aktığını izle!',
   },
   {
     selector: '[data-tour="jam-pads"]',
-    title: '4. 16 Glowing Jam Pads (Keyboard Playable!)',
+    title: '4. Playable Pads & 4 Play Modes',
+    titleTr: '4. Çalınabilir Padler & 4 Farklı Mod',
     whatItDoes:
-      'Tap pads with your mouse OR press keyboard keys 1–4 (Chords), Q–R (Melody notes), A–F (Bass & sparkles), and Z–V (Live drums). Every melodic pad locks automatically to your scale!',
-    tryNow: 'Click a few colorful pads—or tap Q, W, E, R on your keyboard—while the beat plays!',
+      'Tap pads with your mouse or keyboard (1–4 Chords, Q–R Melody, A–F Bass/FX, Z–V Drums). Switch tabs above to try Live Scale Piano, Melody Painter, or Band Loop Mixer!',
+    whatItDoesTr:
+      'Padlere fareyle veya klavyeden (1–4 Akor, Q–R Melodi, A–F Bas, Z–V Davul) bas. Yukarıdaki sekmelerden Canlı Piyano, Melodi Boyama veya Grup Mikserini dene!',
+    tryNow: 'Tap a few green Drum pads (Z, X, C) or blue Lead pads (Q, W, E, R) right now!',
+    tryNowTr: 'Şimdi birkaç yeşil Davul (Z, X, C) veya mavi Melodi (Q, W, E, R) padine bas!',
   },
   {
-    selector: '[data-tour="jam-blocks"]',
-    title: '5. Scale-Locked Melody Blocks',
+    selector: '[data-tour="jam-controls"]',
+    title: '5. Pick Your Instruments & Sounds',
+    titleTr: '5. Enstrümanlarını ve Seslerini Seç',
     whatItDoes:
-      'Paint your own melodies visually! Higher rows = higher notes, left-to-right = time. Every single row belongs to your active scale, so you literally cannot hit a clashing note.',
-    tryNow: 'Click a few empty boxes to paint notes, or swap the Melody Sound dropdown above!',
-  },
-  {
-    selector: '[data-tour="jam-magic"]',
-    title: '6. Energy Slider & Surprise Me!',
-    whatItDoes:
-      'Slide Energy smoothly from relaxed Chill to high-energy Hype (adds extra hi-hats & opens bright synth filters), or hit Surprise Me! for an instant fresh musical idea.',
-    tryNow: 'Drag the Energy slider right toward Hype, or click Surprise Me! to spin a new groove.',
+      'Swap Drum Kits, Chord Progressions, Piano/Guitar/Synth Chord sounds, Bass voices, and Melody leads live while your loop is playing.',
+    whatItDoesTr:
+      'Döngün çalarken canlı olarak Davul Setini, Akor Yürüyüşünü, Piyano/Gitar/Synth seslerini ve Bas tonunu anında değiştirebilirsin.',
+    tryNow: 'Try switching the Drum Kit or Melody Sound dropdown!',
+    tryNowTr: 'Davul Seti veya Melodi Sesi menüsünden farklı bir ses dene!',
   },
   {
     selector: '[data-tour="jam-save"]',
-    title: '7. Save Your Jam to Pro Studio',
+    title: '6. Save to Pro Studio — Ready to Build Your First Track?',
+    titleTr: '6. Pro Stüdyoya Aktar — İlk Şarkını Yapmaya Hazır mısın?',
     whatItDoes:
-      'Whenever you jam out something you want to keep, click Save Jam to Timeline to turn your layers & painted blocks into real editable MIDI/Drum/SF2 tracks (undoable with Ctrl+Z!).',
-    tryNow: 'Click Save Jam to Timeline if you want to keep this jam—or press Finish to keep playing!',
+      'When you love your loop, click Save to Pro Studio to turn your recorded notes & layers into full editable Pro Studio tracks. Want hands-on practice right now?',
+    whatItDoesTr:
+      'Döngünü beğendiğinde "Pro Stüdyoya Aktar" butonuyla tüm notalarını gerçek stüdyo kanallarına dönüştür. Şimdi adım adım ilk şarkını birlikte yapalım mı?',
+    tryNow: 'Click "Start First-Track Tutorial!" below for a guided 5-step hands-on song build!',
+    tryNowTr: 'Adım adım ilk şarkını yapmak için aşağıdaki "İlk Şarkım Dersini Başlat!" butonuna tıkla!',
   },
 ];
 
@@ -129,6 +151,7 @@ export const PRO_STUDIO_TOUR: TourStep[] = [
 
 export const SpotlightTour: React.FC = () => {
   const { activeTour, stopTour, uiMode, setUiMode } = useDawStore();
+  const { lang } = useI18n();
   const [stepIdx, setStepIdx] = useState(0);
   const [rect, setRect] = useState<DOMRect | null>(null);
   const [testedStep, setTestedStep] = useState(false);
@@ -275,7 +298,7 @@ export const SpotlightTour: React.FC = () => {
                 <div className="text-[10px] font-mono uppercase text-[var(--v-primary-green)]">
                   {activeTour === 'play' ? 'Play Mode Interactive Tour' : 'Pro Studio Interactive Tour'} · Step {stepIdx + 1}/{steps.length}
                 </div>
-                <h3 className="text-sm font-bold text-white leading-snug">{current.title}</h3>
+                <h3 className="text-sm font-bold text-white leading-snug">{lang === 'tr' && current.titleTr ? current.titleTr : current.title}</h3>
               </div>
             </div>
             <button onClick={() => stopTour()} className="text-[var(--v-muted)] hover:text-white" title="Exit Tour">
@@ -283,7 +306,9 @@ export const SpotlightTour: React.FC = () => {
             </button>
           </div>
 
-          <p className="text-slate-200 leading-relaxed">{current.whatItDoes}</p>
+          <p className="text-slate-200 leading-relaxed">
+            {lang === 'tr' && current.whatItDoesTr ? current.whatItDoesTr : current.whatItDoes}
+          </p>
 
           <div
             className={`p-2 rounded-lg border text-[11px] flex items-start gap-2 transition-colors ${
@@ -298,9 +323,32 @@ export const SpotlightTour: React.FC = () => {
               <Sparkles className="w-4 h-4 text-[var(--v-primary-yellow)] shrink-0 mt-0.5" />
             )}
             <span>
-              {testedStep ? 'Awesome—you tested it live! Keep playing or click Next whenever ready.' : current.tryNow}
+              {testedStep
+                ? lang === 'tr'
+                  ? 'Harika — canlı denedin! Hazır olunca İleri butonuna bas.'
+                  : 'Awesome—you tested it live! Keep playing or click Next whenever ready.'
+                : lang === 'tr' && current.tryNowTr
+                ? current.tryNowTr
+                : current.tryNow}
             </span>
           </div>
+
+          {isLast && activeTour === 'play' && (
+            <button
+              onClick={() => {
+                stopTour();
+                window.dispatchEvent(new Event('virgo-start-first-track-tutorial'));
+              }}
+              className="w-full py-2 rounded-lg text-xs font-bold bg-gradient-to-r from-[var(--v-primary-green)] via-[var(--v-primary-yellow)] to-[var(--v-support-pink)] text-black hover:brightness-110 flex items-center justify-center gap-1.5 shadow-lg"
+            >
+              <GraduationCap className="w-4 h-4" />
+              <span>
+                {lang === 'tr'
+                  ? 'Etkileşimli Ders: İlk Şarkını Yap! (5 Adım)'
+                  : 'Start Interactive Tutorial: Build Your First Track!'}
+              </span>
+            </button>
+          )}
 
           <div className="flex items-center justify-between pt-1">
             <button
@@ -308,7 +356,7 @@ export const SpotlightTour: React.FC = () => {
               disabled={stepIdx === 0}
               className="studio-btn disabled:opacity-35"
             >
-              <ArrowLeft className="w-3.5 h-3.5" /> Back
+              <ArrowLeft className="w-3.5 h-3.5" /> {lang === 'tr' ? 'Geri' : 'Back'}
             </button>
 
             <div className="flex items-center gap-1">
@@ -326,16 +374,16 @@ export const SpotlightTour: React.FC = () => {
             {isLast ? (
               <button
                 onClick={() => stopTour()}
-                className="px-3 py-1 rounded text-xs font-bold bg-gradient-to-r from-[var(--v-primary-green)] to-[var(--v-primary-yellow)] text-black"
+                className="px-3 py-1 rounded text-xs font-bold bg-[var(--v-elevated)] border border-[var(--v-border)] text-slate-200 hover:text-white"
               >
-                Finish!
+                {lang === 'tr' ? 'Bitir' : 'Finish'}
               </button>
             ) : (
               <button
                 onClick={() => setStepIdx((i) => Math.min(steps.length - 1, i + 1))}
                 className="px-3 py-1 rounded text-xs font-bold bg-gradient-to-r from-[var(--v-primary-green)] to-[var(--v-primary-yellow)] text-black flex items-center gap-1"
               >
-                Next <ArrowRight className="w-3.5 h-3.5" />
+                {lang === 'tr' ? 'İleri' : 'Next'} <ArrowRight className="w-3.5 h-3.5" />
               </button>
             )}
           </div>
