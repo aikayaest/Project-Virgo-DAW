@@ -24,6 +24,7 @@ export interface GuideEntry {
   tryThisTr?: string;
   where: string;
   whereTr?: string;
+  playModeJump?: 'drums' | 'chords' | 'melody';
 }
 
 export const GUIDE_CATEGORY_LABELS_TR: Record<string, string> = {
@@ -57,6 +58,24 @@ export const GUIDE_CATEGORIES = [
 export const GUIDEBOOK_ENTRIES: GuideEntry[] = [
   // --- LEARN FROM SCRATCH (BEGINNER STEP-BY-STEP LESSONS — NO AI NEEDED) ---
   {
+    id: 'lesson-0-music-basics',
+    title: 'Lesson 0: How Music Works in 2 Minutes (Zero Experience)',
+    titleTr: 'Ders 0: 2 Dakikada Müzik Nasıl Çalışır? (Sıfır Bilgiyle Başla)',
+    category: 'Learn From Scratch',
+    keywords: ['zero', 'beginner', 'basics', 'what is a beat', 'what is a chord', 'what is a bar', 'sıfırdan', 'temel', 'nota', 'akor', 'ölçü'],
+    shortTip: 'Every song you love is just 4 simple ingredients stacked together: a Beat (drums), Chords (mood), Bass (weight), and a Melody (the tune you hum).',
+    shortTipTr: 'Sevdiğin her şarkı üst üste gelen 4 basit parçadan oluşur: Ritim (davul), Akorlar (duygu), Bas (derinlik) ve Melodi (mırıldandığın ezgi).',
+    meaning: '1) SPEED (BPM): How fast you nod your head (80 = slow chill, 115 = pop, 130 = energetic).\n2) PART / BAR: Counting "1 - 2 - 3 - 4" once equals 1 Bar (16 small boxes). Most songs repeat 4 Bars in a loop.\n3) NOTE vs CHORD: One piano key = a Note (used for Melodies). 3 keys played together = a Chord (sets the Mood: Emotional/Minor or Happy/Major).\n4) KEY / SCALE: A "safe team" of 7 notes that always sound good together — Virgo highlights them with green/blue dots so you cannot hit a bad note!',
+    meaningTr: '1) HIZ (BPM): Kafanı ne kadar hızlı salladığın (80 = yavaş/sakin, 115 = pop, 130 = enerjik).\n2) BÖLÜM / ÖLÇÜ: Bir kez "1 - 2 - 3 - 4" saymak 1 Ölçü (16 küçük kutu) eder. Çoğu şarkı 4 bölümü döngüye alır.\n3) NOTA ve AKOR: Tek bir piyano tuşu = Nota (Melodi için). Aynı anda basılan 3 tuş = Akor (Şarkının duygusunu belirler: Duygusal/Minör veya Neşeli/Majör).\n4) TON / GAM: Birbiriyle hep güzel tınlayan 7 notalık "güvenli takım" — Virgo bu tuşları yeşil/mavi noktayla işaretler, yanlış nota basman imkansızdır!',
+    soundsLike: 'Think of a song like building a room: Drums are the floor, Bass is the foundation, Chords are the lighting/mood, and Melody is the main story.',
+    soundsLikeTr: 'Bir şarkıyı oda kurmak gibi düşün: Davul zemin, Bas temel, Akorlar odanın ışığı/atmosferi, Melodi ise anlattığın hikayedir.',
+    tryThis: 'You are ready! Click "Open in Play Mode" below to start with Step 1: Drums, then move to Chords, then Melody.',
+    tryThisTr: 'Hazırsın! Aşağıdaki "Play Mode\'da Dene" butonuna basıp 1. Adım Davul ile başla, sonra Akorlar ve Melodiye geç.',
+    where: 'Play Mode → 1. Beat · 2. Chords · 3. Melody',
+    whereTr: 'Play Mode → 1. Ritim · 2. Akorlar · 3. Melodi',
+    playModeJump: 'drums',
+  },
+  {
     id: 'lesson-1-first-beat',
     title: 'Lesson 1: Build Your First Drum Beat From Scratch',
     titleTr: 'Ders 1: Sıfırdan İlk Davul Ritmini Yap',
@@ -72,6 +91,7 @@ export const GUIDEBOOK_ENTRIES: GuideEntry[] = [
     tryThisTr: 'Adım Sıralayıcıyı açmak için 2\'ye bas (veya Play Mode → Melodi & Ritim Boyama), BPM\'i 100–120 yap, Kick\'i 1 ve 9\'a, Snare\'i 5 ve 13\'e, Hi-Hat\'i birer atlayarak koy. Dinlemek için Space\'e bas!',
     where: 'Bottom Dock → Step Sequencer (Key 2) or Play Mode',
     whereTr: 'Alt Panel → Adım Sıralayıcı (2 tuşu) veya Play Mode',
+    playModeJump: 'drums',
   },
   {
     id: 'lesson-2-chords-simple',
@@ -89,6 +109,7 @@ export const GUIDEBOOK_ENTRIES: GuideEntry[] = [
     tryThisTr: 'Play Mode → Canlı Piyano Klavyesi veya Ritim & Akor Padleri (1–4 tuşları) ile 4 akorun uyumunu dinle, sonra Piano Roll\'u (1 tuşu) açıp 4 ölçü boyunca uzun akorlar çiz.',
     where: 'Piano Roll (Key 1) or Play Mode → Beat & Chord Pads',
     whereTr: 'Piano Roll (1 tuşu) veya Play Mode → Ritim & Akor Padleri',
+    playModeJump: 'chords',
   },
   {
     id: 'lesson-3-bassline',
@@ -123,6 +144,7 @@ export const GUIDEBOOK_ENTRIES: GuideEntry[] = [
     tryThisTr: 'Üst bardaki "Klavye" butonuna tıkla, bir Piyano veya Synth kanalı seç, ritmin üstüne Q–U tuşlarıyla çal veya Play Mode → Melodi & Ritim Boyama\'da kutuları boya.',
     where: 'Top Bar → Keys button · Play Mode → Live Scale Piano · Piano Roll',
     whereTr: 'Üst Bar → Klavye butonu · Play Mode → Canlı Piyano · Piano Roll',
+    playModeJump: 'melody',
   },
   {
     id: 'lesson-5-mix-export',

@@ -5,13 +5,13 @@ import { useDawStore } from '../store/useDawStore';
 import { useI18n } from '../data/i18n';
 
 export const GuidebookModal: React.FC = () => {
-  const { showGuideModal, setShowGuideModal, guideInitialTopic, helpTipsEnabled, setHelpTipsEnabled, startTour } =
+  const { showGuideModal, setShowGuideModal, guideInitialTopic, helpTipsEnabled, setHelpTipsEnabled, startTour, setUiMode } =
     useDawStore();
   const { lang, t } = useI18n();
 
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<string>('All');
-  const [selectedId, setSelectedId] = useState<string>('lesson-1-first-beat');
+  const [selectedId, setSelectedId] = useState<string>('lesson-0-music-basics');
 
   const activeId = guideInitialTopic && GUIDEBOOK_ENTRIES.some((e) => e.id === guideInitialTopic)
     ? guideInitialTopic
@@ -164,7 +164,7 @@ export const GuidebookModal: React.FC = () => {
                 <div className="text-[11px] font-semibold text-[var(--v-primary-green)] flex items-center gap-1.5">
                   <Sparkles className="w-3.5 h-3.5" /> {lang === 'tr' ? 'Ne İşe Yarar?' : 'What It Means (Plain English)'}
                 </div>
-                <p className="text-xs text-slate-200 leading-relaxed">
+                <p className="text-xs text-slate-200 leading-relaxed whitespace-pre-line">
                   {lang === 'tr' && currentEntry.meaningTr ? currentEntry.meaningTr : currentEntry.meaning}
                 </p>
               </div>
@@ -178,13 +178,28 @@ export const GuidebookModal: React.FC = () => {
                 </p>
               </div>
 
-              <div className="bg-emerald-950/30 border border-[var(--v-primary-green)]/40 rounded-lg p-3.5 space-y-1.5">
+              <div className="bg-emerald-950/30 border border-[var(--v-primary-green)]/40 rounded-lg p-3.5 space-y-2.5">
                 <div className="text-[11px] font-semibold text-[var(--v-primary-yellow)] flex items-center gap-1.5">
                   <Lightbulb className="w-3.5 h-3.5" /> {lang === 'tr' ? 'Şimdi Dene!' : 'Try This!'}
                 </div>
                 <p className="text-xs text-emerald-100 leading-relaxed">
                   {lang === 'tr' && currentEntry.tryThisTr ? currentEntry.tryThisTr : currentEntry.tryThis}
                 </p>
+                {currentEntry.playModeJump && (
+                  <button
+                    onClick={() => {
+                      const target = currentEntry.playModeJump;
+                      setUiMode('play');
+                      setShowGuideModal(false);
+                      window.setTimeout(() => {
+                        window.dispatchEvent(new CustomEvent('virgo-playmode-tab', { detail: target }));
+                      }, 80);
+                    }}
+                    className="px-3 py-1.5 rounded-md text-xs font-bold bg-[var(--v-primary-green)] text-black hover:brightness-110 transition-all"
+                  >
+                    {lang === 'tr' ? 'Play Mode\'da Şimdi Dene →' : 'Open & Try in Play Mode →'}
+                  </button>
+                )}
               </div>
 
               <div className="flex items-center justify-between pt-2 border-t border-[var(--v-border)] text-[11px] text-[var(--v-muted)]">
