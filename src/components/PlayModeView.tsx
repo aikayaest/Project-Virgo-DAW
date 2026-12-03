@@ -1,10 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
   Circle,
+  Compass,
+  Dices,
   Drum,
+  GraduationCap,
   Music2,
   Pause,
   Piano,
@@ -13,6 +17,7 @@ import {
   Send,
   Trash2,
   Undo2,
+  X,
 } from 'lucide-react';
 import {
   createDefaultSandboxProject,
@@ -52,7 +57,7 @@ const OFFSET_TO_KEY_LABEL: Record<number, string> = Object.fromEntries(
 const EXTRA_TRACK_COLORS = ['#f472b6', '#fb923c', '#2dd4bf', '#a78bfa', '#f87171'];
 
 export const PlayModeView: React.FC = () => {
-  const { project, commitProject, setUiMode, notify, pause: pauseMainTransport, setShowGuideModal } = useDawStore();
+  const { project, commitProject, setUiMode, notify, pause: pauseMainTransport, setShowGuideModal, startTour } = useDawStore();
   const { lang } = useI18n();
   const tr = lang === 'tr';
 
@@ -61,6 +66,16 @@ export const PlayModeView: React.FC = () => {
   const [playing, setPlaying] = useState(false);
   const [recording, setRecording] = useState(false);
   const [globalStep, setGlobalStep] = useState(-1);
+  const [tutorialOpen, setTutorialOpen] = useState(false);
+
+  useEffect(() => {
+    const onStartTut = () => {
+      setTutorialOpen(true);
+      setDockOpen(true);
+    };
+    window.addEventListener('virgo-start-first-track-tutorial', onStartTut);
+    return () => window.removeEventListener('virgo-start-first-track-tutorial', onStartTut);
+  }, []);
 
   // MIDI Roll settings
   const [scaleNotesOnly, setScaleNotesOnly] = useState<boolean>(true);
@@ -172,6 +187,84 @@ export const PlayModeView: React.FC = () => {
   const changeBars = (newBars: 1 | 2 | 4 | 8) => {
     setSandbox((prev) => resizeSandboxBars(prev, newBars));
     setChordTargetBar((b) => Math.min(b, newBars - 1));
+  };
+
+  // Surprise Me! — generates a fresh musical multi-bar progression, bassline, drums & melody into the real MIDI Rolls!
+  const surpriseMe = () => {
+    const kits = DRUM_KIT_OPTIONS.map((d) => d.id);
+    const drumTemplates: Array<'pop' | 'four_floor' | 'hiphop'> = ['pop', 'four_floor', 'hiphop'];
+    const melodicInsts = SANDBOX_INSTRUMENTS.filter((i) => i.role === 'melodic').map((i) => i.id);
+    const bassInsts = SANDBOX_INSTRUMENTS.filter((i) => i.role === 'bass').map((i) => i.id);
+    const progPresets = [
+      [0, 5, 2, 6],
+      [0, 3, 4, 0],
+      [5, 3, 0, 4],
+      [0, 4, 5, 3],
+      [1, 4, 0, 5],
+    ];
+    const pickedProg = progPresets[Math.floor(Math.random() * progPresets.length)];
+    const pickedKit = kits[Math.floor(Math.random() * kits.length)];
+    const pickedDrumTpl = drumTemplates[Math.floor(Math.random() * drumTemplates.length)];
+    const pickedChordInst = melodicInsts[Math.floor(Math.random() * melodicInsts.length)];
+    const pickedMelInst = melodicInsts[Math.floor(Math.random() * melodicInsts.length)];
+    const pickedBassInst = bassInsts[Math.floor(Math.random() * bassInsts.length)];
+
+    const chordNotes: SandboxMidiNote[] = [];
+    const bassNotes: SandboxMidiNote[] = [];
+    const melNotes: SandboxMidiNote[] = [];
+    const scaleNotes = pitchRows.filter((p) => p >= 60 && p <= 79);
+    const usableScale = scaleNotes.length > 0 ? scaleNotes : [60, 62, 63, 65, 67, 68, 70, 72];
+
+    for (let bar = 0; bar < sandbox.bars; bar++) {
+      const ch = diatonicChords[pickedProg[bar % pickedProg.length] % diatonicChords.length];
+      if (!ch) continue;
+      ch.pitches.forEach((p) => {
+        chordNotes.push({
+          id: `n_${Math.random().toString(16).slice(2, 8)}`,
+          step: bar * 16,
+          durationSteps: 15,
+          pitch: p,
+          velocity: 90,
+        });
+      });
+      let bp = ch.pitches[0] - 12;
+      while (bp < 33) bp += 12;
+      [0, 6, 8, 14].forEach((off) => {
+        bassNotes.push({
+          id: `n_${Math.random().toString(16).slice(2, 8)}`,
+          step: bar * 16 + off,
+          durationSteps: 2,
+          pitch: bp,
+          velocity: 104,
+        });
+      });
+      // Musical sparse in-key melody
+      let idx = Math.floor(usableScale.length / 2);
+      for (const off of [0, 3, 6, 8, 10, 12, 14]) {
+        if (Math.random() > 0.35) {
+          idx = Math.max(0, Math.min(usableScale.length - 1, idx + Math.floor(Math.random() * 3) - 1));
+          melNotes.push({
+            id: `n_${Math.random().toString(16).slice(2, 8)}`,
+            step: bar * 16 + off,
+            durationSteps: 2,
+            pitch: usableScale[idx],
+            velocity: 102,
+          });
+        }
+      }
+    }
+
+    setSandbox((prev) => ({
+      ...prev,
+      tracks: prev.tracks.map((t) => {
+        if (t.kind === 'drums') return { ...t, drumKit: pickedKit, drumGrid: createDrumGrid(prev.bars, pickedDrumTpl), mute: false };
+        if (t.id === 'sb_chords') return { ...t, instrument: pickedChordInst, notes: chordNotes, mute: false };
+        if (t.id === 'sb_bass') return { ...t, instrument: pickedBassInst, notes: bassNotes, mute: false };
+        if (t.id === 'sb_melody') return { ...t, instrument: pickedMelInst, notes: melNotes, mute: false };
+        return t;
+      }),
+    }));
+    notify(tr ? 'Yeni ritim, akorlar ve melodi MIDI Roll içine oluşturuldu!' : 'Generated a fresh drum beat, chords, bass & melody into your MIDI Rolls!', 'ui');
   };
 
   const addSandboxTrack = () => {
@@ -568,7 +661,29 @@ export const PlayModeView: React.FC = () => {
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <button
+            onClick={surpriseMe}
+            className="studio-btn py-1 px-2.5 border-[var(--v-support-pink)]/60 text-[var(--v-primary-yellow)]"
+            title={tr ? 'Tüm kanallara rastgele uyumlu ritim, akor ve melodi üret' : 'Generate a fresh random beat, chords, bass & melody into the MIDI Rolls'}
+          >
+            <Dices className="w-3.5 h-3.5 text-[var(--v-support-pink)]" />
+            <span>{tr ? 'Sürpriz Yap!' : 'Surprise Me!'}</span>
+          </button>
+          <button
+            onClick={() => startTour('play')}
+            className="studio-btn py-1 px-2.5 border-[var(--v-primary-yellow)]/50 text-[var(--v-primary-yellow)]"
+          >
+            <Compass className="w-3.5 h-3.5 text-[var(--v-primary-green)]" />
+            <span>{tr ? 'Walkthrough' : 'Walkthrough'}</span>
+          </button>
+          <button
+            onClick={() => setTutorialOpen((v) => !v)}
+            className={`studio-btn py-1 px-2.5 ${tutorialOpen ? 'studio-btn-active' : ''}`}
+          >
+            <GraduationCap className="w-3.5 h-3.5 text-[var(--v-primary-green)]" />
+            <span>{tr ? 'İlk Şarkı Dersi' : 'First Track Tutorial'}</span>
+          </button>
           <button
             onClick={() => {
               window.dispatchEvent(new CustomEvent('virgo-open-guide-section', { detail: 'play' }));
@@ -576,8 +691,8 @@ export const PlayModeView: React.FC = () => {
             }}
             className="studio-btn py-1 px-2.5"
           >
-            <BookOpen className="w-3.5 h-3.5 text-[var(--v-primary-yellow)]" />
-            <span>{tr ? 'Play Mode Rehberi' : 'Play Mode Guide'}</span>
+            <BookOpen className="w-3.5 h-3.5 text-[var(--v-accent-blue)]" />
+            <span>{tr ? 'Rehber' : 'Guide'}</span>
           </button>
           <button
             data-tour="jam-save"
@@ -589,6 +704,71 @@ export const PlayModeView: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {/* Optional Interactive 5-Step "Build Your First Track" Tutorial Bar */}
+      {tutorialOpen && (
+        <div className="px-4 py-2.5 bg-gradient-to-r from-emerald-950/60 via-[#110f22] to-violet-950/60 border-b border-[var(--v-primary-green)]/60 shrink-0 space-y-2">
+          <div className="flex items-center justify-between text-xs">
+            <span className="font-bold text-[var(--v-primary-yellow)] flex items-center gap-1.5">
+              <GraduationCap className="w-4 h-4 text-[var(--v-primary-green)]" />
+              {tr ? 'Etkileşimli Ders: Mini-DAW ile İlk Parçanı Yap (5 Adım)' : 'Interactive Tutorial: Build Your First Track (5 Steps)'}
+            </span>
+            <button onClick={() => setTutorialOpen(false)} className="text-slate-400 hover:text-white">
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-5 gap-2 text-[11px]">
+            {[
+              {
+                done: playing,
+                title: tr ? '1. Oynat' : '1. Press Play',
+                desc: tr ? 'Oynat (Space) bas ve döngüyü dinle.' : 'Press Play (Space) to hear the loop.',
+                action: () => { if (!playing) void togglePlay(); },
+              },
+              {
+                done: (sandbox.tracks.find((t) => t.kind === 'drums')?.drumGrid[0]?.filter(Boolean).length || 0) > 0 && selectedTrack.kind === 'drums',
+                title: tr ? '2. Davul Kanalı' : '2. Edit Drums',
+                desc: tr ? 'Drums kanalına tıkla ve vuruş ekle.' : 'Click Drums track & toggle hits.',
+                action: () => setSelectedTrackId('sb_drums'),
+              },
+              {
+                done: (sandbox.tracks.find((t) => t.id === 'sb_chords')?.notes.length || 0) > 0 && dockTab === 'chords',
+                title: tr ? '3. Akor Ekle' : '3. Drop Chords',
+                desc: tr ? 'Chords kanalını seç, alttan akor ekle.' : 'Open 7-Chord Picker & drop chords.',
+                action: () => { setSelectedTrackId('sb_chords'); setDockOpen(true); setDockTab('chords'); },
+              },
+              {
+                done: (sandbox.tracks.find((t) => t.id === 'sb_melody')?.notes.length || 0) > 0,
+                title: tr ? '4. Melodi Çiz / Kaydet' : '4. Draw / Record Melody',
+                desc: tr ? 'Melody kanalında notalar çiz veya Kaydet.' : 'Click MIDI Roll or Record with Piano.',
+                action: () => { setSelectedTrackId('sb_melody'); setDockOpen(true); setDockTab('keyboard'); },
+              },
+              {
+                done: false,
+                title: tr ? '5. Pro Stüdyoya Gönder' : '5. Send to Pro Studio',
+                desc: tr ? 'Miks ve dışa aktarım için gönder!' : 'Export into full Pro Studio tracks!',
+                action: () => void sendToProStudio(),
+              },
+            ].map((s, idx) => (
+              <button
+                key={idx}
+                onClick={s.action}
+                className={`p-2 rounded-md border text-left transition-all ${
+                  s.done
+                    ? 'bg-emerald-500/20 border-emerald-400/80 text-emerald-100'
+                    : 'bg-black/30 border-white/10 text-slate-200 hover:border-[var(--v-primary-yellow)]/60'
+                }`}
+              >
+                <div className="font-semibold flex items-center gap-1">
+                  <CheckCircle2 className={`w-3.5 h-3.5 shrink-0 ${s.done ? 'text-emerald-400' : 'text-slate-600'}`} />
+                  <span>{s.title}</span>
+                </div>
+                <div className="text-[10px] text-slate-400 mt-0.5">{s.desc}</div>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* 2. Upper Mini-DAW Tracks Area (Click any track to open its MIDI / Drum Roll below!) */}
       <div data-tour="jam-timeline" className="h-[34%] min-h-[165px] max-h-[260px] border-b border-[var(--v-border)] flex flex-col overflow-hidden shrink-0">

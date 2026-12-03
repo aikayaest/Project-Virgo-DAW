@@ -8,7 +8,6 @@ import {
   FolderOpen,
   Gamepad2,
   HelpCircle,
-  Palette,
   Pause,
   Piano,
   Play,
@@ -175,9 +174,9 @@ export const TransportBar: React.FC = () => {
   return (
     <header className="shrink-0 select-none virgo-header-bar">
       <div className="virgo-accent-bar" />
-      <div className="min-h-14 py-1.5 px-3 flex flex-wrap items-center justify-between gap-2 max-w-[2400px] mx-auto w-full">
+      <div className="h-14 px-3 flex flex-nowrap items-center justify-between gap-2 max-w-[2400px] mx-auto w-full overflow-x-auto">
         {/* Left: Virgo DAW Emblem & Session Controls */}
-        <div className="flex items-center gap-2 min-w-0">
+        <div className="flex items-center gap-1.5 shrink-0">
           <div className="flex items-center gap-2 pr-2.5 border-r border-[var(--v-border)]">
             <img
               src={`./icons/${iconId}.svg`}
@@ -542,14 +541,6 @@ export const TransportBar: React.FC = () => {
               title={helpTipsEnabled ? 'Hide ? hover explanations in studio' : 'Show ? hover explanations on studio controls'}
             >
               <HelpCircle className="w-3.5 h-3.5" />
-            </button>
-
-            <button
-              onClick={() => setShowSettingsModal(true)}
-              className="studio-btn px-2 border-[var(--v-support-pink)]/40"
-              title="Studio Themes & Virgo Icon Settings"
-            >
-              <Palette className="w-3.5 h-3.5 text-[var(--v-primary-yellow)]" />
             </button>
           </div>
         </div>
