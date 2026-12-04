@@ -13,10 +13,7 @@ import {
 } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { useDawStore } from '../store/useDawStore';
-import {
-  useWorkspaceStore,
-  WorkspacePresetId,
-} from '../store/useWorkspaceStore';
+import { useWorkspaceStore } from '../store/useWorkspaceStore';
 import { virgoBridge } from '../ipc/virgoBridge';
 import { useI18n } from '../data/i18n';
 import {
@@ -42,10 +39,7 @@ interface MenuItem {
   danger?: boolean;
 }
 
-const PRESET_LABELS: Array<{ id: WorkspacePresetId; en: string; tr: string; tip: string }> = [
-  { id: 'beginner', en: 'Essential', tr: 'Temel', tip: 'Clean beginner-friendly Pro Studio (Export & ? hints on, side panels tucked away)' },
-  { id: 'producer', en: 'Producer', tr: 'Prodüktör', tip: 'Full Pro Studio DAW (Browser, Inspector, Mix Doctor, AI, Comp/Tempo, MCP & Telemetry)' },
-];
+const VIEW_MENU_HINT = 'Use Layout Presets or drag panel icons between Left, Right & Bottom docks.';
 
 export const VirgoTitleBar: React.FC = () => {
   const iconId = useDawStore((s) => s.iconId);
@@ -67,8 +61,6 @@ export const VirgoTitleBar: React.FC = () => {
   const duplicateSelectedClip = useDawStore((s) => s.duplicateSelectedClip);
   const notify = useDawStore((s) => s.notify);
 
-  const preset = useWorkspaceStore((s) => s.preset);
-  const applyPreset = useWorkspaceStore((s) => s.applyPreset);
   const leftRailOpen = useWorkspaceStore((s) => s.leftRailOpen);
   const setLeftRailOpen = useWorkspaceStore((s) => s.setLeftRailOpen);
   const showStatusBar = useWorkspaceStore((s) => s.showStatusBar);
@@ -469,32 +461,6 @@ export const VirgoTitleBar: React.FC = () => {
             <span>{t('play_mode')}</span>
           </button>
         </div>
-
-        {/* 1-Click Workspace Density Switcher (Essential / Studio / Producer) */}
-        {uiMode === 'pro' && (
-          <div className="hidden lg:flex items-center rounded-lg border border-[var(--v-border)] virgo-surface p-0.5">
-            {PRESET_LABELS.map((p) => {
-              const active = preset === p.id;
-              return (
-                <button
-                  key={p.id}
-                  onClick={() => {
-                    applyPreset(p.id);
-                    notify(`Pro Studio: ${p.en}`, 'ui');
-                  }}
-                  className={`px-2 py-0.5 rounded-md text-[10px] font-medium transition-all virgo-press ${
-                    active
-                      ? 'bg-[var(--v-elevated)] text-[var(--v-primary-green)] font-semibold'
-                      : 'text-[var(--v-muted)] hover:text-[var(--v-text)]'
-                  }`}
-                  title={p.tip}
-                >
-                  {isTr ? p.tr : p.en}
-                </button>
-              );
-            })}
-          </div>
-        )}
 
         {/* Quick Command Palette Trigger (Ctrl+K) */}
         <button

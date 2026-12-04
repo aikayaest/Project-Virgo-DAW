@@ -100,7 +100,7 @@ const FX_VIBE_PRESETS: Array<{
   },
 ];
 
-export const ClipPropertiesInspector: React.FC = () => {
+export const ClipPropertiesInspector: React.FC<{ embeddedInDock?: boolean }> = ({ embeddedInDock = false }) => {
   const {
     project,
     catalog,
@@ -416,11 +416,17 @@ export const ClipPropertiesInspector: React.FC = () => {
 
   const rightWidth = useWorkspaceStore((s) => s.rightInspectorWidth);
 
+  if (!embeddedInDock && !showInspector) return null;
+
   return (
     <aside
       data-tour="pro-inspector"
-      style={{ width: rightWidth }}
-      className="shrink-0 virgo-panel border-l border-[var(--v-border)] flex flex-col h-full overflow-hidden virgo-slide-right"
+      style={embeddedInDock ? undefined : { width: rightWidth }}
+      className={
+        embeddedInDock
+          ? 'w-full h-full flex flex-col overflow-hidden'
+          : 'shrink-0 virgo-panel border-l border-[var(--v-border)] flex flex-col h-full overflow-hidden virgo-slide-right'
+      }
     >
       {/* Top Header */}
       <div className="px-3 py-2 border-b border-[var(--v-border)] flex items-center justify-between gap-2 shrink-0">

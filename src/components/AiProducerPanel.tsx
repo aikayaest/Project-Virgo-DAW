@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { useDawStore } from '../store/useDawStore';
 import { useWorkspaceStore } from '../store/useWorkspaceStore';
+import { FeatureInfoCard } from './FeatureInfoCard';
 import { audioEngine } from '../audio/AudioEngine';
 import { AiProducerProposal, virgoBridge } from '../ipc/virgoBridge';
 
@@ -231,6 +232,13 @@ export const AiProducerPanel: React.FC<AiProducerPanelProps> = ({ open, onClose,
       </div>
 
       <div className="flex-1 overflow-y-auto p-3.5 space-y-3.5 text-xs">
+        <FeatureInfoCard
+          id="ai-producer-card"
+          topicId="ai-producer-sandbox"
+          title="Safe Dry / Wet AI Sandbox"
+          summary="AI changes are staged on an isolated preview branch first — audition Dry vs Wet before clicking Apply."
+          compact
+        />
         {/* Provider selector */}
         <div className="grid grid-cols-3 gap-1.5">
           {(
@@ -471,9 +479,9 @@ export const AiProducerPanel: React.FC<AiProducerPanelProps> = ({ open, onClose,
 
   if (docked) {
     return (
-      <aside className="w-[372px] max-w-[42vw] shrink-0 h-full virgo-panel border-l border-[var(--v-primary-green)]/45 flex flex-col overflow-hidden virgo-slide-right">
+      <div className="w-full h-full flex flex-col overflow-hidden">
         {panelInner}
-      </aside>
+      </div>
     );
   }
 

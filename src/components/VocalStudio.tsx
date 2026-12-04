@@ -8,6 +8,7 @@ import { NOTE_NAMES, SCALE_LABELS } from '../audio/musicTheory';
 import { VocaloidPersonaMeta } from '../types/daw';
 import { BUILTIN_VOCALOID_PERSONAS } from '../data/presetsFallback';
 import { HelpTip } from './HelpTip';
+import { FeatureInfoCard } from './FeatureInfoCard';
 import { useI18n } from '../data/i18n';
 
 const MELODY_PRESETS: Record<string, { label: string; desc: string; degrees: number[] }> = {
@@ -518,6 +519,15 @@ export const VocalStudio: React.FC = () => {
       </div>
 
       {/* Waveform + Before/After Pitch Curve Overlay */}
+      <div className="px-2.5 pt-1.5 shrink-0">
+        <FeatureInfoCard
+          id="vocal-studio-card"
+          topicId="vocal-autotune-guide"
+          title="Vocal Studio, Auto-Tune & DiffSinger Singing"
+          summary="Record mic takes, apply non-destructive Auto-Tune, or synthesize neural singing from lyrics + MIDI."
+          compact
+        />
+      </div>
       <div className="h-28 bg-[#090c13] border-b border-[#222a3d] relative px-2 py-1 shrink-0">
         {clip ? (
           <svg viewBox="0 0 1000 116" preserveAspectRatio="none" className="w-full h-full">

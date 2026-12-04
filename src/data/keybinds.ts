@@ -31,7 +31,15 @@ export type KeybindActionId =
   | 'toggle_play_mode'
   | 'open_settings'
   | 'open_guidebook'
-  | 'open_sessions';
+  | 'open_sessions'
+  | 'create_group'
+  | 'add_marker'
+  | 'toggle_tempo_lane'
+  | 'freeze_track'
+  | 'toggle_ai_producer'
+  | 'toggle_layout_lock'
+  | 'open_mix_doctor'
+  | 'toggle_typing_piano';
 
 export type KeybindCategory = 'Transport' | 'Editing & Clips' | 'Tracks & Mixing' | 'Views & Panels';
 
@@ -91,6 +99,14 @@ export const KEYBIND_DEFS: KeybindDef[] = [
   { id: 'open_settings', label: 'Open Studio Settings', description: 'Open Audio I/O, Keybinds, Preferences & Themes', category: 'Views & Panels', defaultCombo: 'Ctrl+,' },
   { id: 'open_guidebook', label: 'Open Guidebook', description: 'Open the searchable Virgo Studio Guidebook', category: 'Views & Panels', defaultCombo: 'F1' },
   { id: 'open_sessions', label: 'Sessions & New Project', description: 'Open Session Manager & Saved Projects modal', category: 'Views & Panels', defaultCombo: 'Ctrl+O' },
+  { id: 'create_group', label: 'Group Selected Track', description: 'Create a track group around the active track for group Mute/Solo', category: 'Tracks & Mixing', defaultCombo: 'Ctrl+G' },
+  { id: 'add_marker', label: 'Add Section Marker', description: 'Drop a section marker at the current playhead bar', category: 'Editing & Clips', defaultCombo: 'Shift+M' },
+  { id: 'toggle_tempo_lane', label: 'Toggle Tempo Map Lane', description: 'Show or hide the graphical BPM curve lane on the Arrangement', category: 'Editing & Clips', defaultCombo: 'T' },
+  { id: 'freeze_track', label: 'Freeze / Unfreeze Track', description: 'Bounce selected track to 24-bit WAV stem for ~0% synth/FX CPU', category: 'Tracks & Mixing', defaultCombo: 'Shift+F' },
+  { id: 'toggle_ai_producer', label: 'Toggle AI Producer Panel', description: 'Open or collapse the non-blocking AI Producer studio panel', category: 'Views & Panels', defaultCombo: 'Alt+A' },
+  { id: 'toggle_layout_lock', label: 'Lock / Unlock Dock Layout', description: 'Prevent accidentally moving or undocking panels in the docks', category: 'Views & Panels', defaultCombo: 'Alt+L' },
+  { id: 'open_mix_doctor', label: 'Open Mix Doctor & Analyzer', description: 'Analyze LUFS loudness, spectrum balance & 1-click mix fixes', category: 'Tracks & Mixing', defaultCombo: 'Alt+M' },
+  { id: 'toggle_typing_piano', label: 'Toggle Typing Keyboard Piano', description: 'Play live synth notes directly from your QWERTY keyboard (Z–M / Q–U)', category: 'Transport', defaultCombo: 'Alt+K' },
 ];
 
 export type KeybindMap = Record<KeybindActionId, string>;

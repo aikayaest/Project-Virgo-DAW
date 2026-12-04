@@ -663,6 +663,40 @@ input[type='range'].studio-fader:active::-webkit-slider-thumb {
   animation: virgoPadPulse 360ms ease-out;
 }
 
+/* Tactile Studio Drag & Dock Drop Indicators */
+body.virgo-dragging,
+body.virgo-dragging * {
+  cursor: grabbing !important;
+  user-select: none !important;
+}
+
+.virgo-drag-ghost {
+  will-change: transform;
+  backdrop-filter: blur(12px);
+}
+
+.virgo-drop-zone {
+  transition: background-color 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
+}
+
+.virgo-drop-active {
+  background: color-mix(in srgb, var(--v-primary-green) 16%, transparent) !important;
+  border-color: var(--v-primary-green) !important;
+  box-shadow: inset 0 0 0 1.5px var(--v-primary-green), 0 0 18px -4px var(--v-glow) !important;
+}
+
+.virgo-resizer-y {
+  height: 5px;
+  cursor: ns-resize;
+  background: transparent;
+  transition: background-color 140ms ease;
+  flex-shrink: 0;
+}
+
+.virgo-resizer-y:hover {
+  background: color-mix(in srgb, var(--v-primary-green) 45%, transparent);
+}
+
 /* Respect user Reduced Motion setting & OS accessibility */
 [data-reduced-motion='1'] *,
 [data-reduced-motion='1'] *::before,

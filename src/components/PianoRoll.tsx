@@ -15,6 +15,7 @@ import {
 import { useShallow } from 'zustand/react/shallow';
 import { useDawStore } from '../store/useDawStore';
 import { usePlaybackStore } from '../store/usePlaybackStore';
+import { useDragStore } from '../store/useDragStore';
 import { audioEngine } from '../audio/AudioEngine';
 import { isBlackKey, isPitchInScale, isRootPitch, midiToNoteName } from '../audio/musicTheory';
 import { Clip, MidiCcEvent, MidiNote, ProjectState } from '../types/daw';
@@ -684,6 +685,7 @@ export const PianoRoll: React.FC = () => {
       const dx = me.clientX - startX;
       const dy = me.clientY - startY;
       if (!moved && Math.abs(dx) < 3 && Math.abs(dy) < 3) return;
+      const wasMoved = moved;
       moved = true;
 
       const desiredAnchorStart = Math.max(0, snap(anchorOrig.start_beat + dx / pxPerBeat));
@@ -701,6 +703,29 @@ export const PianoRoll: React.FC = () => {
       if (anchorNextPitch !== lastPreviewPitch) {
         lastPreviewPitch = anchorNextPitch;
         audioEngine.previewNote(track, anchorNextPitch, note.velocity, 0.22, false);
+      }
+
+      const barNum = Math.floor((anchorOrig.start_beat + dBeats) / beatsPerBar) + 1;
+      const beatFrac = ((anchorOrig.start_beat + dBeats) % beatsPerBar + 1).toFixed(2).replace(/\.00$/, '');
+      const dragLabel =
+        activeGroup.size > 1
+          ? `${activeGroup.size} MIDI Notes`
+          : `${midiToNoteName(anchorNextPitch)} · Vel ${note.velocity}`;
+      const dragHint = `Pitch ${midiToNoteName(anchorNextPitch)} · Bar ${barNum}.${beatFrac}`;
+      if (!wasMoved) {
+        useDragStore.getState().startDrag({
+          payload: { kind: 'note', label: dragLabel, count: activeGroup.size, color: track.color },
+          title: dragLabel,
+          subtitle: track.name,
+          badge: 'MIDI',
+          accent: track.color,
+          x: me.clientX,
+          y: me.clientY,
+          hint: dragHint,
+          validDrop: true,
+        });
+      } else {
+        useDragStore.getState().moveDrag(me.clientX, me.clientY, dragHint, true);
       }
 
       const latest = useDawStore.getState().project;
@@ -727,6 +752,7 @@ export const PianoRoll: React.FC = () => {
     const onUp = () => {
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
+      useDragStore.getState().endDrag();
       if (moved) {
         const latest = useDawStore.getState().project;
         if (latest) {

@@ -29,11 +29,13 @@ import {
 } from 'lucide-react';
 import { useDawStore, VirgoThemeId } from '../store/useDawStore';
 import {
+  LAYOUT_PRESETS,
   SettingsTabId,
+  StudioLayoutPresetId,
   ToolbarModules,
   useWorkspaceStore,
-  WorkspacePresetId,
 } from '../store/useWorkspaceStore';
+import { resetDismissedInfoCards } from './FeatureInfoCard';
 import {
   LogsTailResponse,
   NativeAudioDeviceInfo,
@@ -158,8 +160,14 @@ export const ThemeSettingsModal: React.FC = () => {
   const setAutosaveEnabled = useDawStore((s) => s.setAutosaveEnabled);
 
   const settingsInitialTab = useWorkspaceStore((s) => s.settingsInitialTab);
-  const preset = useWorkspaceStore((s) => s.preset);
-  const applyPreset = useWorkspaceStore((s) => s.applyPreset);
+  const activeLayoutPreset = useWorkspaceStore((s) => s.activeLayoutPreset);
+  const applyLayoutPreset = useWorkspaceStore((s) => s.applyLayoutPreset);
+  const layoutLocked = useWorkspaceStore((s) => s.layoutLocked);
+  const setLayoutLocked = useWorkspaceStore((s) => s.setLayoutLocked);
+  const showIconDescriptions = useWorkspaceStore((s) => s.showIconDescriptions);
+  const setShowIconDescriptions = useWorkspaceStore((s) => s.setShowIconDescriptions);
+  const showFeatureInfoCards = useWorkspaceStore((s) => s.showFeatureInfoCards);
+  const setShowFeatureInfoCards = useWorkspaceStore((s) => s.setShowFeatureInfoCards);
   const toolbarModules = useWorkspaceStore((s) => s.modules);
   const toggleToolbarModule = useWorkspaceStore((s) => s.toggleToolbarModule);
   const leftRailOpen = useWorkspaceStore((s) => s.leftRailOpen);
@@ -1068,35 +1076,17 @@ export const ThemeSettingsModal: React.FC = () => {
                   </button>
                 </div>
 
-                {/* 2 Clear Pro Studio Modes: Essential vs Producer */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {(
-                    [
-                      {
-                        id: 'beginner' as WorkspacePresetId,
-                        title: isTr ? 'Temel (Essential)' : 'Essential',
-                        tag: isTr ? 'Sade & Odaklı' : 'Clean & Focused',
-                        desc: isTr
-                          ? 'Yan paneller kapalı, sade araç çubuğu (Dışa Aktar ve ? ipuçları her zaman açık).'
-                          : 'Side panels tucked away, calm uncluttered transport with Export & ? hints always visible.',
-                      },
-                      {
-                        id: 'producer' as WorkspacePresetId,
-                        title: isTr ? 'Prodüktör (Producer)' : 'Producer',
-                        tag: isTr ? 'Tam DAW' : 'Full DAW',
-                        desc: isTr
-                          ? 'Sol Tarayıcı, Sağ Denetleyici, Mix Doktoru, AI Producer, Comp/Tempo, MCP ve alt telemetri çubuğu açık.'
-                          : 'Full studio layout: Browser, Inspector, Mix Doctor, Typing Piano, AI Producer, Comp/Tempo, MCP & Telemetry bar.',
-                      },
-                    ] as const
-                  ).map((p) => {
-                    const active = preset === p.id;
+                {/* Modular Studio Layout Presets (Drag any panel between Left/Right/Bottom, split-stack, or undock!) */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                  {(Object.keys(LAYOUT_PRESETS) as StudioLayoutPresetId[]).map((pid) => {
+                    const p = LAYOUT_PRESETS[pid];
+                    const active = activeLayoutPreset === pid;
                     return (
                       <button
-                        key={p.id}
+                        key={pid}
                         onClick={() => {
-                          applyPreset(p.id);
-                          notify(`Workspace preset: ${p.title}`, 'ui');
+                          applyLayoutPreset(pid);
+                          notify(`Layout applied: ${p.name}`, 'ui');
                         }}
                         className={`p-3 rounded-xl border text-left transition-all virgo-press ${
                           active
@@ -1105,23 +1095,25 @@ export const ThemeSettingsModal: React.FC = () => {
                         }`}
                       >
                         <div className="flex items-center justify-between gap-1">
-                          <span className="text-xs font-bold text-[var(--v-text)]">{p.title}</span>
-                          <span className="text-[9.5px] font-mono px-1.5 py-0.5 rounded bg-[var(--v-bg)] text-[var(--v-primary-green)]">
-                            {p.tag}
-                          </span>
+                          <span className="text-xs font-bold text-[var(--v-text)]">{p.name}</span>
+                          {active && (
+                            <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-[var(--v-bg)] text-[var(--v-primary-green)]">
+                              Active
+                            </span>
+                          )}
                         </div>
-                        <p className="text-[11px] text-[var(--v-muted)] mt-1.5 leading-relaxed">{p.desc}</p>
+                        <p className="text-[10.5px] text-[var(--v-muted)] mt-1 leading-snug">{p.desc}</p>
                       </button>
                     );
                   })}
                 </div>
 
-                {/* Customizable Toolbar Modules */}
+                {/* Customizable Top Strip Modules */}
                 <div className="p-4 rounded-xl bg-[var(--v-surface)] border border-[var(--v-border)] space-y-2.5">
                   <div className="text-xs font-bold text-[var(--v-text)]">
-                    {isTr ? 'Özelleştirilebilir Araç Çubuğu Modülleri' : 'Customizable Transport Bar Modules'}
+                    {isTr ? 'Üst Çubuk Modülleri (Sadece Temel Araçlar)' : 'Clean Top Strip Modules (Essentials)'}
                   </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
                     {(
                       [
                         ['sessionControls', isTr ? 'Proje & Kaydet' : 'Session & Save'],
@@ -1129,8 +1121,9 @@ export const ThemeSettingsModal: React.FC = () => {
                         ['tempoTap', isTr ? 'Tempo & Tap BPM' : 'Tempo & Tap BPM'],
                         ['keyScale', isTr ? 'Ton & Gam Seçici' : 'Key & Scale'],
                         ['masterMeters', isTr ? 'Ana Ses & Metre' : 'Master Volume & Meter'],
-                        ['studioTools', isTr ? 'Mix Doktoru & Klavye Piyanosu' : 'Mix Doctor & Typing Piano'],
-                        ['proTools', isTr ? 'AI Producer & Comp / Tempo Haritası' : 'AI Producer & Comp / Tempo Map'],
+                        ['exportBtn', isTr ? 'Dışa Aktar' : 'Export'],
+                        ['guideBtn', isTr ? 'Rehber (F1)' : 'Guide (F1)'],
+                        ['layoutControls', isTr ? 'Düzen & Kilit' : 'Layouts & Lock'],
                       ] as Array<[keyof ToolbarModules, string]>
                     ).map(([key, label]) => (
                       <label
@@ -1148,8 +1141,59 @@ export const ThemeSettingsModal: React.FC = () => {
                   </div>
                 </div>
 
-                {/* Panels, Zoom, Motion & Language */}
+                {/* Hover Descriptions, Info Cards, Dock Lock, Panels, Zoom & Language */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-4 rounded-xl bg-[var(--v-surface)] border border-[var(--v-border)] text-xs">
+                  <label className="flex items-center justify-between gap-2 cursor-pointer">
+                    <div>
+                      <div className="text-[var(--v-text)] font-medium">
+                        {isTr ? 'İkon Üzerinde Kısa Açıklamaları Göster' : 'Show Short Icon Descriptions on Hover'}
+                      </div>
+                      <div className="text-[10px] text-[var(--v-muted)]">
+                        {isTr ? 'Kapatılırsa yalnızca ikon adı ve kısayol görünür.' : 'Turn off to show only Icon Name + Shortcut badge on hover.'}
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={showIconDescriptions}
+                      onChange={(e) => setShowIconDescriptions(e.target.checked)}
+                    />
+                  </label>
+                  <label className="flex items-center justify-between gap-2 cursor-pointer">
+                    <div>
+                      <div className="text-[var(--v-text)] font-medium">
+                        {isTr ? 'Özellik Rehber Kartlarını Göster' : 'Show Feature Guide Info Cards'}
+                      </div>
+                      <div className="text-[10px] text-[var(--v-muted)]">
+                        {isTr ? 'Gelişmiş sekmelerde tek tıkla rehbere açılan bilgi kartları.' : 'Clickable guide cards inside advanced panels.'}
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={showFeatureInfoCards}
+                      onChange={(e) => setShowFeatureInfoCards(e.target.checked)}
+                    />
+                  </label>
+                  <label className="flex items-center justify-between gap-2 cursor-pointer">
+                    <span className="text-[var(--v-text)]">{isTr ? 'Dock Düzenini Kilitle (Alt+L)' : 'Lock Dock Layout (Alt+L)'}</span>
+                    <input
+                      type="checkbox"
+                      checked={layoutLocked}
+                      onChange={(e) => setLayoutLocked(e.target.checked)}
+                    />
+                  </label>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[var(--v-text)]">{isTr ? 'Kapatılan Bilgi Kartlarını Geri Getir' : 'Dismissed Info Cards'}</span>
+                    <button
+                      onClick={() => {
+                        resetDismissedInfoCards();
+                        setShowFeatureInfoCards(true);
+                        notify('Restored all Feature Guide Info Cards', 'ui');
+                      }}
+                      className="studio-btn py-0.5 px-2 text-[10.5px]"
+                    >
+                      Restore All
+                    </button>
+                  </div>
                   <label className="flex items-center justify-between gap-2 cursor-pointer">
                     <span className="text-[var(--v-text)]">{isTr ? 'Araç Çubuğu Buton İsimlerini Göster' : 'Show Toolbar Button Labels'}</span>
                     <input
@@ -1157,14 +1201,6 @@ export const ThemeSettingsModal: React.FC = () => {
                       checked={showToolbarLabels}
                       onChange={(e) => setShowToolbarLabels(e.target.checked)}
                     />
-                  </label>
-                  <label className="flex items-center justify-between gap-2 cursor-pointer">
-                    <span className="text-[var(--v-text)]">{isTr ? 'Sol Stüdyo Tarayıcı (Alt+B)' : 'Left Studio Browser Rail (Alt+B)'}</span>
-                    <input type="checkbox" checked={leftRailOpen} onChange={(e) => setLeftRailOpen(e.target.checked)} />
-                  </label>
-                  <label className="flex items-center justify-between gap-2 cursor-pointer">
-                    <span className="text-[var(--v-text)]">{isTr ? 'Sağ Özellikler Denetleyici (I)' : 'Right Properties Inspector (I)'}</span>
-                    <input type="checkbox" checked={showInspector} onChange={(e) => setShowInspector(e.target.checked)} />
                   </label>
                   <label className="flex items-center justify-between gap-2 cursor-pointer">
                     <span className="text-[var(--v-text)]">{isTr ? 'Alt Durum & Telemetri Çubuğu' : 'Bottom Status & Telemetry Bar'}</span>

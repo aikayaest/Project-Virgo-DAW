@@ -2,29 +2,33 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   BookOpen,
   Check,
+  ChevronDown,
   Circle,
-  Clock,
   Download,
   FolderOpen,
-  HelpCircle,
+  LayoutGrid,
+  Lock,
   Pause,
-  Piano,
   Play,
-  Radio,
   Redo2,
   Repeat,
+  RotateCcw,
   Save,
   SlidersHorizontal,
-  Sparkles,
   Square,
   Timer,
   Undo2,
+  Unlock,
   Volume2,
-  Wand2,
 } from 'lucide-react';
 import { useDawStore } from '../store/useDawStore';
 import { usePlaybackStore } from '../store/usePlaybackStore';
-import { ToolbarModules, useWorkspaceStore } from '../store/useWorkspaceStore';
+import {
+  LAYOUT_PRESETS,
+  StudioLayoutPresetId,
+  ToolbarModules,
+  useWorkspaceStore,
+} from '../store/useWorkspaceStore';
 import { audioEngine } from '../audio/AudioEngine';
 import { jamEngine } from '../audio/JamEngine';
 import { NOTE_NAMES, SCALE_LABELS } from '../audio/musicTheory';
@@ -102,8 +106,9 @@ const MODULE_LABELS: Array<{ key: keyof ToolbarModules; label: string }> = [
   { key: 'tempoTap', label: 'BPM, Tap & Time Sig' },
   { key: 'keyScale', label: 'Key & Scale' },
   { key: 'masterMeters', label: 'Master Volume & Meters' },
-  { key: 'studioTools', label: 'Mix Doctor & Typing Piano' },
-  { key: 'proTools', label: 'AI Producer & Comp / Tempo Map' },
+  { key: 'exportBtn', label: 'Export Button' },
+  { key: 'guideBtn', label: 'Guide Button' },
+  { key: 'layoutControls', label: 'Layout Presets & Lock' },
 ];
 
 export const TransportBar: React.FC = () => {
@@ -136,13 +141,19 @@ export const TransportBar: React.FC = () => {
   const setTransportCompact = useWorkspaceStore((s) => s.setTransportCompact);
   const showToolbarLabels = useWorkspaceStore((s) => s.showToolbarLabels);
   const setShowToolbarLabels = useWorkspaceStore((s) => s.setShowToolbarLabels);
-  const setShowAiProducer = useWorkspaceStore((s) => s.setShowAiProducer);
-  const setShowCompTempoModal = useWorkspaceStore((s) => s.setShowCompTempoModal);
+  const activeLayoutPreset = useWorkspaceStore((s) => s.activeLayoutPreset);
+  const applyLayoutPreset = useWorkspaceStore((s) => s.applyLayoutPreset);
+  const resetLayout = useWorkspaceStore((s) => s.resetLayout);
+  const layoutLocked = useWorkspaceStore((s) => s.layoutLocked);
+  const toggleLayoutLocked = useWorkspaceStore((s) => s.toggleLayoutLocked);
+  const typingPianoOn = useWorkspaceStore((s) => s.typingPianoOn);
+  const setTypingPianoOn = useWorkspaceStore((s) => s.setTypingPianoOn);
+  const [showLayoutsMenu, setShowLayoutsMenu] = useState(false);
+  const layoutsBtnRef = useRef<HTMLButtonElement>(null);
 
   const { lang, t } = useI18n();
   const isTr = lang === 'tr';
 
-  const [typingPianoOn, setTypingPianoOn] = useState(false);
   const [typingOctave, setTypingOctave] = useState(4);
   const [showCustomize, setShowCustomize] = useState(false);
   const tapTimesRef = useRef<number[]>([]);
@@ -451,33 +462,12 @@ export const TransportBar: React.FC = () => {
                     </select>
                   </div>
                 </div>
-
-                {modules.studioTools && (
-                  <button
-                    onClick={() => {
-                      const next = !typingPianoOn;
-                      setTypingPianoOn(next);
-                      if (next) {
-                        notify(`Typing Piano ON (Z–M / Q–U, Oct C${typingOctave}, -/+ octave)`, 'ui');
-                      }
-                    }}
-                    className={`px-1.5 py-1 rounded-md transition-all virgo-press border inline-flex items-center gap-1 text-[10.5px] font-medium ${
-                      typingPianoOn
-                        ? 'bg-emerald-500/20 text-[var(--v-primary-green)] border-[var(--v-primary-green)]/60'
-                        : 'border-transparent text-[var(--v-muted)] hover:text-[var(--v-text)] hover:bg-[var(--v-surface)]'
-                    }`}
-                    title={t('typing_piano_title')}
-                  >
-                    <Piano className="w-3.5 h-3.5" />
-                    {showToolbarLabels && <span>{isTr ? 'Klavye' : 'Keys'}</span>}
-                  </button>
-                )}
               </>
             )}
           </div>
         </div>
 
-        {/* Right Module: Master Volume & Meters + Studio Tools + Customize Popover */}
+        {/* Right Module: Pure Essentials — Master Meter, Export, Guide, Layout Presets & Lock */}
         <div className="flex items-center gap-1.5 shrink-0">
           {modules.masterMeters && (
             <div className="virgo-bg border border-[var(--v-border)] rounded-lg px-2 py-1 flex items-center gap-2">
@@ -490,52 +480,131 @@ export const TransportBar: React.FC = () => {
                 value={tr.master_volume}
                 onChange={(e) => void updateTransport({ master_volume: Number(e.target.value) })}
                 className="w-14 studio-fader"
-                title={`Master Volume (${Math.round(tr.master_volume * 100)}%)`}
+                data-vtip-title="Master Volume"
+                data-vtip-desc={`Adjust overall output gain (${Math.round(tr.master_volume * 100)}%).`}
               />
               <MasterMeterLeaf compact={transportCompact} />
             </div>
           )}
 
-          {/* Export is ALWAYS visible in Essential & Producer */}
-          <button
-            data-tour="pro-export"
-            onClick={() => setShowAnalyzerModal(true, 'export')}
-            className="studio-btn py-1 border-[var(--v-primary-green)]/55 text-[var(--v-text)]"
-            title="Export Master WAV / FLAC / MP3, Stems, or DAWproject"
-          >
-            <Download className="w-3.5 h-3.5 text-[var(--v-primary-green)]" />
-            {showToolbarLabels && <span>{isTr ? 'Dışa Aktar' : 'Export'}</span>}
-          </button>
-
-          {modules.studioTools && (
+          {modules.exportBtn && (
             <button
-              onClick={() => setShowAnalyzerModal(true, 'doctor')}
-              className="studio-btn py-1 border-amber-400/45"
-              title="Mix Doctor: Analyze BS.1770 LUFS & apply surgical 1-click fixes"
+              data-tour="pro-export"
+              onClick={() => setShowAnalyzerModal(true, 'export')}
+              className="studio-btn py-1 border-[var(--v-primary-green)]/55 text-[var(--v-text)]"
+              data-vtip-title="Export Song & Stems"
+              data-vtip-desc="Render mastered WAV, FLAC, MP3, track stems, MIDI, or DAWproject."
             >
-              <Wand2 className="w-3.5 h-3.5 text-amber-400" />
-              {showToolbarLabels && <span>{isTr ? 'Mix Doktoru' : 'Mix Doctor'}</span>}
+              <Download className="w-3.5 h-3.5 text-[var(--v-primary-green)]" />
+              {showToolbarLabels && <span>{isTr ? 'Dışa Aktar' : 'Export'}</span>}
             </button>
           )}
 
-          {modules.proTools && (
+          {modules.guideBtn && (
+            <button
+              onClick={() => setShowGuideModal(true)}
+              className="studio-btn py-1 border-sky-400/45 text-sky-200"
+              data-vtip-title="Studio Guidebook"
+              data-vtip-key="F1"
+              data-vtip-desc="Search beginner lessons, DAW concepts, shortcuts, and feature tutorials."
+            >
+              <BookOpen className="w-3.5 h-3.5 text-sky-400" />
+              {showToolbarLabels && <span>{isTr ? 'Rehber' : 'Guide'}</span>}
+            </button>
+          )}
+
+          {modules.layoutControls && (
             <div className="flex items-center gap-1">
               <button
-                onClick={() => setShowAiProducer(true)}
-                className="studio-btn py-1 border-emerald-400/45"
-                title="Virgo AI Producer (Dry/Wet Transactional Sandbox)"
+                ref={layoutsBtnRef}
+                onClick={() => setShowLayoutsMenu((v) => !v)}
+                className={`studio-btn py-1 text-[11px] ${showLayoutsMenu ? 'studio-btn-active' : ''}`}
+                data-vtip-title="Workspace Layout Presets"
+                data-vtip-desc="Switch between customizable studio dock layouts (including split-stacked Instruments + SFX)."
               >
-                <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
-                {showToolbarLabels && <span>{isTr ? 'AI Prodüktör' : 'AI Producer'}</span>}
+                <LayoutGrid className="w-3.5 h-3.5 text-[var(--v-primary-yellow)]" />
+                {showToolbarLabels && (
+                  <span className="max-w-[92px] truncate">
+                    {LAYOUT_PRESETS[activeLayoutPreset]?.name.split(' ')[0] || 'Layout'}
+                  </span>
+                )}
+                <ChevronDown className="w-3 h-3 opacity-70" />
               </button>
+
               <button
-                onClick={() => setShowCompTempoModal(true)}
-                className="studio-btn py-1 border-amber-300/40"
-                title="Dynamic Tempo / Meter Map & Multi-Take Comping"
+                onClick={() => {
+                  toggleLayoutLocked();
+                  notify(layoutLocked ? 'Dock layout unlocked — drag panels freely' : 'Dock layout locked — panels stay pinned', 'ui');
+                }}
+                className={`p-1.5 rounded-md border transition-all virgo-press ${
+                  layoutLocked
+                    ? 'bg-amber-500/20 border-amber-400/60 text-amber-300'
+                    : 'studio-icon-btn border-transparent'
+                }`}
+                data-vtip-title={layoutLocked ? 'Dock Layout Locked' : 'Lock Dock Layout'}
+                data-vtip-key="Alt+L"
+                data-vtip-desc={
+                  layoutLocked
+                    ? 'Docked panels cannot be accidentally dragged or undocked. Floating windows remain free. Click to unlock.'
+                    : 'Prevent accidentally dragging or moving docked panels in your custom layout.'
+                }
               >
-                <Clock className="w-3.5 h-3.5 text-amber-300" />
-                {showToolbarLabels && <span>{isTr ? 'Tempo / Comp' : 'Tempo / Comp'}</span>}
+                {layoutLocked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
               </button>
+
+              <PortalPopover
+                open={showLayoutsMenu}
+                anchorRef={layoutsBtnRef}
+                onClose={() => setShowLayoutsMenu(false)}
+                align="right"
+                width={284}
+                zIndexClass="z-[9950]"
+                className="rounded-xl virgo-panel border border-[var(--v-border)] shadow-2xl p-2 space-y-1.5 virgo-modal-enter"
+              >
+                <div className="flex items-center justify-between px-1.5 py-0.5">
+                  <span className="text-[10px] font-mono uppercase tracking-wider text-[var(--v-primary-yellow)]">
+                    Studio Layouts
+                  </span>
+                  <button
+                    onClick={() => {
+                      resetLayout();
+                      setShowLayoutsMenu(false);
+                      notify('Workspace layout reset to Default Studio', 'ui');
+                    }}
+                    className="text-[10px] font-mono text-[var(--v-muted)] hover:text-[var(--v-primary-green)] inline-flex items-center gap-1"
+                  >
+                    <RotateCcw className="w-3 h-3" /> Reset
+                  </button>
+                </div>
+                {(Object.keys(LAYOUT_PRESETS) as StudioLayoutPresetId[]).map((pid) => {
+                  const p = LAYOUT_PRESETS[pid];
+                  const active = activeLayoutPreset === pid;
+                  return (
+                    <button
+                      key={pid}
+                      onClick={() => {
+                        applyLayoutPreset(pid);
+                        setShowLayoutsMenu(false);
+                        notify(`Layout: ${p.name}`, 'ui');
+                      }}
+                      className={`w-full text-left px-2.5 py-1.5 rounded-lg border transition-colors ${
+                        active
+                          ? 'bg-[var(--v-elevated)] border-[var(--v-primary-green)]/60'
+                          : 'border-transparent hover:bg-[var(--v-surface)]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between text-[11px] font-semibold text-[var(--v-text)]">
+                        <span>{p.name}</span>
+                        {active && <Check className="w-3.5 h-3.5 text-[var(--v-primary-green)]" />}
+                      </div>
+                      <div className="text-[9.5px] text-[var(--v-muted)] leading-snug mt-0.5">{p.desc}</div>
+                    </button>
+                  );
+                })}
+                <div className="pt-1 border-t border-[var(--v-border-soft)] px-1.5 text-[9.5px] text-[var(--v-muted)]">
+                  Tip: Drag any panel tab to Left / Right / Bottom rails, Shift+Click a side icon to split-stack, or drag to center to undock!
+                </div>
+              </PortalPopover>
             </div>
           )}
 

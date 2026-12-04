@@ -1,12 +1,14 @@
 import React, { useState } from 'react';
-import { ArrowDown, ArrowUp, Plus, Power, Trash2 } from 'lucide-react';
+import { ArrowDown, ArrowUp, GripVertical, Plus, Power, Trash2 } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { useDawStore } from '../store/useDawStore';
 import { usePlaybackStore } from '../store/usePlaybackStore';
+import { useDragStore } from '../store/useDragStore';
 import { FXModule, FXType, Track } from '../types/daw';
 import { linearToDbString } from '../audio/musicTheory';
 import { useI18n } from '../data/i18n';
 import { useAutomateParamMenu } from './AutomateParamMenu';
+import { FeatureInfoCard } from './FeatureInfoCard';
 
 const FX_TYPES: Array<{ type: FXType; label: string }> = [
   { type: 'eq', label: 'Parametric EQ' },
@@ -63,19 +65,77 @@ export const MixerView: React.FC = () => {
 
   const [expandedFxId, setExpandedFxId] = useState<string | null>(null);
   const [addMenuTrackId, setAddMenuTrackId] = useState<string | null>(null);
+  const [dragFxKey, setDragFxKey] = useState<string | null>(null);
+  const [dropFxKey, setDropFxKey] = useState<string | null>(null);
   const { openAutomateMenu, automateMenuPortal } = useAutomateParamMenu();
 
   if (!project) return null;
 
-  const reorderFX = (trackId: string, idx: number, dir: -1 | 1) => {
+  const moveFxIndex = (trackId: string, fromIdx: number, toIdx: number) => {
+    if (fromIdx === toIdx) return;
     const next = structuredClone(project);
     const list = trackId === 'master' ? next.master_fx : next.tracks.find((t) => t.id === trackId)?.fx;
-    if (!list) return;
-    const tgt = idx + dir;
-    if (tgt < 0 || tgt >= list.length) return;
-    const [item] = list.splice(idx, 1);
-    list.splice(tgt, 0, item);
+    if (!list || fromIdx < 0 || toIdx < 0 || fromIdx >= list.length || toIdx >= list.length) return;
+    const [item] = list.splice(fromIdx, 1);
+    list.splice(toIdx, 0, item);
     commitProject(next, 'Reordered insert FX rack');
+  };
+
+  const reorderFX = (trackId: string, idx: number, dir: -1 | 1) => {
+    moveFxIndex(trackId, idx, idx + dir);
+  };
+
+  const startFxDrag = (e: React.MouseEvent, ownerId: string, mod: FXModule, idx: number) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const startY = e.clientY;
+    let active = false;
+    let targetIdx = idx;
+    const myKey = `${ownerId}:${mod.id}`;
+
+    const onMove = (me: MouseEvent) => {
+      if (!active && Math.abs(me.clientY - startY) < 4) return;
+      const under = document.elementFromPoint(me.clientX, me.clientY) as HTMLElement | null;
+      const slotEl = under?.closest(`[data-fx-owner="${ownerId}"]`) as HTMLElement | null;
+      const slotIdxStr = slotEl?.getAttribute('data-fx-idx');
+      const slotId = slotEl?.getAttribute('data-fx-id');
+      if (slotIdxStr !== null && slotIdxStr !== undefined) {
+        targetIdx = Number(slotIdxStr);
+      }
+      setDropFxKey(slotId && slotId !== mod.id ? `${ownerId}:${slotId}` : null);
+      const hint = slotId && slotId !== mod.id ? `Move to FX Slot #${targetIdx + 1}` : 'Drag up/down to reorder FX chain';
+
+      if (!active) {
+        active = true;
+        setDragFxKey(myKey);
+        useDragStore.getState().startDrag({
+          payload: { kind: 'fx_module', ownerId, fxId: mod.id, fxType: mod.type, index: idx },
+          title: mod.type.toUpperCase(),
+          subtitle: 'Insert FX Slot',
+          badge: `#${idx + 1}`,
+          accent: '#38bdf8',
+          x: me.clientX,
+          y: me.clientY,
+          hint,
+          validDrop: Boolean(slotId && slotId !== mod.id),
+        });
+      } else {
+        useDragStore.getState().moveDrag(me.clientX, me.clientY, hint, Boolean(slotId && slotId !== mod.id));
+      }
+    };
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      setDragFxKey(null);
+      setDropFxKey(null);
+      useDragStore.getState().endDrag();
+      if (active && targetIdx !== idx) {
+        moveFxIndex(ownerId, idx, targetIdx);
+      }
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
   };
 
   const renderFXEditor = (ownerId: string, mod: FXModule) => {
@@ -360,38 +420,61 @@ export const MixerView: React.FC = () => {
         </div>
       )}
 
-      {fxList.map((mod, idx) => (
-        <div key={mod.id} className="bg-[#161b28] border border-[#263047] rounded p-1">
-          <div className="flex items-center justify-between gap-1">
-            <button
-              onClick={() => addOrUpdateFX(ownerId, mod.type, undefined, !mod.enabled, mod.id, false)}
-              className={`p-0.5 rounded ${mod.enabled ? 'text-emerald-400' : 'text-slate-600'}`}
-              title="Toggle FX Bypass"
-            >
-              <Power className="w-3 h-3" />
-            </button>
-            <button
-              onClick={() => setExpandedFxId(expandedFxId === mod.id ? null : mod.id)}
-              className="flex-1 text-left text-[10px] font-medium uppercase truncate text-slate-200 hover:text-sky-300"
-            >
-              {mod.type}
-            </button>
-            <button onClick={() => reorderFX(ownerId, idx, -1)} className="text-slate-500 hover:text-white">
-              <ArrowUp className="w-2.5 h-2.5" />
-            </button>
-            <button onClick={() => reorderFX(ownerId, idx, 1)} className="text-slate-500 hover:text-white">
-              <ArrowDown className="w-2.5 h-2.5" />
-            </button>
-            <button
-              onClick={() => addOrUpdateFX(ownerId, mod.type, undefined, false, mod.id, true)}
-              className="text-slate-500 hover:text-rose-400"
-            >
-              <Trash2 className="w-2.5 h-2.5" />
-            </button>
+      {fxList.map((mod, idx) => {
+        const key = `${ownerId}:${mod.id}`;
+        const isDraggingThis = dragFxKey === key;
+        const isDropTarget = dropFxKey === key;
+        return (
+          <div
+            key={mod.id}
+            data-fx-owner={ownerId}
+            data-fx-id={mod.id}
+            data-fx-idx={idx}
+            className={`bg-[#161b28] border rounded p-1 transition-all ${
+              isDropTarget
+                ? 'border-t-2 border-t-sky-400 border-sky-400/60 shadow-[inset_0_2px_0_0_#38bdf8]'
+                : 'border-[#263047]'
+            } ${isDraggingThis ? 'opacity-40 scale-[0.98]' : ''}`}
+          >
+            <div className="flex items-center justify-between gap-1">
+              <span
+                onMouseDown={(e) => startFxDrag(e, ownerId, mod, idx)}
+                className="cursor-grab active:cursor-grabbing text-slate-500 hover:text-sky-300 shrink-0"
+                data-vtip-title="Drag to Reorder FX"
+                data-vtip-desc="Grab and drag vertically to change signal processing order."
+              >
+                <GripVertical className="w-3 h-3" />
+              </span>
+              <button
+                onClick={() => addOrUpdateFX(ownerId, mod.type, undefined, !mod.enabled, mod.id, false)}
+                className={`p-0.5 rounded ${mod.enabled ? 'text-emerald-400' : 'text-slate-600'}`}
+                title="Toggle FX Bypass"
+              >
+                <Power className="w-3 h-3" />
+              </button>
+              <button
+                onClick={() => setExpandedFxId(expandedFxId === mod.id ? null : mod.id)}
+                className="flex-1 text-left text-[10px] font-medium uppercase truncate text-slate-200 hover:text-sky-300"
+              >
+                {mod.type}
+              </button>
+              <button onClick={() => reorderFX(ownerId, idx, -1)} className="text-slate-500 hover:text-white">
+                <ArrowUp className="w-2.5 h-2.5" />
+              </button>
+              <button onClick={() => reorderFX(ownerId, idx, 1)} className="text-slate-500 hover:text-white">
+                <ArrowDown className="w-2.5 h-2.5" />
+              </button>
+              <button
+                onClick={() => addOrUpdateFX(ownerId, mod.type, undefined, false, mod.id, true)}
+                className="text-slate-500 hover:text-rose-400"
+              >
+                <Trash2 className="w-2.5 h-2.5" />
+              </button>
+            </div>
+            {expandedFxId === mod.id && renderFXEditor(ownerId, mod)}
           </div>
-          {expandedFxId === mod.id && renderFXEditor(ownerId, mod)}
-        </div>
-      ))}
+        );
+      })}
     </div>
   );
 
@@ -563,7 +646,17 @@ export const MixerView: React.FC = () => {
   const masterPk = Math.min(100, Math.round(Math.max(meters.masterPeakL, meters.masterPeakR) * 100));
 
   return (
-    <div className="h-full virgo-bg p-3 flex gap-2.5 overflow-x-auto">
+    <div className="h-full virgo-bg flex flex-col overflow-hidden">
+      <div className="px-3 pt-2 shrink-0">
+        <FeatureInfoCard
+          id="mixer-fx-card"
+          topicId="mixing-and-fx-basics"
+          title="Console Mixer & Signal Flow"
+          summary="Drag FX handles to reorder processing, balance track faders against Spica Master LUFS, or right-click any fader/FX knob to automate it."
+          compact
+        />
+      </div>
+      <div className="flex-1 p-3 flex gap-2.5 overflow-x-auto min-h-0">
       {project.tracks.map(renderChannelStrip)}
 
       {/* Master Bus Strip */}
@@ -602,6 +695,7 @@ export const MixerView: React.FC = () => {
             </span>
           </div>
         </div>
+      </div>
       </div>
       {automateMenuPortal}
     </div>

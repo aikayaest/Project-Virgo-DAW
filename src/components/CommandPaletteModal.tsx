@@ -37,7 +37,9 @@ interface PaletteAction {
 export const CommandPaletteModal: React.FC = () => {
   const open = useWorkspaceStore((s) => s.showCommandPalette);
   const setOpen = useWorkspaceStore((s) => s.setShowCommandPalette);
-  const applyPreset = useWorkspaceStore((s) => s.applyPreset);
+  const applyLayoutPreset = useWorkspaceStore((s) => s.applyLayoutPreset);
+  const toggleLayoutLocked = useWorkspaceStore((s) => s.toggleLayoutLocked);
+  const layoutLocked = useWorkspaceStore((s) => s.layoutLocked);
   const leftRailOpen = useWorkspaceStore((s) => s.leftRailOpen);
   const setLeftRailOpen = useWorkspaceStore((s) => s.setLeftRailOpen);
   const setShowAiProducer = useWorkspaceStore((s) => s.setShowAiProducer);
@@ -83,23 +85,34 @@ export const CommandPaletteModal: React.FC = () => {
         run: () => setUiMode(uiMode === 'pro' ? 'play' : 'pro'),
       },
       {
-        id: 'preset-beginner',
-        label: 'Pro Studio Mode: Essential (Clean & Beginner-Friendly)',
+        id: 'layout-sound-design',
+        label: 'Layout: Sound Design (Instruments + SFX Split-Stacked)',
         category: 'Workspace',
         icon: <LayoutTemplate className="w-3.5 h-3.5 text-emerald-400" />,
         run: () => {
-          applyPreset('beginner');
-          notify('Switched Pro Studio to Essential mode', 'ui');
+          applyLayoutPreset('sound_design');
+          notify('Applied Sound Design stacked layout', 'ui');
         },
       },
       {
-        id: 'preset-producer',
-        label: 'Pro Studio Mode: Producer (Full DAW Cockpit)',
+        id: 'layout-minimal',
+        label: 'Layout: Clean Canvas (All Side & Bottom Docks Collapsed)',
         category: 'Workspace',
+        icon: <LayoutTemplate className="w-3.5 h-3.5 text-sky-400" />,
+        run: () => {
+          applyLayoutPreset('minimal');
+          notify('Applied Clean Canvas layout', 'ui');
+        },
+      },
+      {
+        id: 'layout-lock',
+        label: layoutLocked ? 'Unlock Dock Layout (Allow Panel Dragging)' : 'Lock Dock Layout (Prevent Accidental Panel Moves)',
+        category: 'Workspace',
+        shortcut: 'Alt+L',
         icon: <LayoutTemplate className="w-3.5 h-3.5 text-amber-400" />,
         run: () => {
-          applyPreset('producer');
-          notify('Switched Pro Studio to Producer mode', 'ui');
+          toggleLayoutLocked();
+          notify(layoutLocked ? 'Dock Layout Unlocked' : 'Dock Layout Locked', 'ui');
         },
       },
       {
@@ -290,7 +303,9 @@ export const CommandPaletteModal: React.FC = () => {
       showInspector,
       showChannelRack,
       setUiMode,
-      applyPreset,
+      applyLayoutPreset,
+      toggleLayoutLocked,
+      layoutLocked,
       setShowInspector,
       notify,
       addTrack,

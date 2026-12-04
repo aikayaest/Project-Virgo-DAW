@@ -42,6 +42,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { useDawStore } from '../store/useDawStore';
 import { usePlaybackStore } from '../store/usePlaybackStore';
 import { useWorkspaceStore } from '../store/useWorkspaceStore';
+import { useDragStore } from '../store/useDragStore';
 import { virgoBridge } from '../ipc/virgoBridge';
 import { AutomationPoint, Clip, TempoChange, Track } from '../types/daw';
 import { useI18n } from '../data/i18n';
@@ -393,6 +394,10 @@ export const ArrangementView: React.FC = () => {
   const currentBeat = usePlaybackStore((s) => s.currentBeat);
   const meters = usePlaybackStore((s) => s.meters);
   const automationFocus = useWorkspaceStore((s) => s.automationFocus);
+  const showTempoLane = useWorkspaceStore((s) => s.showTempoLane);
+  const setShowTempoLane = useWorkspaceStore((s) => s.setShowTempoLane);
+  const arrangementAction = useWorkspaceStore((s) => s.arrangementAction);
+  const activeDrag = useDragStore((s) => s.active);
   const { openAutomateMenu, automateMenuPortal } = useAutomateParamMenu();
   const { lang } = useI18n();
   const tr = lang === 'tr';
@@ -455,19 +460,45 @@ export const ArrangementView: React.FC = () => {
   const [expandedTakesTrackId, setExpandedTakesTrackId] = useState<string | null>(null);
   const [selectedClipIds, setSelectedClipIds] = useState<string[]>([]);
   const [clipMarquee, setClipMarquee] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
-  const [showTempoLane, setShowTempoLane] = useState(false);
   const [showMarkerMenu, setShowMarkerMenu] = useState(false);
   const [markerDraftName, setMarkerDraftName] = useState('Chorus');
   const [markerDraftColor, setMarkerDraftColor] = useState('#facc15');
   const [showRangeMenu, setShowRangeMenu] = useState(false);
   const [dragTrackId, setDragTrackId] = useState<string | null>(null);
   const [dropTargetTrackId, setDropTargetTrackId] = useState<string | null>(null);
+  const [draggingClipIds, setDraggingClipIds] = useState<Set<string>>(() => new Set());
+  const [clipHoverTrackId, setClipHoverTrackId] = useState<string | null>(null);
+  const [assetHoverTrackId, setAssetHoverTrackId] = useState<string | null>(null);
   const [showAddTrackMenu, setShowAddTrackMenu] = useState(false);
   const addTrackBtnRef = useRef<HTMLButtonElement>(null);
   const markerBtnRef = useRef<HTMLButtonElement>(null);
   const rangeBtnRef = useRef<HTMLButtonElement>(null);
   const lanesContainerRef = useRef<HTMLDivElement | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
+
+  // React to Quick-Tools Rail & keyboard triggers (Add Track, Group, Marker, Import, Range)
+  useEffect(() => {
+    if (!arrangementAction) return;
+    if (arrangementAction.kind === 'add_track') {
+      setShowAddTrackMenu(true);
+    } else if (arrangementAction.kind === 'create_group') {
+      setPendingGroupTrackId(selectedTrackId);
+      setCreatingGroup(true);
+    } else if (arrangementAction.kind === 'add_marker') {
+      setShowMarkerMenu(true);
+    } else if (arrangementAction.kind === 'import_audio') {
+      audioFileInputRef.current?.click();
+    } else if (arrangementAction.kind === 'range_ops') {
+      setShowRangeMenu(true);
+    }
+  }, [arrangementAction]);
+
+  // Clear asset hover highlight whenever a global drag finishes
+  useEffect(() => {
+    if (!activeDrag) {
+      setAssetHoverTrackId(null);
+    }
+  }, [activeDrag]);
 
   // Sync right-click "Automate Parameter" requests from Mixer / Synth / Plugin Rack
   useEffect(() => {
@@ -798,9 +829,33 @@ export const ArrangementView: React.FC = () => {
     };
 
     let moved = false;
+    let targetCrossTrackId: string = track.id;
+    const isSingleMove = mode === 'move' && groupOrigStarts.size <= 1;
+
     const onMove = (me: MouseEvent) => {
       if (!dragRef.current || !project) return;
-      if (Math.abs(me.clientX - dragRef.current.origX) > 3) moved = true;
+      if (!moved && Math.hypot(me.clientX - dragRef.current.origX, me.clientY - e.clientY) > 4) {
+        moved = true;
+        setDraggingClipIds(new Set(activeGroup));
+        useDragStore.getState().startDrag({
+          payload: {
+            kind: 'clip',
+            trackId: track.id,
+            clipId: clip.id,
+            clipName: clip.name,
+            count: activeGroup.length,
+            color: clip.color || track.color,
+            clipType: clip.type,
+          },
+          title: activeGroup.length > 1 ? `${activeGroup.length} Selected Clips` : clip.name,
+          subtitle: mode === 'move' ? 'Drag horizontally or onto another track' : mode.replace('-', ' '),
+          badge: clip.type.toUpperCase(),
+          accent: clip.color || track.color,
+          x: me.clientX,
+          y: me.clientY,
+          validDrop: true,
+        });
+      }
       if (!moved) return;
       const dxBeats = (me.clientX - dragRef.current.origX) / pxPerBeat;
       const next = structuredClone(project);
@@ -808,6 +863,7 @@ export const ArrangementView: React.FC = () => {
       const cl = trk?.clips.find((c) => c.id === dragRef.current!.clipId);
       if (!cl) return;
 
+      let dragHint = '';
       if (dragRef.current.mode === 'move') {
         if (groupOrigStarts.size > 1) {
           const snappedAnchor = snapBeat(dragRef.current.origStart + dxBeats);
@@ -825,15 +881,44 @@ export const ArrangementView: React.FC = () => {
               }
             }
           }
+          dragHint = `Move ${groupOrigStarts.size} clips (${delta >= 0 ? '+' : ''}${delta.toFixed(2)} beats)`;
         } else {
           cl.start_beat = snapBeat(dragRef.current.origStart + dxBeats);
+          const barNum = Math.floor(cl.start_beat / beatsPerBar) + 1;
+          const beatInBar = (cl.start_beat % beatsPerBar + 1).toFixed(1).replace(/\.0$/, '');
+          dragHint = `Bar ${barNum}.${beatInBar}`;
+
+          // Check vertical cross-track drag target!
+          if (isSingleMove) {
+            const under = document.elementFromPoint(me.clientX, me.clientY) as HTMLElement | null;
+            const laneEl = under?.closest('[data-drop-track-id]') as HTMLElement | null;
+            const candId = laneEl?.getAttribute('data-drop-track-id') || track.id;
+            const candTrack = next.tracks.find((t) => t.id === candId);
+            const compatible =
+              candTrack &&
+              ((cl.type === 'audio' && candTrack.type === 'audio') ||
+                (cl.type !== 'audio' && candTrack.type !== 'audio'));
+            if (compatible && candTrack) {
+              targetCrossTrackId = candTrack.id;
+              setClipHoverTrackId(candTrack.id !== track.id ? candTrack.id : null);
+              if (candTrack.id !== track.id) {
+                dragHint = `Move to "${candTrack.name}" · Bar ${barNum}.${beatInBar}`;
+              }
+            } else {
+              targetCrossTrackId = track.id;
+              setClipHoverTrackId(null);
+            }
+          }
         }
       } else if (dragRef.current.mode === 'trim-right') {
         cl.duration_beats = Math.max(0.5, snapBeat(dragRef.current.origDur + dxBeats));
+        dragHint = `Length: ${cl.duration_beats.toFixed(2)} beats`;
       } else if (dragRef.current.mode === 'fade-in') {
         cl.fade_in_beats = Math.max(0, Math.min(cl.duration_beats * 0.48, Number((dragRef.current.origFadeIn + dxBeats).toFixed(2))));
+        dragHint = `Fade In: ${cl.fade_in_beats.toFixed(2)}b`;
       } else if (dragRef.current.mode === 'fade-out') {
         cl.fade_out_beats = Math.max(0, Math.min(cl.duration_beats * 0.48, Number((dragRef.current.origFadeOut - dxBeats).toFixed(2))));
+        dragHint = `Fade Out: ${cl.fade_out_beats.toFixed(2)}b`;
       } else {
         const minStart = cl.type === 'audio' ? Math.max(0, dragRef.current.origStart - origOffset) : 0;
         const newStart = Math.max(
@@ -846,6 +931,7 @@ export const ArrangementView: React.FC = () => {
         const delta = newStart - dragRef.current.origStart;
         cl.start_beat = newStart;
         cl.duration_beats = Math.max(0.5, dragRef.current.origDur - delta);
+        dragHint = `Trim Start · ${cl.duration_beats.toFixed(2)}b`;
         if (cl.type === 'audio') {
           cl.offset_beats = Math.max(0, Number((origOffset + delta).toFixed(4)));
         } else if (cl.type === 'midi') {
@@ -862,19 +948,43 @@ export const ArrangementView: React.FC = () => {
             );
         }
       }
+      useDragStore.getState().moveDrag(me.clientX, me.clientY, dragHint, true);
       useDawStore.setState({ project: next });
     };
 
     const onUp = () => {
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
+      setDraggingClipIds(new Set());
+      setClipHoverTrackId(null);
+      useDragStore.getState().endDrag();
       const latest = useDawStore.getState().project;
       if (latest && dragRef.current && moved) {
-        const label =
+        let finalProj = latest;
+        let label =
           dragRef.current.mode === 'fade-in' || dragRef.current.mode === 'fade-out'
             ? 'Adjusted clip fade'
+            : activeGroup.length > 1
+            ? `Moved ${activeGroup.length} clips`
             : 'Moved/trimmed clip';
-        commitProject(latest, label, true);
+
+        // Apply cross-track transfer cleanly if dropped onto another compatible track
+        if (isSingleMove && targetCrossTrackId !== dragRef.current.trackId) {
+          const cloned = structuredClone(latest);
+          const srcTrk = cloned.tracks.find((t) => t.id === dragRef.current!.trackId);
+          const dstTrk = cloned.tracks.find((t) => t.id === targetCrossTrackId);
+          if (srcTrk && dstTrk) {
+            const idx = srcTrk.clips.findIndex((c) => c.id === dragRef.current!.clipId);
+            if (idx >= 0) {
+              const [movedClip] = srcTrk.clips.splice(idx, 1);
+              dstTrk.clips.push(movedClip);
+              finalProj = cloned;
+              selectTrack(dstTrk.id, movedClip.id);
+              label = `Moved '${movedClip.name}' to '${dstTrk.name}'`;
+            }
+          }
+        }
+        commitProject(finalProj, label, true);
       }
       dragRef.current = null;
     };
@@ -1722,7 +1832,7 @@ export const ArrangementView: React.FC = () => {
 
           {/* Graphical Tempo Curve Lane Toggle */}
           <button
-            onClick={() => setShowTempoLane((v) => !v)}
+            onClick={() => setShowTempoLane(!showTempoLane)}
             className={`studio-btn ${showTempoLane ? 'studio-btn-active text-amber-200 border-amber-400/60' : 'text-slate-300'}`}
             title={tr ? 'Grafiksel Tempo Eğrisi şeridini aç/kapat' : 'Toggle Graphical Tempo Map Lane (Step & Ramp BPM changes)'}
           >
@@ -2102,42 +2212,13 @@ export const ArrangementView: React.FC = () => {
             return (
               <div
                 key={track.id}
-                draggable
-                onDragStart={(e) => {
-                  const target = e.target as HTMLElement | null;
-                  if (target && target.closest('input, select, button')) {
-                    e.preventDefault();
-                    return;
-                  }
-                  setDragTrackId(track.id);
-                  e.dataTransfer.effectAllowed = 'move';
-                  e.dataTransfer.setData('text/plain', track.id);
-                }}
-                onDragOver={(e) => {
-                  if (!dragTrackId || dragTrackId === track.id) return;
-                  e.preventDefault();
-                  e.dataTransfer.dropEffect = 'move';
-                  if (dropTargetTrackId !== track.id) setDropTargetTrackId(track.id);
-                }}
-                onDragLeave={() => {
-                  if (dropTargetTrackId === track.id) setDropTargetTrackId(null);
-                }}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  if (dragTrackId && dragTrackId !== track.id) {
-                    const fromIdx = project.tracks.findIndex((t) => t.id === dragTrackId);
-                    if (fromIdx >= 0) reorderTracks(fromIdx, trkIdx);
-                  }
-                  setDragTrackId(null);
-                  setDropTargetTrackId(null);
-                }}
-                onDragEnd={() => {
-                  setDragTrackId(null);
-                  setDropTargetTrackId(null);
-                }}
-                className={`border-b border-[var(--v-border-soft)] group/trk ${
-                  isDropTarget ? 'border-t-2 border-t-[var(--v-primary-yellow)]' : ''
-                } ${dragTrackId === track.id ? 'opacity-50' : ''}`}
+                data-track-header-id={track.id}
+                data-track-header-idx={trkIdx}
+                className={`border-b border-[var(--v-border-soft)] group/trk transition-all ${
+                  isDropTarget
+                    ? 'border-t-2 border-t-[var(--v-primary-yellow)] shadow-[inset_0_3px_0_0_var(--v-primary-yellow)]'
+                    : ''
+                } ${dragTrackId === track.id ? 'opacity-40 scale-[0.99]' : ''}`}
               >
                 <div
                   onClick={() => selectTrack(track.id)}
@@ -2174,10 +2255,74 @@ export const ArrangementView: React.FC = () => {
                       <ChevronUp className="w-3 h-3" />
                     </button>
                     <span
-                      className="cursor-grab active:cursor-grabbing hover:text-slate-300"
-                      title={tr ? 'Kanal sırasını değiştirmek için sürükle' : 'Drag to reorder track'}
+                      onMouseDown={(e) => {
+                        if (e.button !== 0) return;
+                        e.preventDefault();
+                        e.stopPropagation();
+                        const startY = e.clientY;
+                        let active = false;
+                        let latestToIdx = trkIdx;
+                        const onMove = (me: MouseEvent) => {
+                          if (!active && Math.abs(me.clientY - startY) < 4) return;
+                          const under = document.elementFromPoint(me.clientX, me.clientY) as HTMLElement | null;
+                          const hdr = under?.closest('[data-track-header-id]') as HTMLElement | null;
+                          const targetId = hdr?.getAttribute('data-track-header-id') || null;
+                          const targetIdxStr = hdr?.getAttribute('data-track-header-idx');
+                          if (targetIdxStr !== null && targetIdxStr !== undefined) {
+                            latestToIdx = Number(targetIdxStr);
+                          }
+                          setDropTargetTrackId(targetId && targetId !== track.id ? targetId : null);
+                          const hint =
+                            targetId && targetId !== track.id
+                              ? `Drop at Track #${latestToIdx + 1}`
+                              : 'Drag vertically to reorder track';
+                          if (!active) {
+                            active = true;
+                            setDragTrackId(track.id);
+                            useDragStore.getState().startDrag({
+                              payload: {
+                                kind: 'track',
+                                trackId: track.id,
+                                trackName: track.name,
+                                color: track.color,
+                                index: trkIdx,
+                              },
+                              title: track.name,
+                              subtitle: track.instrument.preset_name,
+                              badge: `#${trkIdx + 1}`,
+                              accent: track.color,
+                              x: me.clientX,
+                              y: me.clientY,
+                              hint,
+                              validDrop: Boolean(targetId && targetId !== track.id),
+                            });
+                          } else {
+                            useDragStore.getState().moveDrag(
+                              me.clientX,
+                              me.clientY,
+                              hint,
+                              Boolean(targetId && targetId !== track.id)
+                            );
+                          }
+                        };
+                        const onUp = () => {
+                          window.removeEventListener('mousemove', onMove);
+                          window.removeEventListener('mouseup', onUp);
+                          setDragTrackId(null);
+                          setDropTargetTrackId(null);
+                          useDragStore.getState().endDrag();
+                          if (active && latestToIdx !== trkIdx) {
+                            reorderTracks(trkIdx, latestToIdx);
+                          }
+                        };
+                        window.addEventListener('mousemove', onMove);
+                        window.addEventListener('mouseup', onUp);
+                      }}
+                      className="cursor-grab active:cursor-grabbing hover:text-[var(--v-primary-yellow)] p-0.5 rounded"
+                      data-vtip-title="Reorder Track"
+                      data-vtip-desc="Grab and drag vertically to move this track up or down in the arrangement."
                     >
-                      <GripVertical className="w-3 h-3" />
+                      <GripVertical className="w-3.5 h-3.5" />
                     </span>
                     <button
                       onClick={() => reorderTracks(trkIdx, trkIdx + 1)}
@@ -2748,7 +2893,13 @@ export const ArrangementView: React.FC = () => {
           )}
 
           {/* Alternating Bar Background Bands (behind all track lanes) */}
-          <div ref={lanesContainerRef} className="relative flex-1" style={{ width: timelineWidth }}>
+          <div
+            ref={lanesContainerRef}
+            data-drop-timeline="1"
+            data-drop-px-per-beat={pxPerBeat}
+            className="relative flex-1"
+            style={{ width: timelineWidth }}
+          >
             {/* Subtle alternating 2-bar shading for immediate visual musical phrasing */}
             <div className="absolute inset-0 pointer-events-none z-0">
               {Array.from({ length: totalBars }).map((_, barIdx) => (
@@ -2789,6 +2940,24 @@ export const ArrangementView: React.FC = () => {
               return (
                 <div key={track.id} className="border-b border-white/[0.06] relative z-10">
                   <div
+                    data-drop-track-id={track.id}
+                    data-drop-track-name={track.name}
+                    data-drop-px-per-beat={pxPerBeat}
+                    onMouseEnter={() => {
+                      if (
+                        activeDrag &&
+                        (activeDrag.payload.kind === 'synth_preset' ||
+                          activeDrag.payload.kind === 'sf2_instrument' ||
+                          activeDrag.payload.kind === 'drum_kit' ||
+                          activeDrag.payload.kind === 'sfx_sample' ||
+                          activeDrag.payload.kind === 'plugin')
+                      ) {
+                        setAssetHoverTrackId(track.id);
+                      }
+                    }}
+                    onMouseLeave={() => {
+                      if (assetHoverTrackId === track.id) setAssetHoverTrackId(null);
+                    }}
                     onMouseDown={(e) => {
                       if (e.target !== e.currentTarget || e.button !== 0) return;
                       if (arrangementTool === 'paint') {
@@ -2802,8 +2971,12 @@ export const ArrangementView: React.FC = () => {
                       const rect = e.currentTarget.getBoundingClientRect();
                       addEmptyMidiClip(track, (e.clientX - rect.left) / pxPerBeat);
                     }}
-                    className={`relative transition-opacity ${!isAudible ? 'opacity-40' : ''} ${
+                    className={`relative transition-all ${!isAudible ? 'opacity-40' : ''} ${
                       arrangementTool === 'paint' ? 'cursor-crosshair' : ''
+                    } ${
+                      assetHoverTrackId === track.id || clipHoverTrackId === track.id
+                        ? 'ring-2 ring-inset ring-[var(--v-primary-green)] bg-emerald-500/[0.09]'
+                        : ''
                     }`}
                     style={{
                       height: laneHeight,
@@ -2861,7 +3034,11 @@ export const ArrangementView: React.FC = () => {
                           }}
                           className={`group absolute top-1.5 bottom-1.5 rounded-[7px] overflow-hidden cursor-grab active:cursor-grabbing transition-all ${
                             isSel ? 'z-20' : 'z-10'
-                          } ${clip.muted ? 'opacity-45 saturate-50' : ''}`}
+                          } ${clip.muted ? 'opacity-45 saturate-50' : ''} ${
+                            draggingClipIds.has(clip.id)
+                              ? 'scale-[1.015] brightness-115 ring-2 ring-white/85 z-30 shadow-2xl'
+                              : ''
+                          }`}
                           style={{
                             left,
                             width,
