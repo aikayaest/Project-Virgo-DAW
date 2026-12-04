@@ -9,6 +9,7 @@ import {
   Plus,
   X,
 } from 'lucide-react';
+import { useShallow } from 'zustand/react/shallow';
 import { useDawStore } from '../store/useDawStore';
 import { usePlaybackStore } from '../store/usePlaybackStore';
 import { audioEngine } from '../audio/AudioEngine';
@@ -36,7 +37,21 @@ export const ChannelRackOverlay: React.FC = () => {
     setWorkspaceLayout,
     setActiveBottomTab,
     isPlaying,
-  } = useDawStore();
+  } = useDawStore(
+    useShallow((s) => ({
+      project: s.project,
+      selectedTrackId: s.selectedTrackId,
+      showChannelRack: s.showChannelRack,
+      setShowChannelRack: s.setShowChannelRack,
+      selectTrack: s.selectTrack,
+      updateTrackMixer: s.updateTrackMixer,
+      commitProject: s.commitProject,
+      addTrack: s.addTrack,
+      setWorkspaceLayout: s.setWorkspaceLayout,
+      setActiveBottomTab: s.setActiveBottomTab,
+      isPlaying: s.isPlaying,
+    }))
+  );
   const currentBeat = usePlaybackStore((s) => s.currentBeat);
   const { lang } = useI18n();
   const tr = lang === 'tr';

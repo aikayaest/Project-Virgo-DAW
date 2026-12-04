@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { FolderOpen, Play, Plus, RefreshCw, Search, Sparkles, Upload, Volume2 } from 'lucide-react';
+import { useShallow } from 'zustand/react/shallow';
 import { useDawStore } from '../store/useDawStore';
 import { usePlaybackStore } from '../store/usePlaybackStore';
 import { audioEngine } from '../audio/AudioEngine';
@@ -12,7 +13,15 @@ export const SfxLibraryPanel: React.FC = () => {
     uploadSfxFile,
     addSfxToTimeline,
     busyLabel,
-  } = useDawStore();
+  } = useDawStore(
+    useShallow((s) => ({
+      sfxLibrary: s.sfxLibrary,
+      fetchSfxLibrary: s.fetchSfxLibrary,
+      uploadSfxFile: s.uploadSfxFile,
+      addSfxToTimeline: s.addSfxToTimeline,
+      busyLabel: s.busyLabel,
+    }))
+  );
   const currentBeat = usePlaybackStore((s) => s.currentBeat);
   const { lang } = useI18n();
   const tr = lang === 'tr';

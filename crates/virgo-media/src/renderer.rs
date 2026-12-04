@@ -21,7 +21,7 @@ use virgo_dsp::{
     midi_note_to_drum_key, render_clip,
 };
 use virgo_engine::{AudioGraphProcessor, LiveMidiEvent, LiveParamUpdate, TransportSnapshot};
-use virgo_model::{AutomationLane, Clip, FXModule, ProjectState, Track};
+use virgo_model::{AutomationLane, Clip, CompiledTempoMap, FXModule, ProjectState, Track};
 
 use crate::daw_export::{compute_project_total_beats, safe_filename};
 use crate::decode::{compute_waveform_peaks, decode_audio_file, resample_stereo};
@@ -36,6 +36,50 @@ pub const OFFLINE_BLOCK_FRAMES: usize = 256;
 
 /// One-shot drum gain scaling matching Virgo v1 `sampler_engine.py` (`0.52` headroom).
 const DRUM_ONESHOT_GAIN: f32 = 0.56;
+
+/// Pre-allocated per-block MIDI event capacity passed to isolated external plugins.
+const MAX_PLUGIN_MIDI_EVENTS: usize = 256;
+
+/// Pre-allocated live-MIDI queue per track for external VST3/CLAP instrument preview.
+const MAX_LIVE_PLUGIN_MIDI_QUEUE: usize = 64;
+
+/// Sample-accurate MIDI event passed across [`PluginSlotProcessor`] without coupling
+/// `virgo-media` directly to `virgo-ipc` / `virgo-plugins`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PluginBlockMidiEvent {
+    pub sample_offset: u32,
+    pub status: u8,
+    pub data1: u8,
+    pub data2: u8,
+}
+
+/// Host callback trait allowing [`GraphRenderer`] to route track audio, sidechain keys,
+/// and MIDI through isolated 64-bit CLAP / VST3 plugin workers (`virgo-plugin-host.exe`)
+/// during both live playback and offline export while keeping `virgo-media` 100% safe & decoupled.
+pub trait PluginSlotProcessor: Send + Sync {
+    /// Algorithmic processing latency in samples reported by the loaded plugin slot (for PDC).
+    fn slot_latency_samples(&self, slot_id: &str) -> usize;
+
+    /// Process one stereo block for `slot_id`. Returns `true` when `out_l`/`out_r` contain
+    /// valid processed audio, or `false` to pass dry `in_l`/`in_r` through untouched.
+    ///
+    /// When `realtime` is `true`, implementations MUST avoid blocking the audio callback
+    /// (e.g. use `try_lock` and return `false` on contention).
+    #[allow(clippy::too_many_arguments)]
+    fn process_slot_block(
+        &self,
+        slot_id: &str,
+        in_l: &[f32],
+        in_r: &[f32],
+        sidechain: Option<(&[f32], &[f32])>,
+        out_l: &mut [f32],
+        out_r: &mut [f32],
+        bpm: f64,
+        sample_pos: u64,
+        midi: &[PluginBlockMidiEvent],
+        realtime: bool,
+    ) -> bool;
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct DecodedFileKey {
@@ -136,11 +180,19 @@ impl AudioAssetCache {
         &self,
         abs_path: &Path,
         clip: &Clip,
-        bpm: f64,
+        tempo_map: &CompiledTempoMap,
         target_sr: u32,
     ) -> Option<(u64, Arc<StereoSampleBuffer>)> {
         let file_key = Self::make_file_key(abs_path, target_sr);
-        let spec = ClipPlaybackSpec::from_clip(clip, bpm, target_sr);
+        let local_bpm = tempo_map.bpm_at_beat(clip.start_beat);
+        let mut spec = ClipPlaybackSpec::from_clip(clip, local_bpm, target_sr);
+        let start_sample = tempo_map.beat_to_sample(clip.start_beat, target_sr);
+        spec.start_sample = start_sample as usize;
+        if clip.duration_beats.is_finite() && clip.duration_beats > 0.0 {
+            let end_sample =
+                tempo_map.beat_to_sample(clip.start_beat + clip.duration_beats, target_sr);
+            spec.duration_samples = Some(end_sample.saturating_sub(start_sample).max(1) as usize);
+        }
         let clip_key = RenderedClipKey {
             file: file_key,
             offset_samples: spec.offset_samples,
@@ -160,7 +212,7 @@ impl AudioAssetCache {
                 .read()
                 .unwrap_or_else(|p| p.into_inner());
             if let Some(hit) = guard.get(&clip_key) {
-                return Some((spec.start_sample as u64, Arc::clone(hit)));
+                return Some((start_sample, Arc::clone(hit)));
             }
         }
         let raw = self.get_or_decode(abs_path, target_sr).ok()?;
@@ -177,7 +229,7 @@ impl AudioAssetCache {
             guard.clear();
         }
         guard.insert(clip_key, Arc::clone(&rendered));
-        Some((spec.start_sample as u64, rendered))
+        Some((start_sample, rendered))
     }
 
     fn get_or_load_drum_kit(
@@ -247,18 +299,22 @@ struct CompiledAutomation {
 }
 
 impl CompiledAutomation {
-    fn from_lanes(lanes: &[AutomationLane], target: &str, bpm: f64, sr: u32) -> Option<Self> {
+    fn from_lanes(
+        lanes: &[AutomationLane],
+        target: &str,
+        tempo_map: &CompiledTempoMap,
+        sr: u32,
+    ) -> Option<Self> {
         let lane = lanes
             .iter()
             .find(|l| l.target == target && l.enabled && !l.points.is_empty())?;
-        let spb = 60.0 / bpm.max(20.0);
-        let sr_f = f64::from(sr.max(8000));
+        let sr_clamped = sr.max(8000);
         let mut pts: Vec<(u64, f32)> = lane
             .points
             .iter()
             .filter(|p| p.beat.is_finite() && p.value.is_finite())
             .map(|p| {
-                let s = (p.beat.max(0.0) * spb * sr_f).round() as u64;
+                let s = tempo_map.beat_to_sample(p.beat.max(0.0), sr_clamped);
                 (s, p.value as f32)
             })
             .collect();
@@ -356,6 +412,8 @@ enum TrackSource {
         sample: Option<Arc<StereoSampleBuffer>>,
         root_note: i32,
     },
+    /// External CLAP/VST3 instrument hosted via `plugin_slots` (no built-in synth output).
+    ExternalPlugin,
     AudioOnly,
 }
 
@@ -414,6 +472,12 @@ struct CompiledTrack {
     audio_clips: Vec<CompiledAudioClip>,
     events: Vec<ScheduledEvent>,
     event_cursor: usize,
+    /// Enabled, non-bypassed isolated CLAP/VST3 plugin slot IDs executed in series.
+    plugin_slots: Vec<String>,
+    /// Cumulative latency (samples) reported by active `plugin_slots` for PDC.
+    plugin_latency_samples: usize,
+    /// Fixed-capacity live MIDI queue forwarded into `plugin_slots` on the next block.
+    live_plugin_midi: Vec<PluginBlockMidiEvent>,
     fx: FxChain,
     pdc: DelayCompensator,
     sidechain: SidechainSource,
@@ -456,10 +520,13 @@ impl StemCollector {
 pub struct GraphRenderer {
     sample_rate: u32,
     bpm: f64,
+    tempo_map: CompiledTempoMap,
     master_volume: f32,
     smooth_master_volume: f32,
     tracks: Vec<CompiledTrack>,
     pass_order: Vec<usize>,
+    plugin_host: Option<Arc<dyn PluginSlotProcessor>>,
+    realtime_plugins: bool,
     reverb_return: FxProcessor,
     delay_return: FxProcessor,
     master_fx: FxChain,
@@ -467,6 +534,9 @@ pub struct GraphRenderer {
     // Pre-allocated RT scratch buffers (zero heap allocation inside process_block)
     trk_l: Vec<f32>,
     trk_r: Vec<f32>,
+    plg_out_l: Vec<f32>,
+    plg_out_r: Vec<f32>,
+    plg_midi: Vec<PluginBlockMidiEvent>,
     rev_bus_l: Vec<f32>,
     rev_bus_r: Vec<f32>,
     del_bus_l: Vec<f32>,
@@ -559,13 +629,12 @@ fn load_drum_kit(
 
 fn collect_midi_events(
     track: &Track,
-    bpm: f64,
+    tempo_map: &CompiledTempoMap,
     total_beats: f64,
     sample_rate: u32,
     drum_key_map: Option<&HashMap<String, usize>>,
 ) -> Vec<ScheduledEvent> {
-    let spb = 60.0 / bpm.max(20.0);
-    let sr_f = f64::from(sample_rate.max(8000));
+    let sr_clamped = sample_rate.max(8000);
     let mut events = Vec::new();
 
     for clip in &track.clips {
@@ -592,8 +661,8 @@ fn collect_midi_events(
                 scale *= ((clip.duration_beats - n.start_beat) / fade_out).max(0.12);
             }
             let vel = ((f64::from(n.velocity) * scale).round() as i32).clamp(1, 127);
-            let on_sample = (abs_start.max(0.0) * spb * sr_f).round() as u64;
-            let off_sample = ((abs_start + dur).max(0.0) * spb * sr_f).round() as u64;
+            let on_sample = tempo_map.beat_to_sample(abs_start.max(0.0), sr_clamped);
+            let off_sample = tempo_map.beat_to_sample((abs_start + dur).max(0.0), sr_clamped);
 
             let drum_idx = drum_key_map.and_then(|m| {
                 let k = midi_note_to_drum_key(n.pitch);
@@ -654,8 +723,9 @@ fn collect_midi_events(
                         .copied()
                         .unwrap_or(105)
                         .clamp(1, 127);
-                    let on_sample = (beat.max(0.0) * spb * sr_f).round() as u64;
-                    let off_sample = on_sample + ((0.2 * spb * sr_f).round() as u64).max(16);
+                    let on_sample = tempo_map.beat_to_sample(beat.max(0.0), sr_clamped);
+                    let off_end = tempo_map.beat_to_sample((beat + 0.2).max(0.0), sr_clamped);
+                    let off_sample = off_end.max(on_sample + 16);
                     events.push(ScheduledEvent {
                         sample: on_sample,
                         kind: EventKind::NoteOn,
@@ -709,7 +779,7 @@ fn compile_track_audio_clips(
     trk: &Track,
     project_dir: &Path,
     workspace_root: &Path,
-    bpm: f64,
+    tempo_map: &CompiledTempoMap,
     sr: u32,
     asset_cache: Option<&AudioAssetCache>,
 ) -> Vec<CompiledAudioClip> {
@@ -730,7 +800,9 @@ fn compile_track_audio_clips(
             continue;
         };
         if let Some(cache) = asset_cache {
-            if let Some((start_sample, buffer)) = cache.get_or_render_clip(&abs_path, c, bpm, sr) {
+            if let Some((start_sample, buffer)) =
+                cache.get_or_render_clip(&abs_path, c, tempo_map, sr)
+            {
                 let len = buffer.left.len().min(buffer.right.len()) as u64;
                 if len > 0 {
                     clips.push(CompiledAudioClip {
@@ -744,11 +816,19 @@ fn compile_track_audio_clips(
             if dec.sample_rate != sr {
                 dec = resample_stereo(&dec, sr);
             }
-            let spec = ClipPlaybackSpec::from_clip(c, bpm, sr);
+            let local_bpm = tempo_map.bpm_at_beat(c.start_beat);
+            let mut spec = ClipPlaybackSpec::from_clip(c, local_bpm, sr);
+            let start_sample = tempo_map.beat_to_sample(c.start_beat, sr);
+            spec.start_sample = start_sample as usize;
+            if c.duration_beats.is_finite() && c.duration_beats > 0.0 {
+                let end_sample =
+                    tempo_map.beat_to_sample(c.start_beat + c.duration_beats, sr);
+                spec.duration_samples =
+                    Some(end_sample.saturating_sub(start_sample).max(1) as usize);
+            }
             let (cl_l, cl_r) = render_clip(&dec.left, &dec.right, &spec, sr);
             let len = cl_l.len().min(cl_r.len()) as u64;
             if len > 0 {
-                let start_sample = spec.start_sample as u64;
                 clips.push(CompiledAudioClip {
                     start_sample,
                     end_sample: start_sample + len,
@@ -782,8 +862,34 @@ impl GraphRenderer {
         sf2_cache: Option<&Sf2Cache>,
         asset_cache: Option<&AudioAssetCache>,
     ) -> Self {
+        Self::compile_with_plugins(
+            project,
+            project_dir,
+            workspace_root,
+            sample_rate,
+            sf2_cache,
+            asset_cache,
+            None,
+            false,
+        )
+    }
+
+    /// Compile a full [`ProjectState`] with optional isolated CLAP/VST3 [`PluginSlotProcessor`]
+    /// audio/MIDI routing and latency-aware PDC.
+    #[allow(clippy::too_many_arguments)]
+    pub fn compile_with_plugins(
+        project: &ProjectState,
+        project_dir: &Path,
+        workspace_root: &Path,
+        sample_rate: u32,
+        sf2_cache: Option<&Sf2Cache>,
+        asset_cache: Option<&AudioAssetCache>,
+        plugin_host: Option<Arc<dyn PluginSlotProcessor>>,
+        realtime_plugins: bool,
+    ) -> Self {
         let sr = sample_rate.clamp(16_000, 192_000);
-        let bpm = project.transport.bpm.clamp(20.0, 300.0);
+        let tempo_map = CompiledTempoMap::from_transport(&project.transport);
+        let bpm = tempo_map.bpm_at_beat(0.0);
         let total_beats = compute_project_total_beats(project);
         let any_solo = project.tracks.iter().any(|t| t.solo);
 
@@ -810,20 +916,23 @@ impl GraphRenderer {
                 trk,
                 project_dir,
                 workspace_root,
-                bpm,
+                &tempo_map,
                 sr,
                 asset_cache,
             );
 
             let (source, events) = if trk_kind == "audio" || engine_kind == "audio" {
                 (TrackSource::AudioOnly, Vec::new())
+            } else if engine_kind == "plugin" || trk_kind == "plugin" {
+                let evs = collect_midi_events(trk, &tempo_map, total_beats, sr, None);
+                (TrackSource::ExternalPlugin, evs)
             } else if trk_kind == "drums" || engine_kind == "drums" {
                 let (kit_samples, key_to_idx) = if let Some(ac) = asset_cache {
                     ac.get_or_load_drum_kit(&trk.instrument.drum_kit, workspace_root, sr)
                 } else {
                     load_drum_kit(&trk.instrument.drum_kit, workspace_root, sr)
                 };
-                let evs = collect_midi_events(trk, bpm, total_beats, sr, Some(&key_to_idx));
+                let evs = collect_midi_events(trk, &tempo_map, total_beats, sr, Some(&key_to_idx));
                 (
                     TrackSource::Drums {
                         player: SamplePlayer::new(sr),
@@ -850,7 +959,7 @@ impl GraphRenderer {
                             })
                         }
                     });
-                let evs = collect_midi_events(trk, bpm, total_beats, sr, None);
+                let evs = collect_midi_events(trk, &tempo_map, total_beats, sr, None);
                 (
                     TrackSource::ChromaticSampler {
                         player: SamplePlayer::new(sr),
@@ -873,7 +982,7 @@ impl GraphRenderer {
                             workspace_root,
                         )
                     });
-                let evs = collect_midi_events(trk, bpm, total_beats, sr, None);
+                let evs = collect_midi_events(trk, &tempo_map, total_beats, sr, None);
                 let loaded_sf2 = match resolved_sf2 {
                     Some(ref sf_path) => match cache.get_or_load(sf_path) {
                         Ok(sf_arc) => match Sf2Synth::new(sf_arc, sr) {
@@ -924,7 +1033,7 @@ impl GraphRenderer {
                     )
                 }
             } else {
-                let evs = collect_midi_events(trk, bpm, total_beats, sr, None);
+                let evs = collect_midi_events(trk, &tempo_map, total_beats, sr, None);
                 (
                     TrackSource::PolySynth(Box::new(PolySynth::new(
                         trk.instrument.synth.clone(),
@@ -934,8 +1043,23 @@ impl GraphRenderer {
                 )
             };
 
+            let plugin_slots: Vec<String> = trk
+                .plugin_slots
+                .iter()
+                .filter(|s| s.enabled && !s.bypass && !s.id.trim().is_empty())
+                .map(|s| s.id.clone())
+                .collect();
+            let plugin_latency_samples: usize = match plugin_host.as_ref() {
+                Some(host) => plugin_slots
+                    .iter()
+                    .map(|sid| host.slot_latency_samples(sid))
+                    .sum(),
+                None => 0,
+            };
+
             let fx = FxChain::from_modules(&trk.fx, bpm, sr);
-            max_track_latency = max_track_latency.max(fx.latency_samples());
+            max_track_latency =
+                max_track_latency.max(fx.latency_samples().saturating_add(plugin_latency_samples));
             let sidechain = detect_sidechain_source(trk, &id_to_idx);
             let vol_f32 = trk.volume.clamp(0.0, 2.0) as f32;
             let pan_f32 = trk.pan.clamp(-1.0, 1.0) as f32;
@@ -960,25 +1084,52 @@ impl GraphRenderer {
                 audio_clips,
                 events,
                 event_cursor: 0,
+                live_plugin_midi: if plugin_slots.is_empty() {
+                    Vec::new()
+                } else {
+                    Vec::with_capacity(MAX_LIVE_PLUGIN_MIDI_QUEUE)
+                },
+                plugin_slots,
+                plugin_latency_samples,
                 fx,
                 pdc: DelayCompensator::new(0),
                 sidechain,
-                auto_volume: CompiledAutomation::from_lanes(&trk.automation, "volume", bpm, sr),
-                auto_pan: CompiledAutomation::from_lanes(&trk.automation, "pan", bpm, sr),
-                auto_reverb: CompiledAutomation::from_lanes(&trk.automation, "reverb_send", bpm, sr),
-                auto_delay: CompiledAutomation::from_lanes(&trk.automation, "delay_send", bpm, sr),
+                auto_volume: CompiledAutomation::from_lanes(
+                    &trk.automation,
+                    "volume",
+                    &tempo_map,
+                    sr,
+                ),
+                auto_pan: CompiledAutomation::from_lanes(&trk.automation, "pan", &tempo_map, sr),
+                auto_reverb: CompiledAutomation::from_lanes(
+                    &trk.automation,
+                    "reverb_send",
+                    &tempo_map,
+                    sr,
+                ),
+                auto_delay: CompiledAutomation::from_lanes(
+                    &trk.automation,
+                    "delay_send",
+                    &tempo_map,
+                    sr,
+                ),
                 auto_cutoff: CompiledAutomation::from_lanes(
                     &trk.automation,
                     "filter_cutoff",
-                    bpm,
+                    &tempo_map,
                     sr,
                 ),
             });
         }
 
-        // Lead-based PDC: compensate tracks with lower latency so all tracks arrive aligned!
+        // Lead-based PDC: compensate tracks with lower latency (built-in FX + external plugins)
+        // so all tracks arrive sample-aligned at the mix bus!
         for t in &mut compiled_tracks {
-            let deficit = max_track_latency.saturating_sub(t.fx.latency_samples());
+            let track_lat = t
+                .fx
+                .latency_samples()
+                .saturating_add(t.plugin_latency_samples);
+            let deficit = max_track_latency.saturating_sub(track_lat);
             t.pdc = DelayCompensator::new(deficit);
         }
 
@@ -1023,16 +1174,22 @@ impl GraphRenderer {
         Self {
             sample_rate: sr,
             bpm,
+            tempo_map,
             master_volume: init_mv,
             smooth_master_volume: init_mv,
             tracks: compiled_tracks,
             pass_order,
+            plugin_host,
+            realtime_plugins,
             reverb_return,
             delay_return,
             master_fx,
             max_track_latency,
             trk_l: vec![0.0; MAX_SCRATCH_FRAMES],
             trk_r: vec![0.0; MAX_SCRATCH_FRAMES],
+            plg_out_l: vec![0.0; MAX_SCRATCH_FRAMES],
+            plg_out_r: vec![0.0; MAX_SCRATCH_FRAMES],
+            plg_midi: Vec::with_capacity(MAX_PLUGIN_MIDI_EVENTS),
             rev_bus_l: vec![0.0; MAX_SCRATCH_FRAMES],
             rev_bus_r: vec![0.0; MAX_SCRATCH_FRAMES],
             del_bus_l: vec![0.0; MAX_SCRATCH_FRAMES],
@@ -1078,8 +1235,9 @@ impl GraphRenderer {
                 TrackSource::Sf2(s) => s.all_notes_off(false),
                 TrackSource::Drums { player, .. } => player.stop_all(),
                 TrackSource::ChromaticSampler { player, .. } => player.stop_all(),
-                TrackSource::AudioOnly => {}
+                TrackSource::ExternalPlugin | TrackSource::AudioOnly => {}
             }
+            t.live_plugin_midi.clear();
             t.event_cursor = t.events.partition_point(|e| e.sample < sample_pos);
         }
         self.last_sample_end = Some(sample_pos);
@@ -1126,7 +1284,7 @@ impl GraphRenderer {
                 }
                 EventKind::NoteOff => player.note_off(ev.pitch),
             },
-            TrackSource::AudioOnly => {}
+            TrackSource::ExternalPlugin | TrackSource::AudioOnly => {}
         }
     }
 
@@ -1186,6 +1344,20 @@ impl GraphRenderer {
             self.reset_all_voices_and_cursors(start_sample);
         }
 
+        // Follow dynamic `tempo_map` BPM changes for tempo-synced delays & plugin transport.
+        if !self.tempo_map.is_constant_tempo() {
+            let beat_now = self.tempo_map.sample_to_beat(start_sample, self.sample_rate);
+            let inst_bpm = self.tempo_map.bpm_at_beat(beat_now);
+            if (inst_bpm - self.bpm).abs() > 0.05 {
+                self.bpm = inst_bpm;
+                self.delay_return.set_bpm(self.bpm);
+                self.master_fx.set_bpm(self.bpm);
+                for t in &mut self.tracks {
+                    t.fx.set_bpm(self.bpm);
+                }
+            }
+        }
+
         let block_end = start_sample + n as u64;
 
         for pass_i in 0..self.pass_order.len() {
@@ -1221,9 +1393,40 @@ impl GraphRenderer {
             let trk = &mut self.tracks[trk_idx];
             self.trk_l[..n].fill(0.0);
             self.trk_r[..n].fill(0.0);
+            let run_plugins = !trk.plugin_slots.is_empty() && self.plugin_host.is_some();
+            if run_plugins {
+                self.plg_midi.clear();
+                for &live_ev in &trk.live_plugin_midi {
+                    if self.plg_midi.len() < MAX_PLUGIN_MIDI_EVENTS {
+                        self.plg_midi.push(live_ev);
+                    }
+                }
+                trk.live_plugin_midi.clear();
+            }
 
-            // 1. Render MIDI instrument (Synths / SF2 / Drums / Sampler) when present
-            if !matches!(trk.source, TrackSource::AudioOnly) {
+            // 1. Render MIDI instrument (Synths / SF2 / Drums / Sampler) or gather MIDI for plugins
+            if matches!(trk.source, TrackSource::ExternalPlugin) {
+                if playing {
+                    while trk.event_cursor < trk.events.len()
+                        && trk.events[trk.event_cursor].sample < block_end
+                    {
+                        let ev = trk.events[trk.event_cursor];
+                        if run_plugins && self.plg_midi.len() < MAX_PLUGIN_MIDI_EVENTS {
+                            let status = match ev.kind {
+                                EventKind::NoteOn => 0x90,
+                                EventKind::NoteOff => 0x80,
+                            };
+                            self.plg_midi.push(PluginBlockMidiEvent {
+                                sample_offset: ev.sample.saturating_sub(start_sample) as u32,
+                                status,
+                                data1: ev.pitch.clamp(0, 127) as u8,
+                                data2: ev.velocity.clamp(0, 127) as u8,
+                            });
+                        }
+                        trk.event_cursor += 1;
+                    }
+                }
+            } else if !matches!(trk.source, TrackSource::AudioOnly) {
                 let mut pos = 0_usize;
                 while pos < n {
                     let cur_abs = start_sample + pos as u64;
@@ -1232,6 +1435,18 @@ impl GraphRenderer {
                             && trk.events[trk.event_cursor].sample <= cur_abs
                         {
                             let ev = trk.events[trk.event_cursor];
+                            if run_plugins && self.plg_midi.len() < MAX_PLUGIN_MIDI_EVENTS {
+                                let status = match ev.kind {
+                                    EventKind::NoteOn => 0x90,
+                                    EventKind::NoteOff => 0x80,
+                                };
+                                self.plg_midi.push(PluginBlockMidiEvent {
+                                    sample_offset: ev.sample.saturating_sub(start_sample) as u32,
+                                    status,
+                                    data1: ev.pitch.clamp(0, 127) as u8,
+                                    data2: ev.velocity.clamp(0, 127) as u8,
+                                });
+                            }
                             Self::dispatch_event_to_source(&mut trk.source, &ev);
                             trk.event_cursor += 1;
                         }
@@ -1280,7 +1495,7 @@ impl GraphRenderer {
                                 &mut self.trk_r[pos..next_ev_rel],
                             );
                         }
-                        TrackSource::AudioOnly => {}
+                        TrackSource::ExternalPlugin | TrackSource::AudioOnly => {}
                     }
                     pos = next_ev_rel;
                 }
@@ -1306,12 +1521,38 @@ impl GraphRenderer {
                 }
             }
 
-            // Track insert FX (with optional external sidechain key!)
+            // Track insert FX + isolated 64-bit CLAP/VST3 plugin chain (with optional sidechain key!)
             let sc_opt = if has_sc {
                 Some((&self.sc_l[..n], &self.sc_r[..n]))
             } else {
                 None
             };
+            if run_plugins && let Some(ref host) = self.plugin_host {
+                for slot_id in &trk.plugin_slots {
+                    self.plg_out_l[..n].fill(0.0);
+                    self.plg_out_r[..n].fill(0.0);
+                    if host.process_slot_block(
+                        slot_id,
+                        &self.trk_l[..n],
+                        &self.trk_r[..n],
+                        sc_opt,
+                        &mut self.plg_out_l[..n],
+                        &mut self.plg_out_r[..n],
+                        self.bpm,
+                        start_sample,
+                        &self.plg_midi,
+                        self.realtime_plugins,
+                    ) {
+                        // Sanitize any NaN/Inf from third-party plugins so they cannot corrupt master bus.
+                        for i in 0..n {
+                            let l = self.plg_out_l[i];
+                            let r = self.plg_out_r[i];
+                            self.trk_l[i] = if l.is_finite() { l.clamp(-8.0, 8.0) } else { 0.0 };
+                            self.trk_r[i] = if r.is_finite() { r.clamp(-8.0, 8.0) } else { 0.0 };
+                        }
+                    }
+                }
+            }
             trk.fx
                 .process_block_with_sidechain(&mut self.trk_l[..n], &mut self.trk_r[..n], sc_opt);
 
@@ -1508,6 +1749,16 @@ impl AudioGraphProcessor for GraphRenderer {
                         drum_key_idx: drum_idx,
                     };
                     Self::dispatch_event_to_source(&mut trk.source, &ev);
+                    if !trk.plugin_slots.is_empty()
+                        && trk.live_plugin_midi.len() < MAX_LIVE_PLUGIN_MIDI_QUEUE
+                    {
+                        trk.live_plugin_midi.push(PluginBlockMidiEvent {
+                            sample_offset: 0,
+                            status: 0x90,
+                            data1: pitch & 0x7F,
+                            data2: velocity & 0x7F,
+                        });
+                    }
                 }
             }
             LiveMidiEvent::NoteOff { track_index, pitch } => {
@@ -1521,6 +1772,16 @@ impl AudioGraphProcessor for GraphRenderer {
                         drum_key_idx: None,
                     };
                     Self::dispatch_event_to_source(&mut trk.source, &ev);
+                    if !trk.plugin_slots.is_empty()
+                        && trk.live_plugin_midi.len() < MAX_LIVE_PLUGIN_MIDI_QUEUE
+                    {
+                        trk.live_plugin_midi.push(PluginBlockMidiEvent {
+                            sample_offset: 0,
+                            status: 0x80,
+                            data1: pitch & 0x7F,
+                            data2: 0,
+                        });
+                    }
                 }
             }
             LiveMidiEvent::AllNotesOff => {
@@ -1530,13 +1791,25 @@ impl AudioGraphProcessor for GraphRenderer {
                         TrackSource::Sf2(s) => s.all_notes_off(false),
                         TrackSource::Drums { player, .. }
                         | TrackSource::ChromaticSampler { player, .. } => player.stop_all(),
-                        TrackSource::AudioOnly => {}
+                        TrackSource::ExternalPlugin | TrackSource::AudioOnly => {}
+                    }
+                    if !t.plugin_slots.is_empty()
+                        && t.live_plugin_midi.len() < MAX_LIVE_PLUGIN_MIDI_QUEUE
+                    {
+                        // MIDI CC 123 (All Notes Off)
+                        t.live_plugin_midi.push(PluginBlockMidiEvent {
+                            sample_offset: 0,
+                            status: 0xB0,
+                            data1: 123,
+                            data2: 0,
+                        });
                     }
                 }
             }
             LiveMidiEvent::ControlChange { cc, value } => {
                 if let Some(idx) = pick_target(&self.tracks, None) {
-                    match &mut self.tracks[idx].source {
+                    let trk = &mut self.tracks[idx];
+                    match &mut trk.source {
                         TrackSource::PolySynth(s) => s.control_change(cc, value),
                         TrackSource::Sf2(s) => {
                             if cc == 64 {
@@ -1547,15 +1820,36 @@ impl AudioGraphProcessor for GraphRenderer {
                         }
                         _ => {}
                     }
+                    if !trk.plugin_slots.is_empty()
+                        && trk.live_plugin_midi.len() < MAX_LIVE_PLUGIN_MIDI_QUEUE
+                    {
+                        trk.live_plugin_midi.push(PluginBlockMidiEvent {
+                            sample_offset: 0,
+                            status: 0xB0,
+                            data1: cc & 0x7F,
+                            data2: value & 0x7F,
+                        });
+                    }
                 }
             }
             LiveMidiEvent::PitchBend { value } => {
                 if let Some(idx) = pick_target(&self.tracks, None) {
                     let raw = (i32::from(value) + 8192).clamp(0, 16_383) as u16;
-                    match &mut self.tracks[idx].source {
+                    let trk = &mut self.tracks[idx];
+                    match &mut trk.source {
                         TrackSource::PolySynth(s) => s.set_pitch_bend_raw(raw),
                         TrackSource::Sf2(s) => s.set_pitch_bend_raw(0, raw),
                         _ => {}
+                    }
+                    if !trk.plugin_slots.is_empty()
+                        && trk.live_plugin_midi.len() < MAX_LIVE_PLUGIN_MIDI_QUEUE
+                    {
+                        trk.live_plugin_midi.push(PluginBlockMidiEvent {
+                            sample_offset: 0,
+                            status: 0xE0,
+                            data1: (raw & 0x7F) as u8,
+                            data2: ((raw >> 7) & 0x7F) as u8,
+                        });
                     }
                 }
             }
@@ -1573,8 +1867,9 @@ impl AudioGraphProcessor for GraphRenderer {
                 TrackSource::Sf2(s) => s.all_notes_off(false),
                 TrackSource::Drums { player, .. }
                 | TrackSource::ChromaticSampler { player, .. } => player.stop_all(),
-                TrackSource::AudioOnly => {}
+                TrackSource::ExternalPlugin | TrackSource::AudioOnly => {}
             }
+            t.live_plugin_midi.clear();
             t.fx.reset();
             t.pdc.reset();
         }
@@ -1635,6 +1930,27 @@ impl AudioGraphProcessor for GraphRenderer {
                     synth.apply_params_rt(params);
                 }
             }
+            LiveParamUpdate::TrackFx {
+                track_index,
+                module,
+            } => {
+                if let Some(trk) = self.tracks.get_mut(*track_index) {
+                    let _ = trk.fx.update_module_rt(
+                        &module.fx_id,
+                        module.enabled,
+                        &module.params,
+                        self.bpm,
+                    );
+                }
+            }
+            LiveParamUpdate::MasterFx { module } => {
+                let _ = self.master_fx.update_module_rt(
+                    &module.fx_id,
+                    module.enabled,
+                    &module.params,
+                    self.bpm,
+                );
+            }
         }
     }
 }
@@ -1683,7 +1999,15 @@ pub fn render_project_offline(
     opts: &OfflineRenderOptions,
     sf2_cache: Option<&Sf2Cache>,
 ) -> OfflineRenderResult {
-    render_project_offline_cached(project, project_dir, workspace_root, opts, sf2_cache, None)
+    render_project_offline_with_plugins_cached(
+        project,
+        project_dir,
+        workspace_root,
+        opts,
+        sf2_cache,
+        None,
+        None,
+    )
 }
 
 /// Same as [`render_project_offline`], but reuses an optional [`AudioAssetCache`] so repeated
@@ -1696,25 +2020,69 @@ pub fn render_project_offline_cached(
     sf2_cache: Option<&Sf2Cache>,
     asset_cache: Option<&AudioAssetCache>,
 ) -> OfflineRenderResult {
+    render_project_offline_with_plugins_cached(
+        project,
+        project_dir,
+        workspace_root,
+        opts,
+        sf2_cache,
+        asset_cache,
+        None,
+    )
+}
+
+/// Offline project render supporting isolated 64-bit CLAP / VST3 plugins and dynamic `tempo_map`.
+pub fn render_project_offline_with_plugins(
+    project: &ProjectState,
+    project_dir: &Path,
+    workspace_root: &Path,
+    opts: &OfflineRenderOptions,
+    sf2_cache: Option<&Sf2Cache>,
+    plugin_host: Option<Arc<dyn PluginSlotProcessor>>,
+) -> OfflineRenderResult {
+    render_project_offline_with_plugins_cached(
+        project,
+        project_dir,
+        workspace_root,
+        opts,
+        sf2_cache,
+        None,
+        plugin_host,
+    )
+}
+
+/// Full offline project render reusing [`AudioAssetCache`] AND routing isolated 64-bit CLAP / VST3
+/// plugins under dynamic `tempo_map`.
+pub fn render_project_offline_with_plugins_cached(
+    project: &ProjectState,
+    project_dir: &Path,
+    workspace_root: &Path,
+    opts: &OfflineRenderOptions,
+    sf2_cache: Option<&Sf2Cache>,
+    asset_cache: Option<&AudioAssetCache>,
+    plugin_host: Option<Arc<dyn PluginSlotProcessor>>,
+) -> OfflineRenderResult {
     let sr = opts.sample_rate.clamp(16_000, 192_000);
-    let bpm = project.transport.bpm.clamp(20.0, 300.0);
-    let spb = 60.0 / bpm;
+    let tempo_map = CompiledTempoMap::from_transport(&project.transport);
+    let bpm = tempo_map.bpm_at_beat(0.0);
     let song_beats = compute_project_total_beats(project);
     let eff_end_beat = opts
         .end_beat
         .filter(|&e| e.is_finite() && e > opts.start_beat)
         .unwrap_or(song_beats);
 
-    let total_seconds = eff_end_beat * spb + opts.tail_seconds.max(0.0);
+    let total_seconds = tempo_map.beat_to_seconds(eff_end_beat) + opts.tail_seconds.max(0.0);
     let total_samples = ((total_seconds * f64::from(sr)).round() as usize).max(sr as usize / 4);
 
-    let mut graph = GraphRenderer::compile_cached(
+    let mut graph = GraphRenderer::compile_with_plugins(
         project,
         project_dir,
         workspace_root,
         sr,
         sf2_cache,
         asset_cache,
+        plugin_host,
+        false,
     );
     let track_labels: Vec<String> = graph
         .tracks
@@ -1745,8 +2113,8 @@ pub fn render_project_offline_cached(
         cursor += block;
     }
 
-    // Slice to requested start_beat..end_beat + tail
-    let start_idx = ((opts.start_beat.max(0.0) * spb * f64::from(sr)).round() as usize)
+    // Slice to requested start_beat..end_beat + tail under `tempo_map`
+    let start_idx = (tempo_map.beat_to_sample(opts.start_beat.max(0.0), sr) as usize)
         .min(total_samples.saturating_sub(1));
     if start_idx > 0 {
         master_l.drain(..start_idx);
@@ -1892,6 +2260,27 @@ pub fn export_project_audio(
     opts: &AudioExportOptions<'_>,
     sf2_cache: Option<&Sf2Cache>,
 ) -> Result<AudioExportResult, MediaError> {
+    export_project_audio_with_plugins(
+        project,
+        project_dir,
+        workspace_root,
+        output_dir,
+        opts,
+        sf2_cache,
+        None,
+    )
+}
+
+/// Export Master + optional stems with isolated 64-bit CLAP / VST3 plugin processing enabled.
+pub fn export_project_audio_with_plugins(
+    project: &ProjectState,
+    project_dir: &Path,
+    workspace_root: &Path,
+    output_dir: &Path,
+    opts: &AudioExportOptions<'_>,
+    sf2_cache: Option<&Sf2Cache>,
+    plugin_host: Option<Arc<dyn PluginSlotProcessor>>,
+) -> Result<AudioExportResult, MediaError> {
     fs::create_dir_all(output_dir)?;
     let render_opts = OfflineRenderOptions {
         start_beat: opts.start_beat,
@@ -1901,7 +2290,14 @@ pub fn export_project_audio(
         sample_rate: 44_100,
         collect_stems: true,
     };
-    let rendered = render_project_offline(project, project_dir, workspace_root, &render_opts, sf2_cache);
+    let rendered = render_project_offline_with_plugins(
+        project,
+        project_dir,
+        workspace_root,
+        &render_opts,
+        sf2_cache,
+        plugin_host,
+    );
 
     let custom = opts.export_name.map(str::trim).filter(|s| !s.is_empty());
     let base = safe_filename(custom.unwrap_or(&project.name));
@@ -2451,6 +2847,270 @@ mod tests {
             );
         }
         assert!(t_upd.elapsed().as_millis() < 2000);
+        Ok(())
+    }
+
+    #[test]
+    fn tempo_map_shifts_offline_render_duration_and_note_onset()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::tempdir()?;
+        let sr = 44_100_u32;
+        let mut proj = ProjectState::default();
+        proj.transport.bpm = 120.0;
+        proj.transport.tempo_map = vec![
+            virgo_model::TempoChange {
+                beat: 2.0,
+                bpm: 60.0,
+                curve: virgo_model::TempoCurve::Step,
+            },
+            virgo_model::TempoChange {
+                beat: 4.0,
+                bpm: 120.0,
+                curve: virgo_model::TempoCurve::Ramp,
+            },
+        ];
+        let mut trk = Track::default();
+        trk.instrument.engine = "synth".into();
+        let clip = Clip {
+            clip_type: "midi".into(),
+            start_beat: 0.0,
+            duration_beats: 6.0,
+            notes: vec![virgo_model::MidiNote {
+                id: "n_late".into(),
+                pitch: 64,
+                start_beat: 4.0,
+                duration_beat: 1.0,
+                velocity: 110,
+                lyric: None,
+            }],
+            ..Clip::default()
+        };
+        trk.clips.push(clip);
+        proj.tracks.push(trk);
+
+        let expected_onset_sec = proj.transport.beat_to_seconds(4.0);
+        // 0..2 @ 120 BPM = 1.0 s; 2..4 ramp 60->120 = 2 * ln(2) ≈ 1.3863 s -> total ≈ 2.3863 s
+        assert!((expected_onset_sec - (1.0 + 2.0 * 2.0_f64.ln())).abs() < 1e-4);
+
+        let opts = OfflineRenderOptions {
+            start_beat: 0.0,
+            end_beat: Some(6.0),
+            tail_seconds: 0.25,
+            target_lufs: None,
+            sample_rate: sr,
+            collect_stems: false,
+        };
+        let res = render_project_offline(&proj, tmp.path(), tmp.path(), &opts, None);
+        let expected_total_s = proj.transport.beat_to_seconds(6.0) + 0.25;
+        let actual_total_s = res.master_left.len() as f64 / f64::from(sr);
+        assert!(
+            (actual_total_s - expected_total_s).abs() < 0.01,
+            "expected ~{expected_total_s:.3}s, got {actual_total_s:.3}s"
+        );
+        // Before 2.0 s (constant 120 BPM would have triggered at 2.0 s!) the signal must be silent.
+        let pre_pk = res.master_left[..(sr as usize * 2)]
+            .iter()
+            .fold(0.0_f32, |m, &x| m.max(x.abs()));
+        assert!(pre_pk < 1e-5, "Note triggered too early at static BPM (peak={pre_pk})");
+        // Right after `expected_onset_sec` the note must be sounding strongly.
+        let onset_idx = (expected_onset_sec * f64::from(sr)).round() as usize;
+        let post_pk = res.master_left[onset_idx..(onset_idx + 4096).min(res.master_left.len())]
+            .iter()
+            .fold(0.0_f32, |m, &x| m.max(x.abs()));
+        assert!(post_pk > 0.02, "Note failed to trigger at tempo-mapped onset (peak={post_pk})");
+        Ok(())
+    }
+
+    struct MockGainPlugin {
+        gain: f32,
+        latency: usize,
+        inject_nan_once: std::sync::atomic::AtomicBool,
+        midi_seen: std::sync::atomic::AtomicUsize,
+    }
+
+    impl PluginSlotProcessor for MockGainPlugin {
+        fn slot_latency_samples(&self, _slot_id: &str) -> usize {
+            self.latency
+        }
+
+        fn process_slot_block(
+            &self,
+            _slot_id: &str,
+            in_l: &[f32],
+            in_r: &[f32],
+            _sidechain: Option<(&[f32], &[f32])>,
+            out_l: &mut [f32],
+            out_r: &mut [f32],
+            _bpm: f64,
+            _sample_pos: u64,
+            midi: &[PluginBlockMidiEvent],
+            _realtime: bool,
+        ) -> bool {
+            self.midi_seen
+                .fetch_add(midi.len(), std::sync::atomic::Ordering::Relaxed);
+            let bad = self
+                .inject_nan_once
+                .swap(false, std::sync::atomic::Ordering::Relaxed);
+            for i in 0..in_l.len().min(out_l.len()) {
+                if bad && i == 0 {
+                    out_l[i] = f32::NAN;
+                    out_r[i] = f32::INFINITY;
+                } else {
+                    out_l[i] = in_l[i] * self.gain;
+                    out_r[i] = in_r[i] * self.gain;
+                }
+            }
+            true
+        }
+    }
+
+    #[test]
+    fn plugin_slot_processor_scales_audio_adds_pdc_sanitizes_nan_and_forwards_midi()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::tempdir()?;
+        let sr = 44_100_u32;
+        let mut proj = ProjectState::default();
+        proj.transport.bpm = 120.0;
+
+        let mut trk = Track::default();
+        trk.instrument.engine = "synth".into();
+        trk.plugin_slots.push(virgo_model::PluginSlot {
+            id: "slot_mock_1".into(),
+            format: "synthetic".into(),
+            plugin_id: "mock.gain".into(),
+            name: "Mock Gain".into(),
+            vendor: "Virgo".into(),
+            enabled: true,
+            bypass: false,
+            state_blob_sha256: None,
+            pinned_params: Map::new(),
+        });
+        let clip = Clip {
+            clip_type: "midi".into(),
+            start_beat: 0.0,
+            duration_beats: 2.0,
+            notes: vec![virgo_model::MidiNote {
+                id: "n1".into(),
+                pitch: 60,
+                start_beat: 0.0,
+                duration_beat: 1.0,
+                velocity: 100,
+                lyric: None,
+            }],
+            ..Clip::default()
+        };
+        trk.clips.push(clip);
+        proj.tracks.push(trk);
+
+        let mock = Arc::new(MockGainPlugin {
+            gain: 0.25,
+            latency: 128,
+            inject_nan_once: std::sync::atomic::AtomicBool::new(true),
+            midi_seen: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let host: Arc<dyn PluginSlotProcessor> = mock.clone();
+        let graph = GraphRenderer::compile_with_plugins(
+            &proj,
+            tmp.path(),
+            tmp.path(),
+            sr,
+            None,
+            None,
+            Some(host.clone()),
+            false,
+        );
+        assert_eq!(graph.max_track_latency(), 128);
+
+        let opts = OfflineRenderOptions {
+            start_beat: 0.0,
+            end_beat: Some(1.0),
+            tail_seconds: 0.1,
+            target_lufs: None,
+            sample_rate: sr,
+            collect_stems: false,
+        };
+        let dry = render_project_offline(&proj, tmp.path(), tmp.path(), &opts, None);
+        let wet =
+            render_project_offline_with_plugins(&proj, tmp.path(), tmp.path(), &opts, None, Some(host));
+        assert!(wet.master_left.iter().all(|s| s.is_finite()));
+        assert!(wet.master_right.iter().all(|s| s.is_finite()));
+        let dry_rms = (dry.master_left.iter().map(|s| s * s).sum::<f32>()
+            / dry.master_left.len().max(1) as f32)
+            .sqrt();
+        let wet_rms = (wet.master_left.iter().map(|s| s * s).sum::<f32>()
+            / wet.master_left.len().max(1) as f32)
+            .sqrt();
+        assert!(dry_rms > 0.01);
+        assert!(
+            (wet_rms / dry_rms - 0.25).abs() < 0.03,
+            "expected ~0.25x plugin gain ratio, got dry={dry_rms:.4} wet={wet_rms:.4}"
+        );
+        assert!(
+            mock.midi_seen.load(std::sync::atomic::Ordering::Relaxed) >= 2,
+            "expected NoteOn+NoteOff forwarded to plugin"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn live_fx_param_update_modifies_chain_without_dropping_voices()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::tempdir()?;
+        let sr = 44_100_u32;
+        let mut proj = ProjectState::default();
+        let mut trk = Track::default();
+        trk.instrument.engine = "synth".into();
+        let mut eq_params = Map::new();
+        eq_params.insert("high_gain_db".into(), Value::from(0.0));
+        eq_params.insert("low_gain_db".into(), Value::from(0.0));
+        trk.fx.push(FXModule {
+            id: "fx_eq_live".into(),
+            fx_type: "eq".into(),
+            enabled: true,
+            params: eq_params,
+        });
+        proj.tracks.push(trk);
+
+        let mut graph = GraphRenderer::compile(&proj, tmp.path(), tmp.path(), sr, None);
+        graph.handle_live_midi(LiveMidiEvent::NoteOn {
+            track_index: Some(0),
+            pitch: 60,
+            velocity: 115,
+        });
+        let tr = TransportSnapshot::from_model(&proj.transport);
+        let mut l = vec![0.0_f32; 512];
+        let mut r = vec![0.0_f32; 512];
+        let mut peaks = vec![(0.0_f32, 0.0_f32); 1];
+
+        // Warm up past ADSR attack into steady-state sustain before measuring hot EQ cut.
+        for _ in 0..8 {
+            graph.process_block(&mut l, &mut r, sr, &tr, &mut peaks);
+        }
+        let rms_before = (l.iter().map(|s| s * s).sum::<f32>() / l.len() as f32).sqrt();
+        assert!(rms_before > 0.01);
+
+        let mut hot = Map::new();
+        hot.insert("low_gain_db".into(), Value::from(-12.0));
+        hot.insert("low_mid_gain_db".into(), Value::from(-12.0));
+        hot.insert("high_mid_gain_db".into(), Value::from(-12.0));
+        hot.insert("high_gain_db".into(), Value::from(-12.0));
+        hot.insert("highpass_hz".into(), Value::from(800.0));
+        graph.apply_live_param(&LiveParamUpdate::TrackFx {
+            track_index: 0,
+            module: Box::new(virgo_engine::LiveFxModuleUpdate {
+                fx_id: "fx_eq_live".into(),
+                enabled: true,
+                params: hot,
+            }),
+        });
+        graph.process_block(&mut l, &mut r, sr, &tr, &mut peaks);
+        graph.process_block(&mut l, &mut r, sr, &tr, &mut peaks);
+        let rms_after = (l.iter().map(|s| s * s).sum::<f32>() / l.len() as f32).sqrt();
+        assert!(rms_after > 1e-4 && rms_after.is_finite());
+        assert!(
+            rms_after < rms_before * 0.65,
+            "expected hot EQ cut to attenuate live ringing voice (before={rms_before:.4}, after={rms_after:.4})"
+        );
         Ok(())
     }
 }

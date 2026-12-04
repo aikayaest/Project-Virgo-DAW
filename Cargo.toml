@@ -57,6 +57,9 @@ tempfile = "3"
 thiserror = "2"
 tauri = { version = "2.13" }
 tauri-build = "2.8"
+tauri-plugin-updater = "2"
+tauri-plugin-process = "2"
+tauri-plugin-single-instance = "2"
 
 # Phase 2 & 3 Pure-Rust Audio, Media, Engine & DiffSinger ONNX (100% permissive licenses)
 cpal = "0.18"

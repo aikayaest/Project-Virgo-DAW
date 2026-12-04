@@ -22,6 +22,7 @@ export interface VirgoUpdateInfo {
   currentVersion: string;
   latestVersion: string;
   updateAvailable: boolean;
+  signedUpdaterAvailable?: boolean;
   summary?: string;
   changelog?: string;
   releaseUrl?: string;

@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Clock, Layers, Plus, Scissors, Trash2, X } from 'lucide-react';
+import { useShallow } from 'zustand/react/shallow';
 import { useDawStore } from '../store/useDawStore';
 import { virgoBridge } from '../ipc/virgoBridge';
 import { CompRegion, TakeLane, TempoChange, TimeSignatureChange } from '../types/daw';
@@ -10,7 +11,7 @@ interface TakeCompingAndTempoPanelProps {
 }
 
 export const TakeCompingAndTempoPanel: React.FC<TakeCompingAndTempoPanelProps> = ({ open, onClose }) => {
-  const { project, selectedTrackId, selectedClipId, commitProject, updateTransport, notify } = useDawStore();
+  const { project, selectedTrackId, selectedClipId, commitProject, updateTransport, notify } = useDawStore(useShallow((s) => ({ project: s.project, selectedTrackId: s.selectedTrackId, selectedClipId: s.selectedClipId, commitProject: s.commitProject, updateTransport: s.updateTransport, notify: s.notify })));
   const [newBeat, setNewBeat] = useState('16');
   const [newBpm, setNewBpm] = useState('128');
   const [newCurve, setNewCurve] = useState<'step' | 'ramp'>('step');

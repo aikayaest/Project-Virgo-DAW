@@ -3,10 +3,14 @@
 //!
 //! This crate enforces `#![forbid(unsafe_code)]` via workspace lints — zero `unsafe` inside the DAW process.
 
+pub mod bridge;
 pub mod error;
 pub mod scanner;
 pub mod supervisor;
 
+pub use bridge::{
+    ManagedPluginProcessor, hydrate_project_plugin_slots, project_has_active_plugins,
+};
 pub use error::PluginError;
 pub use scanner::{
     DEFAULT_SCAN_TIMEOUT_SECS, MAX_PARALLEL_SCAN_WORKERS, PluginQuarantine, PluginRegistry,
@@ -401,6 +405,90 @@ mod tests {
         mgr.unload_slot("plg_a")?;
         mgr.unload_slot("plg_b")?;
         assert_eq!(mgr.stats().active_workers, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn graph_renderer_routes_audio_through_out_of_process_plugin_host()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::sync::{Arc, Mutex};
+        use virgo_media::{OfflineRenderOptions, PluginSlotProcessor, render_project_offline_with_plugins};
+        use virgo_model::{Clip, MidiNote, PluginSlot, ProjectState, Track};
+
+        let ws = tempdir()?;
+        let project_dir = ws.path().join("plg-render.virgo");
+        fs::create_dir_all(&project_dir)?;
+
+        let mut pinned = serde_json::Map::new();
+        pinned.insert("0".into(), serde_json::Value::from(0.35));
+
+        let mut proj = ProjectState::default();
+        proj.transport.bpm = 120.0;
+        let mut trk = Track {
+            volume: 0.8,
+            ..Track::default()
+        };
+        trk.instrument.engine = "synth".into();
+        trk.plugin_slots.push(PluginSlot {
+            id: "slot_e2e_gain".into(),
+            format: "synthetic".into(),
+            plugin_id: "virgo.synthetic.gain".into(),
+            name: "Synthetic Gain".into(),
+            vendor: "Virgo".into(),
+            enabled: true,
+            bypass: false,
+            state_blob_sha256: None,
+            pinned_params: pinned,
+        });
+        let mut clip = Clip {
+            clip_type: "midi".into(),
+            start_beat: 0.0,
+            duration_beats: 1.0,
+            ..Clip::default()
+        };
+        clip.notes.push(MidiNote {
+            id: "n1".into(),
+            pitch: 62,
+            start_beat: 0.0,
+            duration_beat: 0.75,
+            velocity: 100,
+            lyric: None,
+        });
+        trk.clips.push(clip);
+        proj.tracks.push(trk);
+
+        let mut mgr = PluginHostManager::new(ws.path(), None);
+        let hydrated = hydrate_project_plugin_slots(&mut mgr, ws.path(), &proj, &project_dir, 44_100.0);
+        assert_eq!(hydrated, 1);
+
+        let mgr_arc = Arc::new(Mutex::new(mgr));
+        let host: Arc<dyn PluginSlotProcessor> =
+            Arc::new(ManagedPluginProcessor::new(Arc::clone(&mgr_arc), project_dir.clone()));
+
+        let opts = OfflineRenderOptions {
+            start_beat: 0.0,
+            end_beat: Some(0.5),
+            tail_seconds: 0.05,
+            target_lufs: None,
+            sample_rate: 44_100,
+            collect_stems: false,
+        };
+        let dry = render_project_offline_with_plugins(&proj, &project_dir, ws.path(), &opts, None, None);
+        let wet = render_project_offline_with_plugins(&proj, &project_dir, ws.path(), &opts, None, Some(host));
+        if let Ok(mut g) = mgr_arc.lock() {
+            g.shutdown_all();
+        }
+        let dry_rms = (dry.master_left.iter().map(|s| s * s).sum::<f32>()
+            / dry.master_left.len().max(1) as f32)
+            .sqrt();
+        let wet_rms = (wet.master_left.iter().map(|s| s * s).sum::<f32>()
+            / wet.master_left.len().max(1) as f32)
+            .sqrt();
+        assert!(dry_rms > 0.01);
+        assert!(
+            (wet_rms / dry_rms - 0.35).abs() < 0.04,
+            "expected ~0.35x out-of-process plugin ratio, got dry={dry_rms:.4} wet={wet_rms:.4}"
+        );
         Ok(())
     }
 }

@@ -9,7 +9,8 @@ use crate::error::{EngineError, EngineResult};
 use crate::meters::{MeterBank, MeterSnapshot};
 use crate::midi::{MidiInputManager, MidiPortInfo, RecordedMidiEvent};
 use crate::processor::{
-    AudioGraphProcessor, LiveMidiEvent, LiveParamUpdate, SilentProcessor, TransportSnapshot,
+    AudioGraphProcessor, LiveFxModuleUpdate, LiveMidiEvent, LiveParamUpdate, SilentProcessor,
+    TransportSnapshot,
 };
 use crate::recorder::{AudioRecorder, RecordingResult};
 use crate::rt_bridge::{
@@ -17,9 +18,10 @@ use crate::rt_bridge::{
     RtSender, TransportSettings, create_rt_bridge,
 };
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use virgo_model::{SynthParams, TransportState};
+use virgo_model::{CompiledTempoMap, SynthParams, TransportState};
 
 /// Serializable high-level runtime status of [`AudioEngine`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -321,9 +323,13 @@ impl AudioEngine {
         self.send_command(RtCommand::from(settings))
     }
 
-    /// Apply transport settings directly from a [`virgo_model::TransportState`].
+    /// Apply transport settings (including dynamic `tempo_map` and `time_sig_map`) directly
+    /// from a [`virgo_model::TransportState`].
     pub fn apply_project_transport(&self, state: &TransportState) -> EngineResult<()> {
-        self.update_transport(TransportSettings::from(state))
+        self.update_transport(TransportSettings::from(state))?;
+        self.send_command(RtCommand::SetTempoMap(Box::new(
+            CompiledTempoMap::from_transport(state),
+        )))
     }
 
     /// Forward a live MIDI event immediately into the active audio graph.
@@ -378,6 +384,40 @@ impl AudioEngine {
         self.send_live_param(LiveParamUpdate::TrackSynth {
             track_index,
             params: Box::new(params),
+        })
+    }
+
+    /// Update an existing track insert FX slot's parameters in place on the audio thread (zero RT drop).
+    pub fn update_track_fx(
+        &self,
+        track_index: usize,
+        fx_id: String,
+        enabled: bool,
+        params: Map<String, Value>,
+    ) -> EngineResult<()> {
+        self.send_live_param(LiveParamUpdate::TrackFx {
+            track_index,
+            module: Box::new(LiveFxModuleUpdate {
+                fx_id,
+                enabled,
+                params,
+            }),
+        })
+    }
+
+    /// Update an existing master insert FX slot's parameters in place on the audio thread (zero RT drop).
+    pub fn update_master_fx(
+        &self,
+        fx_id: String,
+        enabled: bool,
+        params: Map<String, Value>,
+    ) -> EngineResult<()> {
+        self.send_live_param(LiveParamUpdate::MasterFx {
+            module: Box::new(LiveFxModuleUpdate {
+                fx_id,
+                enabled,
+                params,
+            }),
         })
     }
 

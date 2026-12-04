@@ -379,7 +379,7 @@ export const virgoBridge = {
   },
 
   async getAppVersion(): Promise<string> {
-    if (!isTauriRuntime()) return '2.0.0';
+    if (!isTauriRuntime()) return '2.0.1';
     return invoke<string>('virgo_get_app_version');
   },
 
@@ -389,6 +389,10 @@ export const virgoBridge = {
 
   async checkForUpdates(): Promise<any> {
     return invoke('virgo_check_update');
+  },
+
+  async installSignedUpdate(): Promise<{ ok: boolean; installed: boolean; message?: string }> {
+    return invoke('virgo_install_signed_update');
   },
 
   async dspBridge(action: string, payload: Record<string, any> = {}): Promise<any> {

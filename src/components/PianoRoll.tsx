@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Eye, Link2, Sparkles, Trash2, Unlink, Wand2 } from 'lucide-react';
+import { useShallow } from 'zustand/react/shallow';
 import { useDawStore } from '../store/useDawStore';
 import { usePlaybackStore } from '../store/usePlaybackStore';
 import { audioEngine } from '../audio/AudioEngine';
@@ -31,7 +32,16 @@ export const PianoRoll: React.FC = () => {
     commitProject,
     generateChords,
     humanizeMidi,
-  } = useDawStore();
+  } = useDawStore(
+    useShallow((s) => ({
+      project: s.project,
+      selectedTrackId: s.selectedTrackId,
+      selectedClipId: s.selectedClipId,
+      commitProject: s.commitProject,
+      generateChords: s.generateChords,
+      humanizeMidi: s.humanizeMidi,
+    }))
+  );
   const currentBeat = usePlaybackStore((s) => s.currentBeat);
   const { lang } = useI18n();
   const tr = lang === 'tr';

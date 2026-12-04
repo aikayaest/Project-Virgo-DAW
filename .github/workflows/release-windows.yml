@@ -1,0 +1,59 @@
+name: Release Windows Installers (Signed Updater)
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: swatinem/rust-cache@v2
+
+      - name: Install frontend dependencies & build renderer
+        shell: pwsh
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build:renderer
+
+      - name: Build pure-Rust sidecars (virgo-cli & virgo-plugin-host)
+        shell: pwsh
+        run: cargo build --release -p virgo-cli -p virgo-plugin-host
+
+      - name: Build NSIS + MSI Installers & Signed Ed25519 Updater Manifest (latest.json)
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Add your C:\Users\aikay\.tauri\virgo-studio.key file contents as a GitHub Repository Secret:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # Optional Windows Authenticode signing (eliminates SmartScreen "Unknown publisher" popup):
+          # Once approved for free open-source SignPath or Azure Trusted Signing, configure
+          # `bundle.windows.signCommand` in tauri.bundle.conf.json or set WINDOWS_CERTIFICATE secrets.
+        with:
+          projectPath: apps/virgo-desktop
+          args: --config apps/virgo-desktop/tauri.bundle.conf.json
+          tagName: v__VERSION__
+          releaseName: 'Virgo Studio v__VERSION__'
+          releaseBody: 'See CHANGELOG.md for full release notes. Signed Ed25519 auto-updates are enabled via `latest.json`.'
+          releaseDraft: true
+          prerelease: false

@@ -9,6 +9,7 @@
     "build:renderer": "vite build",
     "build:rust": "cargo build --release --workspace",
     "build": "npm run build:renderer && cargo build --release -p virgo-desktop -p virgo-cli -p virgo-plugin-host",
+    "build:installer": "powershell -ExecutionPolicy Bypass -File ./scripts/build-installer.ps1",
     "typecheck": "tsc --noEmit",
     "test:rust": "cargo test --workspace",
     "clippy": "cargo clippy --workspace --all-targets -- -D warnings"

@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { GUIDE_CATEGORY_LABELS_TR, GUIDEBOOK_ENTRIES, GuideEntry } from '../data/guidebook';
+import { useShallow } from 'zustand/react/shallow';
 import { useDawStore } from '../store/useDawStore';
 import { useI18n } from '../data/i18n';
 
@@ -35,7 +36,17 @@ export const GuidebookModal: React.FC = () => {
     setHelpTipsEnabled,
     startTour,
     setUiMode,
-  } = useDawStore();
+  } = useDawStore(
+    useShallow((s) => ({
+      showGuideModal: s.showGuideModal,
+      setShowGuideModal: s.setShowGuideModal,
+      guideInitialTopic: s.guideInitialTopic,
+      helpTipsEnabled: s.helpTipsEnabled,
+      setHelpTipsEnabled: s.setHelpTipsEnabled,
+      startTour: s.startTour,
+      setUiMode: s.setUiMode,
+    }))
+  );
   const { lang, t } = useI18n();
   const isTr = lang === 'tr';
 

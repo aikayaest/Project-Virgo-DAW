@@ -212,10 +212,12 @@ export const ThemeSettingsModal: React.FC = () => {
   const [testingTone, setTestingTone] = useState<boolean>(false);
 
   // Version & Updates
-  const [appVersion, setAppVersion] = useState<string>('2.0.0');
+  const [appVersion, setAppVersion] = useState<string>('2.0.1');
   const [updateCheck, setUpdateCheck] = useState<{
     checking: boolean;
+    installing?: boolean;
     latestVersion?: string;
+    releaseUrl?: string;
     updateAvailable?: boolean;
     error?: string | null;
   }>({ checking: false });
@@ -523,11 +525,31 @@ export const ThemeSettingsModal: React.FC = () => {
       setUpdateCheck({
         checking: false,
         latestVersion: res?.latestVersion,
+        releaseUrl: res?.releaseUrl || 'https://github.com/aikayaest/Project-Virgo-Studio/releases/latest',
         updateAvailable: Boolean(res?.updateAvailable),
         error: res?.error || null,
       });
     } catch (err: any) {
       setUpdateCheck({ checking: false, error: err?.message || 'Update check failed.' });
+    }
+  };
+
+  const runSignedUpdateInstall = async () => {
+    const releaseUrl = updateCheck.releaseUrl || 'https://github.com/aikayaest/Project-Virgo-Studio/releases/latest';
+    setUpdateCheck((prev) => ({ ...prev, installing: true, error: null }));
+    try {
+      const res = await virgoBridge.installSignedUpdate();
+      if (!res?.installed) {
+        await virgoBridge.openUrl(releaseUrl);
+      }
+      setUpdateCheck((prev) => ({ ...prev, installing: false }));
+    } catch (err: any) {
+      setUpdateCheck((prev) => ({
+        ...prev,
+        installing: false,
+        error: err?.message || 'Signed updater unavailable — opening GitHub release page.',
+      }));
+      void virgoBridge.openUrl(releaseUrl);
     }
   };
 
@@ -1779,12 +1801,26 @@ export const ThemeSettingsModal: React.FC = () => {
                         : `You're up to date on Virgo Studio v${appVersion}.`}
                     </div>
                     {updateCheck.updateAvailable && (
-                      <button
-                        onClick={() => void virgoBridge.openUrl('https://github.com/aikay7/Project-Virgo-DAW/releases/latest')}
-                        className="studio-btn py-1 px-2.5 text-xs"
-                      >
-                        <ExternalLink className="w-3.5 h-3.5" /> Open Release
-                      </button>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          onClick={() => void runSignedUpdateInstall()}
+                          disabled={updateCheck.installing}
+                          className="studio-btn-primary py-1 px-2.5 text-xs"
+                        >
+                          <RefreshCw className={`w-3.5 h-3.5 ${updateCheck.installing ? 'animate-spin' : ''}`} />
+                          {updateCheck.installing ? 'Installing...' : 'Install Update'}
+                        </button>
+                        <button
+                          onClick={() =>
+                            void virgoBridge.openUrl(
+                              updateCheck.releaseUrl || 'https://github.com/aikayaest/Project-Virgo-Studio/releases/latest'
+                            )
+                          }
+                          className="studio-btn py-1 px-2.5 text-xs"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" /> Release Notes
+                        </button>
+                      </div>
                     )}
                   </div>
                 )}

@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { BookmarkPlus, Check, Download, FolderOpen, Link2, Search, Unlink, X } from 'lucide-react';
+import { useShallow } from 'zustand/react/shallow';
 import { useDawStore } from '../store/useDawStore';
 import { virgoBridge } from '../ipc/virgoBridge';
 import { VaultMemoryItem } from '../types/daw';
@@ -18,7 +19,21 @@ export const BrainMemoryDrawer: React.FC = () => {
     setSynthParams,
     setTrackInstrument,
     notify,
-  } = useDawStore();
+  } = useDawStore(
+    useShallow((s) => ({
+      project: s.project,
+      selectedTrackId: s.selectedTrackId,
+      showBrainDrawer: s.showBrainDrawer,
+      setShowBrainDrawer: s.setShowBrainDrawer,
+      vaultItems: s.vaultItems,
+      searchBrain: s.searchBrain,
+      saveToBrain: s.saveToBrain,
+      logBrainSession: s.logBrainSession,
+      setSynthParams: s.setSynthParams,
+      setTrackInstrument: s.setTrackInstrument,
+      notify: s.notify,
+    }))
+  );
   const { lang } = useI18n();
   const tr = lang === 'tr';
 

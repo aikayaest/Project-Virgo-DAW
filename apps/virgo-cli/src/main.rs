@@ -14,21 +14,59 @@ use clap::{Parser, Subcommand};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::{Arc, Mutex};
 use virgo_engine::{MidiInputManager, list_audio_devices};
 use virgo_interop::import_external_project;
 use virgo_ipc::PluginFormat;
 use virgo_mcp::run_stdio_server;
 use virgo_media::{
-    AudioExportOptions, OfflineRenderOptions, export_project_audio, render_project_offline,
+    AudioExportOptions, OfflineRenderOptions, PluginSlotProcessor,
+    export_project_audio_with_plugins, render_project_offline_with_plugins,
 };
 use virgo_model::ProjectState;
-use virgo_plugins::PluginHostManager;
+use virgo_plugins::{
+    ManagedPluginProcessor, PluginHostManager, hydrate_project_plugin_slots,
+    project_has_active_plugins,
+};
 use virgo_project::{
     is_split_project_dir, load_any_project, load_split_project, migrate_v1_to_v2,
     write_split_project,
 };
 use virgo_session::COMMAND_SPECS;
 use virgo_vocals::DiffSingerEngine;
+
+struct CliPluginSession {
+    manager: Option<Arc<Mutex<PluginHostManager>>>,
+    processor: Option<Arc<dyn PluginSlotProcessor>>,
+}
+
+impl CliPluginSession {
+    fn open(workspace: &Path, proj: &ProjectState, proj_dir: &Path, sample_rate: f64) -> Self {
+        if !project_has_active_plugins(proj) {
+            return Self {
+                manager: None,
+                processor: None,
+            };
+        }
+        let mut mgr = PluginHostManager::new(workspace, None);
+        let _ = hydrate_project_plugin_slots(&mut mgr, workspace, proj, proj_dir, sample_rate);
+        let arc = Arc::new(Mutex::new(mgr));
+        let proc: Arc<dyn PluginSlotProcessor> =
+            Arc::new(ManagedPluginProcessor::new(Arc::clone(&arc), proj_dir.to_path_buf()));
+        Self {
+            manager: Some(arc),
+            processor: Some(proc),
+        }
+    }
+
+    fn shutdown(self) {
+        if let Some(arc) = self.manager
+            && let Ok(mut mgr) = arc.lock()
+        {
+            mgr.shutdown_all();
+        }
+    }
+}
 
 #[derive(Parser)]
 #[command(
@@ -342,7 +380,18 @@ fn main() -> ExitCode {
                     end_beat: None,
                     export_name: name.as_deref(),
                 };
-                match export_project_audio(&proj, &proj_dir, &workspace, &out, &exp_opts, None) {
+                let plugins = CliPluginSession::open(&workspace, &proj, &proj_dir, 44_100.0);
+                let result = export_project_audio_with_plugins(
+                    &proj,
+                    &proj_dir,
+                    &workspace,
+                    &out,
+                    &exp_opts,
+                    None,
+                    plugins.processor.clone(),
+                );
+                plugins.shutdown();
+                match result {
                     Ok(res) => {
                         println!(
                             "{}",
@@ -364,7 +413,21 @@ fn main() -> ExitCode {
         CliAction::Analyze { path } => match load_project_and_dir(&path) {
             Ok((proj, proj_dir)) => {
                 let opts = OfflineRenderOptions::default();
-                let res = render_project_offline(&proj, &proj_dir, &workspace, &opts, None);
+                let plugins = CliPluginSession::open(
+                    &workspace,
+                    &proj,
+                    &proj_dir,
+                    f64::from(opts.sample_rate),
+                );
+                let res = render_project_offline_with_plugins(
+                    &proj,
+                    &proj_dir,
+                    &workspace,
+                    &opts,
+                    None,
+                    plugins.processor.clone(),
+                );
+                plugins.shutdown();
                 println!(
                     "{}",
                     serde_json::to_string_pretty(&res.analysis).unwrap_or_else(|_| "{}".into())

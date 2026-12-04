@@ -9,6 +9,7 @@ workspace = true
 
 [dependencies]
 virgo-model.workspace = true
+virgo-media.workspace = true
 virgo-project.workspace = true
 virgo-ipc.workspace = true
 serde.workspace = true

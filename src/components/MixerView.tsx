@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { ArrowDown, ArrowUp, Plus, Power, Trash2 } from 'lucide-react';
+import { useShallow } from 'zustand/react/shallow';
 import { useDawStore } from '../store/useDawStore';
 import { usePlaybackStore } from '../store/usePlaybackStore';
 import { FXModule, FXType, Track } from '../types/daw';
@@ -44,7 +45,17 @@ export const MixerView: React.FC = () => {
     updateTransport,
     addOrUpdateFX,
     commitProject,
-  } = useDawStore();
+  } = useDawStore(
+    useShallow((s) => ({
+      project: s.project,
+      selectedTrackId: s.selectedTrackId,
+      selectTrack: s.selectTrack,
+      updateTrackMixer: s.updateTrackMixer,
+      updateTransport: s.updateTransport,
+      addOrUpdateFX: s.addOrUpdateFX,
+      commitProject: s.commitProject,
+    }))
+  );
   const meters = usePlaybackStore((s) => s.meters);
   const { lang } = useI18n();
   const tr = lang === 'tr';

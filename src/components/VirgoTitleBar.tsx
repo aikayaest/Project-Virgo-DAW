@@ -10,6 +10,7 @@ import {
   Square,
   X,
 } from 'lucide-react';
+import { useShallow } from 'zustand/react/shallow';
 import { useDawStore } from '../store/useDawStore';
 import {
   useWorkspaceStore,
@@ -83,7 +84,7 @@ export const VirgoTitleBar: React.FC = () => {
 
   const [openMenu, setOpenMenu] = useState<MenuKey>(null);
   const [isMaximized, setIsMaximized] = useState(false);
-  const [appVersion, setAppVersion] = useState<string>('2.0.0');
+  const [appVersion, setAppVersion] = useState<string>('2.0.1');
   const [keybinds, setKeybinds] = useState<KeybindMap>(() => loadKeybinds());
   const importProjectInputRef = useRef<HTMLInputElement | null>(null);
   const { lang, t } = useI18n();
@@ -94,6 +95,7 @@ export const VirgoTitleBar: React.FC = () => {
   const [changelogText, setChangelogText] = useState('');
   const [changelogLoading, setChangelogLoading] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updating, setUpdating] = useState(false);
   const [updateError, setUpdateError] = useState<string | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
 
@@ -192,7 +194,23 @@ export const VirgoTitleBar: React.FC = () => {
   }, []);
 
   const handleRunUpdate = async () => {
-    if (!updateInfo?.releaseUrl) return;
+    if (!updateInfo) return;
+    if (updateInfo.signedUpdaterAvailable && virgoBridge.isDesktop()) {
+      setUpdating(true);
+      setUpdateError(null);
+      try {
+        const res = await virgoBridge.installSignedUpdate();
+        if (res && !res.installed && res.message) {
+          notify(res.message, 'ui');
+        }
+      } catch (err: any) {
+        setUpdateError(err?.message || String(err));
+      } finally {
+        setUpdating(false);
+      }
+      return;
+    }
+    if (!updateInfo.releaseUrl) return;
     try {
       await virgoBridge.openUrl(updateInfo.releaseUrl);
       setShowUpdatePopup(false);
@@ -536,7 +554,7 @@ export const VirgoTitleBar: React.FC = () => {
         updateInfo={updateInfo}
         iconId={iconId}
         isTr={isTr}
-        updating={false}
+        updating={updating}
         updateError={updateError}
         onClose={() => setShowUpdatePopup(false)}
         onUpdateNow={() => void handleRunUpdate()}
@@ -554,7 +572,7 @@ export const VirgoTitleBar: React.FC = () => {
         loading={changelogLoading}
         updateInfo={updateInfo}
         checkingUpdate={checkingUpdate}
-        updating={false}
+        updating={updating}
         isTr={isTr}
         onClose={() => setShowChangelogModal(false)}
         onCheckUpdates={() => void runManualUpdateCheck(false)}

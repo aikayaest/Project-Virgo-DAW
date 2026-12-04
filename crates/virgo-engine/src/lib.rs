@@ -31,8 +31,8 @@ pub use midi::{
     MidiInputManager, MidiPortInfo, RecordedMidiEvent, compensate_midi_beat, parse_midi_message,
 };
 pub use processor::{
-    AudioGraphProcessor, LiveMidiEvent, LiveParamUpdate, MetronomeGenerator, SilentProcessor,
-    TransportSnapshot,
+    AudioGraphProcessor, LiveFxModuleUpdate, LiveMidiEvent, LiveParamUpdate, MetronomeGenerator,
+    SilentProcessor, TransportSnapshot,
 };
 pub use recorder::{AudioRecorder, OfflineRecorderSession, RecordingResult};
 pub use rt_bridge::{

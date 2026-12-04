@@ -63,7 +63,7 @@ pub fn safe_filename(name: &str) -> String {
 /// Compute the total timeline duration of a project in beats (matching Virgo v1 `renderer.py`).
 #[must_use]
 pub fn compute_project_total_beats(project: &ProjectState) -> f64 {
-    let bpb = f64::from(project.transport.time_signature_num.max(1));
+    let min_four_bars = project.transport.total_beats_for_bars(4).max(16.0);
     let mut max_beat = 0.0_f64;
 
     for track in &project.tracks {
@@ -81,9 +81,7 @@ pub fn compute_project_total_beats(project: &ProjectState) -> f64 {
     }
 
     if max_beat < 4.0 {
-        max_beat = 16.0_f64
-            .max(project.transport.loop_end_beat)
-            .max(bpb * 4.0);
+        max_beat = min_four_bars.max(project.transport.loop_end_beat);
     }
 
     max_beat
@@ -293,29 +291,98 @@ pub fn build_mid_bytes(project: &ProjectState) -> Result<Vec<u8>, MediaError> {
     let header = Header::new(Format::Parallel, Timing::Metrical(u15::new(PPQ)));
     let mut smf = Smf::new(header);
 
-    // Track 0: Conductor track (Name, Tempo, Time Signature, Key Signature)
-    let conductor: Vec<TrackEvent<'_>> = vec![
-        TrackEvent {
-            delta: u28::new(0),
-            kind: TrackEventKind::Meta(MetaMessage::TrackName(&project_name_bytes)),
-        },
-        TrackEvent {
-            delta: u28::new(0),
-            kind: TrackEventKind::Meta(MetaMessage::Tempo(u24::new(us_per_quarter))),
-        },
-        TrackEvent {
-            delta: u28::new(0),
-            kind: TrackEventKind::Meta(MetaMessage::TimeSignature(ts_num, den_pow, 24, 8)),
-        },
-        TrackEvent {
-            delta: u28::new(0),
-            kind: TrackEventKind::Meta(MetaMessage::KeySignature(sf_val, minor)),
-        },
-        TrackEvent {
-            delta: u28::new(0),
-            kind: TrackEventKind::Meta(MetaMessage::EndOfTrack),
-        },
+    // Track 0: Conductor track (Name, Tempo map + sampled ramps, Time Signature map, Key Signature)
+    let compiled_map = tr.compile_tempo_map();
+    let mut cond_timed: Vec<(u32, u8, TrackEventKind<'_>)> = vec![
+        (
+            0,
+            0,
+            TrackEventKind::Meta(MetaMessage::TrackName(&project_name_bytes)),
+        ),
+        (
+            0,
+            3,
+            TrackEventKind::Meta(MetaMessage::KeySignature(sf_val, minor)),
+        ),
     ];
+
+    let bpm_to_us = |b: f64| -> u32 {
+        (60_000_000.0 / b.clamp(20.0, 300.0))
+            .round()
+            .clamp(100_000.0, 16_777_215.0) as u32
+    };
+    let beat_to_tick = |b: f64| -> u32 { (b.max(0.0) * f64::from(PPQ)).round() as u32 };
+
+    let init_tempo_us = bpm_to_us(compiled_map.bpm_at_beat(0.0));
+    cond_timed.push((
+        0,
+        1,
+        TrackEventKind::Meta(MetaMessage::Tempo(u24::new(init_tempo_us))),
+    ));
+    let _ = us_per_quarter;
+    let mut prev_b = 0.0_f64;
+    for pt in compiled_map.tempo_points() {
+        if pt.beat <= 1e-6 {
+            continue;
+        }
+        if pt.curve == virgo_model::TempoCurve::Ramp && pt.beat > prev_b + 0.5 {
+            let mut b = prev_b + 0.5;
+            while b < pt.beat - 1e-3 {
+                cond_timed.push((
+                    beat_to_tick(b),
+                    1,
+                    TrackEventKind::Meta(MetaMessage::Tempo(u24::new(bpm_to_us(
+                        compiled_map.bpm_at_beat(b),
+                    )))),
+                ));
+                b += 0.5;
+            }
+        }
+        cond_timed.push((
+            beat_to_tick(pt.beat),
+            1,
+            TrackEventKind::Meta(MetaMessage::Tempo(u24::new(bpm_to_us(pt.bpm)))),
+        ));
+        prev_b = pt.beat;
+    }
+
+    if compiled_map.meter_segments().is_empty() {
+        cond_timed.push((
+            0,
+            2,
+            TrackEventKind::Meta(MetaMessage::TimeSignature(ts_num, den_pow, 24, 8)),
+        ));
+    } else {
+        for &(seg_beat, _bar, num, den) in compiled_map.meter_segments() {
+            let dp = (f64::from(den.max(1))).log2().round().clamp(0.0, 7.0) as u8;
+            cond_timed.push((
+                beat_to_tick(seg_beat),
+                2,
+                TrackEventKind::Meta(MetaMessage::TimeSignature(
+                    num.clamp(1, 255) as u8,
+                    dp,
+                    24,
+                    8,
+                )),
+            ));
+        }
+    }
+
+    cond_timed.sort_by_key(|(tick, order, _)| (*tick, *order));
+    let mut conductor: Vec<TrackEvent<'_>> = Vec::with_capacity(cond_timed.len() + 1);
+    let mut last_tick = 0_u32;
+    for (tick, _, kind) in cond_timed {
+        let delta = tick.saturating_sub(last_tick);
+        last_tick = tick;
+        conductor.push(TrackEvent {
+            delta: u28::new(delta.min(0x0FFF_FFFF)),
+            kind,
+        });
+    }
+    conductor.push(TrackEvent {
+        delta: u28::new(0),
+        kind: TrackEventKind::Meta(MetaMessage::EndOfTrack),
+    });
     smf.tracks.push(conductor);
 
     // Instrument & drum tracks
