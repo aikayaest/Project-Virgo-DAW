@@ -12,13 +12,27 @@ interface PlaybackStore {
   currentBeat: number;
   countInBeats: number;
   meters: MeterSnapshot;
+  underruns: number;
+  nativeEngineActive: boolean;
+  sampleRate: number;
+  bufferFrames: number;
   setPlayhead: (beat: number, countInBeats?: number) => void;
   setMeters: (meters: MeterSnapshot) => void;
+  setNativeTelemetry: (info: {
+    underruns: number;
+    sampleRate: number;
+    bufferFrames: number;
+    nativeEngineActive: boolean;
+  }) => void;
 }
 
 export const usePlaybackStore = create<PlaybackStore>((set) => ({
   currentBeat: 0,
   countInBeats: 0,
+  underruns: 0,
+  nativeEngineActive: false,
+  sampleRate: 44100,
+  bufferFrames: 256,
   meters: {
     masterPeakL: 0,
     masterPeakR: 0,
@@ -27,8 +41,9 @@ export const usePlaybackStore = create<PlaybackStore>((set) => ({
     masterLufs: -70,
     correlation: 1,
     trackPeaks: {},
-    cpuLoadPct: 4,
+    cpuLoadPct: 2,
   },
   setPlayhead: (currentBeat, countInBeats = 0) => set({ currentBeat, countInBeats }),
   setMeters: (meters) => set({ meters }),
+  setNativeTelemetry: (info) => set(info),
 }));

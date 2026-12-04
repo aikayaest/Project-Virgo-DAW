@@ -4,6 +4,19 @@ All notable additions, improvements, and bug fixes for **Virgo Studio** are docu
 
 ---
 
+## [2.0.0-alpha.3] - 2026-12-04
+
+### Added
+- **Pure-Rust Real-Time Audio Core (`virgo-engine` + `virgo-dsp`):** Replaced Web Audio + Python DSP with a single allocation-free pure-Rust audio graph supporting **Windows WASAPI Shared & WASAPI Exclusive** (`wasapi` + `cpal`), lock-free `rtrb` swap/reclaim rings, atomic 60 Hz `MeterBank` (master/track peaks, live DSP CPU load %, underrun counter), **PolyBLEP band-limited 23-archetype synthesizer**, pure-Rust **SoundFont 2 (`.sf2`)** engine (`rustysynth`), **WSOLA time-stretching** (`keep_pitch`), full Track/Bus/Master FX chain with external **sidechain compression** and **lead-based PDC**, **native WinMM MIDI input** (`midir`), and **latency-compensated 24-bit WAV disk-streaming recording** with `count_in_bars`.
+- **Unified Live = Offline Rendering & Pure-Rust Codecs (`virgo-media`):** Live playback and offline export share the exact same `GraphRenderer` (`< -90 dBFS` live vs. offline null test). Added pure-Rust decoding (`symphonia` + `hound`) and encoding for **WAV (16/24/32f)**, lossless **FLAC** (`flacenc`), **320 kbps MP3** (`rusty_mp3`), calibrated **ITU-R BS.1770-4 LUFS / 4× True Peak / 6-band Mix Analyzer + Auto-Fix Mix Doctor**, **`.mid`** (`midly`), **`.dawproject` v1.0** (`quick-xml`), portable **`.virgodaw`**, and pure-Rust **ElevenLabs Cloud TTS** (`ureq`).
+- **Pure-Rust DiffSinger ONNX Neural Singing Engine (`virgo-vocals`) — Zero Python!** Ported the entire OpenUtau/CHiAKi DiffSinger ONNX pipeline (`linguistic`, `dur`, `pitch`, `variance`, `acoustic`, `NSF-HiFiGAN vocoder`) to **`ort` v2** with dynamic `onnxruntime.dll` loading (**CUDA 12 -> DirectML -> CPU**), warm session caching, EN/JA/TR multilingual G2P + vowel tagging, zero-loss SHA-256 `.phrase_cache/`, pure-Rust **Auto-Tune + STFT Wiener Denoiser + Voice Changer + Vocal FX Chain**, **Multi-Voicebank Manager**, and a **1-Click Diatonic Vocal Harmony & 4-Part SATB Choir Stack Generator**!
+- **Native WebView2 Permission Handler:** Silently grants DAW-required permissions (`Midi`, `Microphone`, `Autoplay`, `ClipboardRead`) natively in Tauri v2 and denies unrelated browser permissions — eliminating all `http://tauri.localhost` permission popups on startup.
+
+### Removed
+- **Retired Python Backend & 3.1 GB `.venv` Runtime:** Eliminated the entire `python/` directory and Python virtual environment dependency. Virgo Studio v2 is now 100% pure Rust + React/TypeScript (MIT).
+
+---
+
 ## [2.0.0-alpha.1] - 2026-12-04
 
 ### Added

@@ -26,6 +26,7 @@ import { useDawStore } from '../store/useDawStore';
 import { usePlaybackStore } from '../store/usePlaybackStore';
 import { audioEngine } from '../audio/AudioEngine';
 import { NOTE_NAMES, SCALE_LABELS } from '../audio/musicTheory';
+import { virgoBridge } from '../ipc/virgoBridge';
 import { HelpTip } from './HelpTip';
 import { useI18n } from '../data/i18n';
 
@@ -74,6 +75,7 @@ export const TransportBar: React.FC = () => {
   const currentBeat = usePlaybackStore((s) => s.currentBeat);
   const countInBeats = usePlaybackStore((s) => s.countInBeats);
   const meters = usePlaybackStore((s) => s.meters);
+  const underruns = usePlaybackStore((s) => s.underruns);
   const { lang, t } = useI18n();
   const isTr = lang === 'tr';
 
@@ -102,7 +104,7 @@ export const TransportBar: React.FC = () => {
       project?.tracks.find((tr) => tr.type === 'midi' || tr.type === 'sf2') ||
       null;
 
-    // 1. Web MIDI (USB MIDI keyboards work automatically!)
+    // 1. Web MIDI fallback (only outside Tauri desktop; desktop uses native Rust WinMM MIDI!)
     let midiAccess: any = null;
     const onMidiMessage = (ev: any) => {
       const [status, note, velocity] = ev.data || [];
@@ -111,7 +113,7 @@ export const TransportBar: React.FC = () => {
         if (trk) void audioEngine.previewNote(trk, note, velocity, 0.55);
       }
     };
-    if (typeof navigator !== 'undefined' && typeof (navigator as any).requestMIDIAccess === 'function') {
+    if (!virgoBridge.isDesktop() && typeof navigator !== 'undefined' && typeof (navigator as any).requestMIDIAccess === 'function') {
       (navigator as any)
         .requestMIDIAccess()
         .then((access: any) => {
@@ -507,9 +509,11 @@ export const TransportBar: React.FC = () => {
                     />
                   </div>
                 </div>
-                <div className="hidden xl:block font-mono text-[10px] text-slate-200 w-14 text-right leading-tight">
+                <div className="hidden xl:block font-mono text-[10px] text-slate-200 w-16 text-right leading-tight">
                   <div className="text-[var(--v-primary-yellow)]">{lufsText} LUFS</div>
-                  <div className="text-[9px] text-[var(--v-muted)]">CPU {meters.cpuLoadPct}%</div>
+                  <div className={`text-[9px] ${underruns > 0 ? 'text-amber-300' : 'text-[var(--v-muted)]'}`}>
+                    CPU {Math.round(meters.cpuLoadPct)}%{underruns > 0 ? ` · ${underruns}!` : ''}
+                  </div>
                 </div>
               </>
             )}

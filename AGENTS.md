@@ -1,6 +1,6 @@
 # AGENTS.md — AI Agent Handbook for Virgo Studio
 
-**Virgo Studio v2 (`2.0.0-alpha.1`)** is an MIT-licensed, **agent-native desktop Digital Audio Workstation (DAW)** for Windows powered by a **pure-Rust core + Tauri v2 native shell**, split-folder live projects (`MySong.virgo/`), SQLite WAL history, and a local Windows **named-pipe MCP server** (`virgo-cli mcp --attach`).
+**Virgo Studio v2 (`2.0.0-alpha.3`)** is a **100% MIT, zero-Python**, **agent-native desktop Digital Audio Workstation (DAW)** for Windows powered by a **pure-Rust WASAPI Shared/Exclusive audio core + pure-Rust DiffSinger ONNX vocal engine (`ort` v2) + Tauri v2 native shell**, split-folder live projects (`MySong.virgo/`), SQLite WAL history, and a local Windows **named-pipe MCP server** (`virgo-cli mcp --attach`).
 
 This handbook is written so any AI agent (**Antigravity, Claude Code, Codex, Cursor**, etc.) can accurately **explain**, **install**, **test**, **extend**, and **co-produce music in** Virgo Studio with minimal back-and-forth.
 
@@ -23,12 +23,11 @@ When a user sends you this repository URL and asks what Virgo Studio is:
 When a user asks you to download, set up, and test Virgo Studio:
 
 ### Step A — Check Prerequisites
-Verify `git`, `cargo` (stable MSVC Rust toolchain), `node` (v18+), and `python` (3.11+, transitional until Phase 3) are on `PATH`. If any are missing, install via `winget`:
+Verify `git`, `cargo` (stable MSVC Rust toolchain), and `node` (v18+) are on `PATH` (zero Python needed!). If any are missing, install via `winget`:
 ```powershell
 winget install Git.Git
 winget install Rustlang.Rustup
 winget install OpenJS.NodeJS.LTS
-winget install Python.Python.3.12
 ```
 
 ### Step B — Clone & Run One-Command Installer (Headless)
@@ -51,7 +50,7 @@ Before telling the user setup is complete, confirm all of the following:
    cargo test --workspace
    npm.cmd run typecheck
    ```
-3. Run `.\app\virgo-cli.exe --version` and confirm it reports `2.0.0-alpha.1` (or newer).
+3. Run `.\app\virgo-cli.exe --version` and confirm it reports `2.0.0-alpha.3` (or newer).
 4. Tell the user how to launch Virgo Studio (Desktop shortcut **Virgo Studio** or `.\app\Virgo Studio.exe`).
 
 ---
@@ -106,7 +105,7 @@ Instead of registering 35+ separate tool schemas, `virgo-cli mcp --attach` expos
 - **Clips, Linked Patterns & MIDI:** `clip.add`, `clip.update`, `clip.delete`, `clip.make_unique`, `midi.write_notes`, `midi.clear_region`, `midi.generate_chords`, `midi.humanize`, `drums.set_pattern`
 - **Mixing, FX & Automation:** `mixer.set_channel`, `fx.upsert`, `fx.remove`, `automation.set_curve`
 - **Permissions & Markdown Vault:** `permissions.set_mode`, `vault.connect`, `vault.search`, `vault.save_recipe`
-- **Custom Assets & Vocals:** Safe confined asset loading (`virgo-session::assets`) plus transitional Phase 1 DSP/DiffSinger synthesis (`python/dsp_worker.py` stdin/stdout — retired into pure-Rust `virgo-audio` & `virgo-vocals` in Phases 2–3).
+- **Custom Assets, DSP & Pure-Rust DiffSinger Vocals:** Safe confined asset loading (`virgo-session::assets`), pure-Rust WASAPI audio + BS.1770 Mix Doctor + WAV/FLAC/MP3/`.mid`/`.dawproject` exports (`virgo-dsp`, `virgo-media`, `virgo-engine`), and pure-Rust DiffSinger ONNX synthesis + 1-click Harmony Stacks (`virgo-vocals` via `ort` v2 — zero Python!).
 
 ---
 

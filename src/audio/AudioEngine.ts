@@ -65,7 +65,7 @@ function encodeWav16(left: Float32Array, right: Float32Array, sampleRate: number
   return new Blob([buffer], { type: 'audio/wav' });
 }
 
-class AetherAudioEngine {
+class VirgoAudioEngine {
   private ctx: AudioContext | null = null;
   private workletsLoaded = false;
   private project: ProjectState | null = null;
@@ -520,6 +520,26 @@ class AetherAudioEngine {
   // --- Live Audition for Piano Roll & Drum Pads ---
 
   public async previewNote(track: Track, pitch: number, velocity = 105, durationSec = 0.45) {
+    if (virgoBridge.isDesktop()) {
+      try {
+        await virgoBridge.audioLiveMidi({
+          kind: 'note_on',
+          track_id: track.id,
+          pitch,
+          velocity,
+        });
+        window.setTimeout(() => {
+          void virgoBridge.audioLiveMidi({
+            kind: 'note_off',
+            track_id: track.id,
+            pitch,
+          }).catch(() => {});
+        }, Math.max(80, Math.round(durationSec * 1000)));
+        return;
+      } catch {
+        // Fallback to Web Audio if native audio engine is unavailable
+      }
+    }
     const ctx = await this.ensureContext();
     if (this.project) this.syncProject(this.project);
     const g = this.ensureTrackGraph(track);
@@ -1164,4 +1184,4 @@ class AetherAudioEngine {
   }
 }
 
-export const audioEngine = new AetherAudioEngine();
+export const audioEngine = new VirgoAudioEngine();

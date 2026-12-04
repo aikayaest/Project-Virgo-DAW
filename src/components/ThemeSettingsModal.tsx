@@ -16,7 +16,13 @@ import {
   X,
 } from 'lucide-react';
 import { useDawStore, VirgoThemeId } from '../store/useDawStore';
-import { virgoBridge } from '../ipc/virgoBridge';
+import {
+  NativeAudioDeviceInfo,
+  NativeAudioStatus,
+  NativeMidiPortInfo,
+  virgoBridge,
+} from '../ipc/virgoBridge';
+import { usePlaybackStore } from '../store/usePlaybackStore';
 import { audioEngine } from '../audio/AudioEngine';
 import { NOTE_NAMES, SCALE_LABELS } from '../audio/musicTheory';
 import { AppLanguage, useI18n } from '../data/i18n';
@@ -100,7 +106,19 @@ export const ThemeSettingsModal: React.FC = () => {
   const [micRawMode, setMicRawMode] = useState<boolean>(() => audioEngine.getAudioPreferences().micRawMode);
   const [deviceStatus, setDeviceStatus] = useState<string>('');
   const [needsMicPerm, setNeedsMicPerm] = useState<boolean>(false);
-  const [appVersion, setAppVersion] = useState<string>('1.11.2');
+  const [nativeOutputs, setNativeOutputs] = useState<NativeAudioDeviceInfo[]>([]);
+  const [nativeInputs, setNativeInputs] = useState<NativeAudioDeviceInfo[]>([]);
+  const [nativeMidiInputs, setNativeMidiInputs] = useState<NativeMidiPortInfo[]>([]);
+  const [nativeStatus, setNativeStatus] = useState<NativeAudioStatus | null>(null);
+  const [driverMode, setDriverMode] = useState<'wasapi_shared' | 'wasapi_exclusive'>('wasapi_shared');
+  const [nativeOutputId, setNativeOutputId] = useState<string>('');
+  const [nativeInputId, setNativeInputId] = useState<string>('');
+  const [nativeMidiPort, setNativeMidiPort] = useState<string>('');
+  const [nativeSampleRate, setNativeSampleRate] = useState<number>(48000);
+  const [nativeBufferFrames, setNativeBufferFrames] = useState<number>(256);
+  const [appVersion, setAppVersion] = useState<string>('2.0.0-alpha.3');
+  const liveUnderruns = usePlaybackStore((s) => s.underruns);
+  const liveCpuPct = usePlaybackStore((s) => s.meters.cpuLoadPct);
   const [updateCheck, setUpdateCheck] = useState<{
     checking: boolean;
     latestVersion?: string;
@@ -184,8 +202,29 @@ export const ThemeSettingsModal: React.FC = () => {
   const [autoSave, setAutoSave] = useState<boolean>(() => useDawStore.getState().autosaveEnabled);
 
   const refreshDevices = async (requestPermission = false) => {
+    if (virgoBridge.isDesktop()) {
+      try {
+        const nat = await virgoBridge.audioListDevices();
+        setNativeOutputs(nat.outputs || []);
+        setNativeInputs(nat.inputs || []);
+        setNativeMidiInputs(nat.midi_inputs || []);
+        if (nat.status) {
+          setNativeStatus(nat.status);
+          setDriverMode(nat.status.driver_mode || 'wasapi_shared');
+          setNativeOutputId(nat.status.output_device_id || '');
+          setNativeInputId(nat.status.input_device_id || '');
+          setNativeMidiPort(nat.status.midi_input_port || '');
+          setNativeSampleRate(nat.status.sample_rate || 48000);
+          setNativeBufferFrames(nat.status.buffer_frames || 256);
+        }
+        setDeviceStatus(
+          `Native WASAPI: ${nat.outputs.length} output(s), ${nat.inputs.length} input(s), ${nat.midi_inputs.length} MIDI port(s).`
+        );
+      } catch {
+        // fallback to browser enumeration below
+      }
+    }
     if (!navigator.mediaDevices?.enumerateDevices) {
-      setDeviceStatus('Audio device enumeration is unavailable in this environment.');
       return;
     }
     try {
@@ -200,9 +239,43 @@ export const ThemeSettingsModal: React.FC = () => {
       setInputs(ins);
       const missingLabels = [...outs, ...ins].some((d) => !d.label);
       setNeedsMicPerm(missingLabels);
-      setDeviceStatus(`Found ${outs.length} output(s) and ${ins.length} microphone(s).`);
+      if (!virgoBridge.isDesktop()) {
+        setDeviceStatus(`Found ${outs.length} output(s) and ${ins.length} microphone(s).`);
+      }
     } catch (err: any) {
-      setDeviceStatus(err?.message || 'Could not enumerate audio devices.');
+      if (!virgoBridge.isDesktop()) {
+        setDeviceStatus(err?.message || 'Could not enumerate audio devices.');
+      }
+    }
+  };
+
+  const applyNativeAudioConfig = async (patch: {
+    driver_mode?: 'wasapi_shared' | 'wasapi_exclusive';
+    output_device_id?: string | null;
+    input_device_id?: string | null;
+    midi_input_port?: string | null;
+    sample_rate?: number;
+    buffer_frames?: number;
+  }) => {
+    if (!virgoBridge.isDesktop()) return;
+    try {
+      const nextStatus = await virgoBridge.audioConfigure({
+        driver_mode: patch.driver_mode ?? driverMode,
+        output_device_id: patch.output_device_id !== undefined ? patch.output_device_id : (nativeOutputId || null),
+        input_device_id: patch.input_device_id !== undefined ? patch.input_device_id : (nativeInputId || null),
+        midi_input_port: patch.midi_input_port !== undefined ? patch.midi_input_port : (nativeMidiPort || null),
+        sample_rate: patch.sample_rate ?? nativeSampleRate,
+        buffer_frames: patch.buffer_frames ?? nativeBufferFrames,
+      });
+      setNativeStatus(nextStatus);
+      setDriverMode(nextStatus.driver_mode);
+      setNativeSampleRate(nextStatus.sample_rate);
+      setNativeBufferFrames(nextStatus.buffer_frames);
+      setDeviceStatus(`Applied ${nextStatus.backend_label} (${nextStatus.sample_rate} Hz / ${nextStatus.buffer_frames} samples).`);
+      notify(`Audio engine updated: ${nextStatus.backend_label}`, 'ui');
+    } catch (err: any) {
+      setDeviceStatus(`Audio engine config failed: ${err?.message || err}`);
+      notify(`Audio engine config failed: ${err?.message || err}`, 'error');
     }
   };
 
@@ -492,6 +565,134 @@ export const ThemeSettingsModal: React.FC = () => {
                 </label>
               </div>
 
+              {/* Native Pure-Rust WASAPI & WinMM MIDI Controls */}
+              {virgoBridge.isDesktop() && (
+                <div className="p-3.5 rounded-md virgo-bg border border-emerald-500/35 space-y-3">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="font-semibold text-emerald-300 flex items-center gap-2">
+                      <Sparkles className="w-4 h-4" />
+                      Pure-Rust WASAPI Audio Core &amp; Native MIDI
+                    </div>
+                    <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-200 border border-emerald-500/30">
+                      {nativeStatus?.backend_label || 'WASAPI Ready'} · 100% MIT
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <div>
+                      <div className="text-[10.5px] text-[var(--v-muted)] mb-1">Windows Audio Driver</div>
+                      <select
+                        value={driverMode}
+                        onChange={(e) => {
+                          const mode = e.target.value as 'wasapi_shared' | 'wasapi_exclusive';
+                          setDriverMode(mode);
+                          void applyNativeAudioConfig({ driver_mode: mode });
+                        }}
+                        className="studio-input w-full py-1.5 text-xs"
+                      >
+                        <option value="wasapi_shared">WASAPI Shared (Compatible)</option>
+                        <option value="wasapi_exclusive">WASAPI Exclusive (Ultra-Low Latency)</option>
+                      </select>
+                    </div>
+                    <div>
+                      <div className="text-[10.5px] text-[var(--v-muted)] mb-1">Sample Rate</div>
+                      <select
+                        value={nativeSampleRate}
+                        onChange={(e) => {
+                          const sr = Number(e.target.value);
+                          setNativeSampleRate(sr);
+                          void applyNativeAudioConfig({ sample_rate: sr });
+                        }}
+                        className="studio-input w-full py-1.5 text-xs"
+                      >
+                        <option value={44100}>44,100 Hz</option>
+                        <option value={48000}>48,000 Hz (Studio Standard)</option>
+                      </select>
+                    </div>
+                    <div>
+                      <div className="text-[10.5px] text-[var(--v-muted)] mb-1">Buffer Size</div>
+                      <select
+                        value={nativeBufferFrames}
+                        onChange={(e) => {
+                          const buf = Number(e.target.value);
+                          setNativeBufferFrames(buf);
+                          void applyNativeAudioConfig({ buffer_frames: buf });
+                        }}
+                        className="studio-input w-full py-1.5 text-xs"
+                      >
+                        <option value={64}>64 samples (~1.3 ms)</option>
+                        <option value={128}>128 samples (~2.7 ms)</option>
+                        <option value={256}>256 samples (~5.3 ms · Recommended)</option>
+                        <option value={512}>512 samples (~10.7 ms)</option>
+                        <option value={1024}>1024 samples (~21.3 ms)</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <div className="text-[10.5px] text-[var(--v-muted)] mb-1">WASAPI Output Endpoint</div>
+                      <select
+                        value={nativeOutputId}
+                        onChange={(e) => {
+                          setNativeOutputId(e.target.value);
+                          void applyNativeAudioConfig({ output_device_id: e.target.value || null });
+                        }}
+                        className="studio-input w-full py-1.5 text-xs"
+                      >
+                        <option value="">System Default WASAPI Output</option>
+                        {nativeOutputs.map((d) => (
+                          <option key={d.id} value={d.id}>
+                            {d.name}{d.is_default ? ' (Default)' : ''}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <div className="text-[10.5px] text-[var(--v-muted)] mb-1">Native MIDI Input (WinMM)</div>
+                      <select
+                        value={nativeMidiPort}
+                        onChange={(e) => {
+                          setNativeMidiPort(e.target.value);
+                          void applyNativeAudioConfig({ midi_input_port: e.target.value || null });
+                        }}
+                        className="studio-input w-full py-1.5 text-xs"
+                      >
+                        <option value="">
+                          {nativeMidiInputs.length > 0 ? 'Auto-Connect First MIDI Keyboard' : 'No Hardware MIDI Keyboard Detected'}
+                        </option>
+                        {nativeMidiInputs.map((m) => (
+                          <option key={`${m.index}-${m.name}`} value={m.name}>
+                            {m.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  {nativeInputs.length > 0 && (
+                    <div>
+                      <div className="text-[10.5px] text-[var(--v-muted)] mb-1">WASAPI Capture Input (Recording)</div>
+                      <select
+                        value={nativeInputId}
+                        onChange={(e) => {
+                          setNativeInputId(e.target.value);
+                          void applyNativeAudioConfig({ input_device_id: e.target.value || null });
+                        }}
+                        className="studio-input w-full py-1.5 text-xs"
+                      >
+                        <option value="">System Default Capture Microphone</option>
+                        {nativeInputs.map((d) => (
+                          <option key={d.id} value={d.id}>
+                            {d.name}{d.is_default ? ' (Default)' : ''}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* Latency & Engine Diagnostics */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="p-3.5 rounded-md virgo-bg border border-[var(--v-border)] space-y-2">
@@ -512,17 +713,19 @@ export const ThemeSettingsModal: React.FC = () => {
                     Engine Diagnostics
                   </div>
                   <div className="flex justify-between text-[var(--v-muted)]">
-                    <span>State:</span>
-                    <span className="text-emerald-300">{diag.state}</span>
+                    <span>Driver / State:</span>
+                    <span className="text-emerald-300">{nativeStatus?.backend_label || diag.state}</span>
                   </div>
                   <div className="flex justify-between text-[var(--v-muted)]">
-                    <span>Sample Rate:</span>
-                    <span className="text-slate-200">{diag.sampleRate} Hz</span>
-                  </div>
-                  <div className="flex justify-between text-[var(--v-muted)]">
-                    <span>Base Latency:</span>
+                    <span>Sample Rate / Buffer:</span>
                     <span className="text-slate-200">
-                      {diag.baseLatencyMs !== null ? `${diag.baseLatencyMs} ms` : 'Auto'}
+                      {nativeStatus ? `${nativeStatus.sample_rate} Hz / ${nativeStatus.buffer_frames} smp` : `${diag.sampleRate} Hz`}
+                    </span>
+                  </div>
+                  <div className="flex justify-between text-[var(--v-muted)]">
+                    <span>DSP Load / Underruns:</span>
+                    <span className={liveUnderruns > 0 ? 'text-amber-300' : 'text-emerald-300'}>
+                      {liveCpuPct.toFixed(1)}% · {liveUnderruns} underrun(s)
                     </span>
                   </div>
                 </div>

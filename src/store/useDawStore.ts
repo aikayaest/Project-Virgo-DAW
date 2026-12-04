@@ -334,6 +334,32 @@ export const useDawStore = create<DawStore>((set, get) => ({
       virgoBridge.onMcpConsentRequest((req) => {
         set({ mcpPendingClient: req });
       });
+
+      virgoBridge.onNativeMeters((m) => {
+        const pb = usePlaybackStore.getState();
+        pb.setNativeTelemetry({
+          underruns: m.underruns,
+          sampleRate: m.sample_rate,
+          bufferFrames: m.buffer_frames,
+          nativeEngineActive: true,
+        });
+        if (m.playing || m.recording || m.count_in_beats > 0) {
+          pb.setPlayhead(m.beat_pos, m.count_in_beats);
+        }
+        const rmsL = m.master_peak_l * 0.707;
+        const rmsR = m.master_peak_r * 0.707;
+        const rmsAvg = Math.max(1e-5, (rmsL + rmsR) * 0.5);
+        pb.setMeters({
+          masterPeakL: m.master_peak_l,
+          masterPeakR: m.master_peak_r,
+          masterRmsL: rmsL,
+          masterRmsR: rmsR,
+          masterLufs: Math.max(-70, 20 * Math.log10(rmsAvg) - 0.691),
+          correlation: 1,
+          trackPeaks: m.track_peaks || {},
+          cpuLoadPct: m.cpu_load_pct,
+        });
+      });
     }
   },
 
@@ -477,8 +503,17 @@ export const useDawStore = create<DawStore>((set, get) => ({
   play: async () => {
     const proj = get().project;
     if (!proj) return;
-    audioEngine.syncProject(proj);
     const curBeat = usePlaybackStore.getState().currentBeat;
+    if (virgoBridge.isDesktop()) {
+      try {
+        await virgoBridge.audioPlay(curBeat);
+        set({ isPlaying: true });
+        return;
+      } catch {
+        // Fallback to Web Audio preview if native WASAPI stream is unavailable
+      }
+    }
+    audioEngine.syncProject(proj);
     const res = await audioEngine.play(curBeat);
     set({ isPlaying: true });
     if (res.missingAssets > 0) {
@@ -489,11 +524,17 @@ export const useDawStore = create<DawStore>((set, get) => ({
   },
 
   pause: () => {
+    if (virgoBridge.isDesktop()) {
+      void virgoBridge.audioPause().catch(() => {});
+    }
     audioEngine.pause();
     set({ isPlaying: false });
   },
 
   stop: () => {
+    if (virgoBridge.isDesktop()) {
+      void virgoBridge.audioStop().catch(() => {});
+    }
     audioEngine.stop();
     const proj = get().project;
     const startB = proj?.transport.loop_enabled ? proj.transport.loop_start_beat : 0;
@@ -502,8 +543,12 @@ export const useDawStore = create<DawStore>((set, get) => ({
   },
 
   seek: (beat) => {
-    audioEngine.setPlayhead(beat);
-    usePlaybackStore.getState().setPlayhead(Math.max(0, beat), 0);
+    const clamped = Math.max(0, beat);
+    if (virgoBridge.isDesktop()) {
+      void virgoBridge.audioSeek(clamped).catch(() => {});
+    }
+    audioEngine.setPlayhead(clamped);
+    usePlaybackStore.getState().setPlayhead(clamped, 0);
   },
 
   setMicNoiseCancel: (v) => {

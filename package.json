@@ -1,8 +1,8 @@
 {
   "name": "virgo-daw",
-  "version": "2.0.0-alpha.1",
+  "version": "2.0.0-alpha.3",
   "license": "MIT",
-  "description": "Virgo Studio v2 - Pure-Rust & Tauri v2 Agent-Native Desktop DAW with Split-Folder Live Projects, Unified Transactional Command Engine, Named-Pipe MCP, and Local Neural Singing",
+  "description": "Virgo Studio v2 - 100% Pure-Rust & Tauri v2 Agent-Native Desktop DAW with WASAPI Shared/Exclusive Audio, DiffSinger ONNX Neural Singing (Zero Python), Split-Folder Projects & Named-Pipe MCP",
   "scripts": {
     "dev:vite": "vite",
     "dev": "vite",
@@ -11,8 +11,7 @@
     "build": "npm run build:renderer && cargo build --release -p virgo-desktop -p virgo-cli",
     "typecheck": "tsc --noEmit",
     "test:rust": "cargo test --workspace",
-    "test:python": ".venv\\Scripts\\python.exe -m pytest tests -v",
-    "setup:extras": ".venv\\Scripts\\python.exe scripts\\download_extras.py"
+    "clippy": "cargo clippy --workspace --all-targets -- -D warnings"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.9.0",

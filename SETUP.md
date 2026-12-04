@@ -6,14 +6,13 @@ Everything you need to install, customize, update, and troubleshoot **Virgo Stud
 
 ## 1. Prerequisites (Windows 10 / 11 64-bit)
 
-Make sure these tools are installed and available in your `PATH`:
+Make sure these three tools are installed and available in your `PATH` (zero Python needed!):
 
 | Tool | Minimum Version | Quick Install (`winget`) |
 | --- | --- | --- |
 | **Git** | Any recent | `winget install Git.Git` |
 | **Rust (MSVC)** | Stable (`1.85+`) | `winget install Rustlang.Rustup` |
 | **Node.js** | 18+ (LTS recommended) | `winget install OpenJS.NodeJS.LTS` |
-| **Python** *(transitional)* | 3.11+ (3.12 recommended) | `winget install Python.Python.3.12` |
 
 > **Tip:** After installing via `winget`, open a fresh PowerShell window so the updated `PATH` takes effect.
 
@@ -30,15 +29,10 @@ powershell -ExecutionPolicy Bypass -File .\setup.ps1
 ```
 
 ### What `setup.ps1` Does Automatically
-1. Verifies Node.js, Rust (`cargo`), and transitional Python are available.
-2. Creates a local Python virtual environment (`.venv`) and installs transitional DSP/DiffSinger requirements (`python/requirements.txt`, with automatic CUDA/CPU fallback).
-3. Installs frontend React/Tauri API packages (`npm.cmd install`).
-4. Runs `scripts/download_extras.py` to:
-   - Synthesize **8 starter WAV drum kits** and the starter GM SoundFont locally.
-   - Download the optional **CHiAKi Neural DiffSinger voicebank** (~490 MB) from Hugging Face (`chiakic/chiaki-diffsinger`) into `assets/voicebanks/Chiaki/`.
-   - Fetch or build starter CC0 **Versilian Studios Orchestral SoundFonts**.
-5. Builds the Vite frontend (`npm.cmd run build:renderer`) and compiles the pure-Rust + Tauri v2 binaries (`virgo-studio.exe` and `virgo-cli.exe`).
-6. Packages the native taskbar-pinnable `app\Virgo Studio.exe` + `app\virgo-cli.exe` and creates a **Virgo Studio** Desktop shortcut.
+1. Verifies Node.js and Rust (`cargo`) are available (zero Python or `.venv` required!).
+2. Installs frontend React 19 / Tauri v2 API packages (`npm.cmd install`).
+3. Builds the Vite frontend (`npm.cmd run build:renderer`) and compiles the 100% pure-Rust + Tauri v2 binaries (`Virgo Studio.exe` and `virgo-cli.exe`).
+4. Packages `app\Virgo Studio.exe`, `app\virgo-cli.exe`, any optional MIT `onnxruntime.dll` from `runtime\onnxruntime\`, and creates a **Virgo Studio** Desktop shortcut.
 
 ### Setup Flags
 

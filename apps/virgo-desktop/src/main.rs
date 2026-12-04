@@ -1,35 +1,69 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-//! Virgo Studio v2 Desktop Application (Tauri v2 Native Shell + Pure-Rust Session Core).
+//! Virgo Studio v2 Desktop Application (100% Pure Rust + Tauri v2, Zero Python, Zero Electron).
 //!
-//! Zero Electron, zero unauthenticated localhost HTTP/WebSocket ports, real SQLite WAL
-//! autosave, Windows Credential Manager secrets, and local named-pipe MCP live attach.
+//! Powered by:
+//! - `virgo-engine`: Windows WASAPI Shared/Exclusive real-time audio, lock-free `rtrb` bridge,
+//!   atomic 60 Hz `MeterBank`, native WinMM MIDI input (`midir`), and 24-bit WAV disk recorder.
+//! - `virgo-dsp` & `virgo-media`: Unified live = offline `GraphRenderer`, PolyBLEP 23-archetype
+//!   synth, `rustysynth` SF2, WSOLA stretch, FX + sidechain + PDC, Auto-Tune / Voice Changer /
+//!   Wiener denoiser, BS.1770 LUFS + Mix Doctor, WAV/FLAC/320k MP3/`.mid`/`.dawproject`, ElevenLabs.
+//! - `virgo-vocals`: Pure-Rust DiffSinger ONNX (`ort` v2 CUDA/DirectML/CPU), multi-voicebank
+//!   manager, SHA-256 phrase cache, and 1-click diatonic Harmony / SATB Choir Stack generator.
 
 use interprocess::local_socket::traits::ListenerExt as _;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 use tauri::webview::{PermissionKind, PermissionResponse, WebviewWindowBuilder};
 use tauri::{AppHandle, Emitter, State};
+use virgo_dsp::{Sf2Cache, compute_and_apply_mix_fixes, process_vocal_audio};
+use virgo_engine::{
+    AudioEngine, AudioEngineConfig, DriverMode, EngineStatus, LiveMidiEvent,
+};
 use virgo_mcp::{bind_pipe_listener, pipe_identifier, serve_single_connection};
+use virgo_media::{
+    AudioExportOptions, ElevenLabsTtsRequest, GraphRenderer, OfflineRenderOptions, WavBitDepth,
+    bounce_midi_clip_to_wav, compute_waveform_peaks, decode_audio_file, export_daw_package,
+    export_project_audio, import_audio_bytes_to_project, list_elevenlabs_voices,
+    render_project_offline, synthesize_elevenlabs_tts, write_wav,
+};
+use virgo_model::{
+    AutoTuneConfig, Clip, MidiNote, ProjectState, Track, VocalChainConfig, VoiceChangerConfig,
+    new_id,
+};
 use virgo_project::{ProjectWatcher, confine_path};
 use virgo_session::{
     CommandError, CommandRequest, CommandResponse, CommandSource, ErrorCode, Session, assets, vault,
+};
+use virgo_vocals::{
+    DiffSingerEngine, HarmonyPreset, SingingNoteEvent, VoiceSynthesisOptions,
+    generate_harmony_stack, write_stereo_wav_f32,
 };
 
 const KEYRING_SERVICE: &str = "com.virgostudio.app";
 const KEYRING_ELEVENLABS_USER: &str = "elevenlabs_api_key";
 
+struct ActiveRecording {
+    track_id: String,
+    wav_path: PathBuf,
+    start_beat: f64,
+}
+
 struct DesktopState {
     workspace_root: PathBuf,
     session: Arc<Mutex<Session>>,
+    audio_engine: Arc<AudioEngine>,
+    sf2_cache: Arc<Sf2Cache>,
+    vocals_engine: Arc<DiffSingerEngine>,
+    track_id_order: Arc<Mutex<Vec<String>>>,
+    active_recording: Arc<Mutex<Option<ActiveRecording>>>,
     approved_mcp_clients: Arc<Mutex<HashSet<String>>>,
     pending_mcp_clients: Arc<Mutex<HashSet<String>>>,
 }
@@ -41,20 +75,39 @@ fn resolve_workspace_root() -> PathBuf {
             return p;
         }
     }
-    if let Ok(exe) = std::env::current_exe() {
-        // Case 1: Installed under `<root>/app/Virgo Studio.exe`
-        if let Some(app_dir) = exe.parent() {
-            if let Some(parent) = app_dir.parent()
-                && (parent.join("assets").is_dir() || parent.join("projects").is_dir()) {
-                    return parent.to_path_buf();
-                }
-            // Case 2: Binary placed directly inside `<root>/Virgo Studio.exe`
-            if app_dir.join("assets").is_dir() || app_dir.join("projects").is_dir() {
-                return app_dir.to_path_buf();
-            }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(app_dir) = exe.parent()
+    {
+        if let Some(parent) = app_dir.parent()
+            && (parent.join("assets").is_dir() || parent.join("projects").is_dir())
+        {
+            return parent.to_path_buf();
+        }
+        if app_dir.join("assets").is_dir() || app_dir.join("projects").is_dir() {
+            return app_dir.to_path_buf();
         }
     }
     std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+}
+
+fn sync_audio_graph(
+    workspace_root: &Path,
+    audio_engine: &AudioEngine,
+    sf2_cache: &Sf2Cache,
+    track_id_order: &Mutex<Vec<String>>,
+    project: &ProjectState,
+    project_dir: &Path,
+) {
+    let status = audio_engine.status();
+    let sr = status.sample_rate.max(44_100);
+    let graph = GraphRenderer::compile(project, project_dir, workspace_root, sr, Some(sf2_cache));
+    let ids = graph.track_ids();
+    if let Ok(mut guard) = track_id_order.lock() {
+        *guard = ids;
+    }
+    let _ = audio_engine.apply_project_transport(&project.transport);
+    let _ = audio_engine.swap_processor(Box::new(graph));
+    let _ = audio_engine.reclaim_garbage();
 }
 
 fn emit_state_sync(app: &AppHandle, sess: &Session, source: &str, summary: &str) {
@@ -72,6 +125,76 @@ fn emit_state_sync(app: &AppHandle, sess: &Session, source: &str, summary: &str)
         "project": sess.project()
     });
     let _ = app.emit("virgo:state-sync", payload);
+}
+
+fn commit_project_replace(
+    app: &AppHandle,
+    state: &DesktopState,
+    updated: ProjectState,
+    summary: &str,
+) -> Result<(), String> {
+    let updated_val = serde_json::to_value(&updated).map_err(|e| e.to_string())?;
+    let mut params = Map::new();
+    params.insert("project".into(), updated_val);
+    params.insert("push_undo".into(), Value::Bool(true));
+    params.insert("summary".into(), Value::String(summary.to_string()));
+    let (proj_clone, proj_dir) = {
+        let mut sess = state
+            .session
+            .lock()
+            .map_err(|_| "Session lock poisoned".to_string())?;
+        sess.execute(
+            CommandRequest {
+                id: "project.replace".into(),
+                params,
+                expected_revision: None,
+                request_id: None,
+            },
+            CommandSource::Ui,
+        )
+        .map_err(|e| e.message)?;
+        emit_state_sync(app, &sess, "ui", summary);
+        (sess.project().clone(), sess.project_dir().to_path_buf())
+    };
+    sync_audio_graph(
+        &state.workspace_root,
+        &state.audio_engine,
+        &state.sf2_cache,
+        &state.track_id_order,
+        &proj_clone,
+        &proj_dir,
+    );
+    Ok(())
+}
+
+fn format_engine_status_json(st: &EngineStatus, engine: &AudioEngine) -> Value {
+    let meters = engine.meter_snapshot();
+    let driver_mode = match st.active_driver_mode {
+        DriverMode::WasapiExclusive => "wasapi_exclusive",
+        DriverMode::WasapiShared => "wasapi_shared",
+    };
+    let backend_label = if !st.running {
+        "WASAPI Idle (No Output)".to_string()
+    } else if st.active_driver_mode == DriverMode::WasapiExclusive {
+        "WASAPI Exclusive (Low Latency)".to_string()
+    } else if st.fell_back_to_shared {
+        "WASAPI Shared (Exclusive Fallback)".to_string()
+    } else {
+        "WASAPI Shared".to_string()
+    };
+    json!({
+        "driver_mode": driver_mode,
+        "output_device_id": st.output_device_id,
+        "input_device_id": st.input_device_id,
+        "midi_input_port": st.connected_midi_port.as_ref().map(|p| p.name.clone()),
+        "sample_rate": st.sample_rate,
+        "buffer_frames": st.buffer_frames,
+        "playing": meters.playing,
+        "recording": st.recording || meters.recording,
+        "cpu_load_pct": meters.cpu_load_pct,
+        "underruns": meters.underruns,
+        "backend_label": backend_label
+    })
 }
 
 #[tauri::command]
@@ -99,12 +222,23 @@ fn virgo_execute(
     state: State<'_, DesktopState>,
     request: CommandRequest,
 ) -> Result<CommandResponse, CommandError> {
-    let mut sess = state
-        .session
-        .lock()
-        .map_err(|_| CommandError::new(ErrorCode::InternalError, "Session lock poisoned"))?;
-    let resp = sess.execute(request, CommandSource::Ui)?;
-    emit_state_sync(&app, &sess, "ui", &resp.summary);
+    let (resp, proj_clone, proj_dir) = {
+        let mut sess = state
+            .session
+            .lock()
+            .map_err(|_| CommandError::new(ErrorCode::InternalError, "Session lock poisoned"))?;
+        let resp = sess.execute(request, CommandSource::Ui)?;
+        emit_state_sync(&app, &sess, "ui", &resp.summary);
+        (resp, sess.project().clone(), sess.project_dir().to_path_buf())
+    };
+    sync_audio_graph(
+        &state.workspace_root,
+        &state.audio_engine,
+        &state.sf2_cache,
+        &state.track_id_order,
+        &proj_clone,
+        &proj_dir,
+    );
     Ok(resp)
 }
 
@@ -123,7 +257,11 @@ fn virgo_set_autosave(
         &app,
         &sess,
         "ui",
-        if enabled { "Auto-Save enabled" } else { "Auto-Save paused" },
+        if enabled {
+            "Auto-Save enabled"
+        } else {
+            "Auto-Save paused"
+        },
     );
     Ok(json!({ "autosave_enabled": enabled }))
 }
@@ -213,9 +351,10 @@ fn virgo_import_voicebank(
 
 fn read_elevenlabs_key() -> Option<String> {
     if let Ok(env_k) = std::env::var("ELEVENLABS_API_KEY")
-        && !env_k.trim().is_empty() {
-            return Some(env_k.trim().to_string());
-        }
+        && !env_k.trim().is_empty()
+    {
+        return Some(env_k.trim().to_string());
+    }
     let entry = keyring::Entry::new(KEYRING_SERVICE, KEYRING_ELEVENLABS_USER).ok()?;
     entry.get_password().ok().filter(|s| !s.trim().is_empty())
 }
@@ -299,7 +438,6 @@ fn virgo_mcp_respond_consent(
     json!({ "ok": true, "client_name": client_name, "allowed": allow })
 }
 
-/// Strictly confined OS folder opener (only opens paths inside workspace_root or projects_dir).
 #[tauri::command]
 fn virgo_open_folder(
     state: State<'_, DesktopState>,
@@ -336,7 +474,11 @@ fn virgo_open_folder(
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+        let opener = if cfg!(target_os = "macos") {
+            "open"
+        } else {
+            "xdg-open"
+        };
         Command::new(opener)
             .arg(&safe_path)
             .spawn()
@@ -394,7 +536,8 @@ fn virgo_check_update(state: State<'_, DesktopState>) -> Value {
                     .filter_map(|t| t.get("name").and_then(Value::as_str))
                     .filter(|n| {
                         let s = n.trim_start_matches(['v', 'V']);
-                        s.split('.').count() == 3 && s.chars().all(|c| c.is_ascii_digit() || c == '.')
+                        s.split('.').count() == 3
+                            && s.chars().all(|c| c.is_ascii_digit() || c == '.')
                     })
                     .map(|n| n.trim_start_matches(['v', 'V']).to_string())
                     .collect();
@@ -420,40 +563,316 @@ fn virgo_check_update(state: State<'_, DesktopState>) -> Value {
     })
 }
 
-#[derive(Serialize)]
-struct DspWorkerInput<'a> {
-    action: &'a str,
-    project: &'a virgo_model::ProjectState,
-    project_dir: String,
-    payload: &'a Value,
-    elevenlabs_api_key: Option<String>,
+// ===========================================================================
+// Phase 2: Native Pure-Rust WASAPI Audio Core & WinMM MIDI Commands
+// ===========================================================================
+
+#[tauri::command]
+fn virgo_audio_list_devices(state: State<'_, DesktopState>) -> Result<Value, String> {
+    let all = state.audio_engine.list_devices().unwrap_or_default();
+    let outputs: Vec<_> = all.iter().filter(|d| !d.is_input).cloned().collect();
+    let inputs: Vec<_> = all.iter().filter(|d| d.is_input).cloned().collect();
+    let midi_inputs = state.audio_engine.list_midi_inputs().unwrap_or_default();
+    let st = state.audio_engine.status();
+    Ok(json!({
+        "outputs": outputs,
+        "inputs": inputs,
+        "midi_inputs": midi_inputs,
+        "status": format_engine_status_json(&st, &state.audio_engine)
+    }))
 }
 
-/// Phase 1 transitional one-shot DSP worker bridge (stdin/stdout JSON, zero persistent daemon,
-/// zero TCP port) keeping DiffSinger/Mix Doctor/Export working until Phases 2 & 3 replace them in pure Rust.
+#[derive(Deserialize)]
+struct AudioConfigurePayload {
+    driver_mode: Option<String>,
+    output_device_id: Option<String>,
+    input_device_id: Option<String>,
+    midi_input_port: Option<String>,
+    sample_rate: Option<u32>,
+    buffer_frames: Option<u32>,
+}
+
 #[tauri::command]
-fn virgo_dsp_bridge(
+fn virgo_audio_configure(
+    state: State<'_, DesktopState>,
+    config: AudioConfigurePayload,
+) -> Result<Value, String> {
+    let mut next_cfg: AudioEngineConfig = state.audio_engine.config();
+    if let Some(mode) = config.driver_mode.as_deref() {
+        next_cfg.driver_mode = if mode.eq_ignore_ascii_case("wasapi_exclusive") {
+            DriverMode::WasapiExclusive
+        } else {
+            DriverMode::WasapiShared
+        };
+    }
+    if config.output_device_id.is_some() {
+        next_cfg.output_device_id = config
+            .output_device_id
+            .filter(|s| !s.trim().is_empty() && s != "default");
+    }
+    if config.input_device_id.is_some() {
+        next_cfg.input_device_id = config
+            .input_device_id
+            .filter(|s| !s.trim().is_empty() && s != "default");
+    }
+    if let Some(sr) = config.sample_rate {
+        next_cfg.sample_rate = sr.clamp(44_100, 192_000);
+    }
+    if let Some(buf) = config.buffer_frames {
+        next_cfg.buffer_frames = buf.clamp(64, 2048);
+    }
+
+    let st = state
+        .audio_engine
+        .configure(next_cfg)
+        .map_err(|e| e.to_string())?;
+
+    if let Some(midi_port) = config.midi_input_port {
+        if midi_port.trim().is_empty() {
+            let _ = state.audio_engine.connect_midi_input(None);
+        } else {
+            let _ = state.audio_engine.connect_midi_input(Some(&midi_port));
+        }
+    }
+
+    // Recompile graph at the newly negotiated sample rate
+    if let Ok(sess) = state.session.lock() {
+        sync_audio_graph(
+            &state.workspace_root,
+            &state.audio_engine,
+            &state.sf2_cache,
+            &state.track_id_order,
+            sess.project(),
+            sess.project_dir(),
+        );
+    }
+
+    Ok(format_engine_status_json(&st, &state.audio_engine))
+}
+
+#[tauri::command]
+fn virgo_audio_play(state: State<'_, DesktopState>, start_beat: Option<f64>) -> Result<(), String> {
+    if let Some(b) = start_beat {
+        let _ = state.audio_engine.seek_beat(b);
+    }
+    state.audio_engine.play().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn virgo_audio_pause(state: State<'_, DesktopState>) -> Result<(), String> {
+    state.audio_engine.pause().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn virgo_audio_stop(state: State<'_, DesktopState>) -> Result<(), String> {
+    state.audio_engine.stop().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn virgo_audio_seek(state: State<'_, DesktopState>, beat: f64) -> Result<(), String> {
+    state.audio_engine.seek_beat(beat).map_err(|e| e.to_string())
+}
+
+#[derive(Deserialize)]
+struct LiveMidiPayload {
+    kind: String,
+    track_id: Option<String>,
+    pitch: Option<u8>,
+    velocity: Option<u8>,
+}
+
+#[tauri::command]
+fn virgo_audio_live_midi(
+    state: State<'_, DesktopState>,
+    event: LiveMidiPayload,
+) -> Result<(), String> {
+    let track_index = event.track_id.as_deref().and_then(|tid| {
+        state
+            .track_id_order
+            .lock()
+            .ok()
+            .and_then(|ids| ids.iter().position(|id| id == tid))
+    });
+    let ev = match event.kind.as_str() {
+        "note_on" => LiveMidiEvent::NoteOn {
+            track_index,
+            pitch: event.pitch.unwrap_or(60),
+            velocity: event.velocity.unwrap_or(100),
+        },
+        "note_off" => LiveMidiEvent::NoteOff {
+            track_index,
+            pitch: event.pitch.unwrap_or(60),
+        },
+        _ => LiveMidiEvent::AllNotesOff,
+    };
+    state.audio_engine.send_live_midi(ev).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn virgo_audio_start_recording(
+    state: State<'_, DesktopState>,
+    track_id: String,
+    count_in_bars: u32,
+    latency_ms: f64,
+) -> Result<Value, String> {
+    let proj_dir = state
+        .session
+        .lock()
+        .map(|s| s.project_dir().to_path_buf())
+        .map_err(|_| "Session lock poisoned".to_string())?;
+    let audio_dir = proj_dir.join("assets").join("audio");
+    fs::create_dir_all(&audio_dir).map_err(|e| e.to_string())?;
+    let clip_id = new_id("rec");
+    let wav_path = audio_dir.join(format!("{clip_id}_raw.wav"));
+    let start_beat = state.audio_engine.meter_snapshot().beat_pos;
+
+    state
+        .audio_engine
+        .start_recording(&wav_path, count_in_bars, latency_ms)
+        .map_err(|e| e.to_string())?;
+
+    if let Ok(mut guard) = state.active_recording.lock() {
+        *guard = Some(ActiveRecording {
+            track_id,
+            wav_path: wav_path.clone(),
+            start_beat,
+        });
+    }
+    Ok(json!({ "ok": true, "wav_path": wav_path.to_string_lossy() }))
+}
+
+#[tauri::command]
+fn virgo_audio_stop_recording(
     app: AppHandle,
     state: State<'_, DesktopState>,
-    action: String,
-    payload: Value,
 ) -> Result<Value, String> {
-    let venv_py = state
-        .workspace_root
-        .join(".venv")
-        .join("Scripts")
-        .join("python.exe");
-    let worker_script = state.workspace_root.join("python").join("dsp_worker.py");
-    if !worker_script.is_file() {
-        return Err("Phase 2/3 Rust DSP engine pending and dsp_worker.py not present.".into());
-    }
-    let py_bin = if venv_py.is_file() {
-        venv_py.to_string_lossy().to_string()
-    } else {
-        "py".to_string()
+    let rec_meta = state
+        .active_recording
+        .lock()
+        .map_err(|_| "Recording lock poisoned".to_string())?
+        .take();
+    let rec_res = state
+        .audio_engine
+        .stop_recording()
+        .map_err(|e| e.to_string())?;
+
+    let Some(meta) = rec_meta else {
+        return Ok(json!({ "ok": false, "error": "No active recording" }));
     };
 
-    let (proj_clone, proj_dir) = {
+    let decoded = decode_audio_file(&meta.wav_path).map_err(|e| e.to_string())?;
+    let peaks: Vec<f64> = compute_waveform_peaks(&decoded.left, &decoded.right, 160)
+        .into_iter()
+        .map(f64::from)
+        .collect();
+
+    let mut proj = state
+        .session
+        .lock()
+        .map_err(|_| "Session lock poisoned".to_string())?
+        .project()
+        .clone();
+    let bpm = proj.transport.bpm.clamp(20.0, 300.0);
+    let dur_beats = (decoded.duration_sec() * bpm / 60.0).max(0.25);
+    let rel_path = meta
+        .wav_path
+        .file_name()
+        .map(|n| format!("assets/audio/{}", n.to_string_lossy()))
+        .unwrap_or_else(|| meta.wav_path.to_string_lossy().to_string());
+
+    let clip = Clip {
+        id: new_id("clip"),
+        name: "Recorded Vocal Take".to_string(),
+        clip_type: "audio".to_string(),
+        start_beat: meta.start_beat,
+        duration_beats: dur_beats,
+        raw_audio_path: Some(rel_path),
+        use_processed: false,
+        waveform_peaks: peaks,
+        ..Clip::default()
+    };
+
+    if let Some(trk) = proj.tracks.iter_mut().find(|t| t.id == meta.track_id) {
+        trk.clips.push(clip.clone());
+    }
+    commit_project_replace(&app, &state, proj, &format!("Recorded '{}'", clip.name))?;
+    Ok(json!({
+        "ok": true,
+        "clip": clip,
+        "frames_written": rec_res.frames_written,
+        "duration_sec": rec_res.duration_sec
+    }))
+}
+
+// ===========================================================================
+// Phase 3: Pure-Rust DiffSinger ONNX Vocals & Harmony Stack Commands
+// ===========================================================================
+
+#[tauri::command]
+fn virgo_vocals_runtime_status(state: State<'_, DesktopState>) -> Value {
+    let rt = state.vocals_engine.runtime_status();
+    let vbs = state.vocals_engine.list_voicebanks();
+    json!({
+        "available": rt.available,
+        "active_provider": rt.active_provider,
+        "gpu_accelerated": rt.gpu_accelerated,
+        "dll_path": rt.dll_path.map(|p| p.to_string_lossy().to_string()),
+        "voicebanks_count": vbs.len()
+    })
+}
+
+#[tauri::command]
+fn virgo_vocals_list_voicebanks(state: State<'_, DesktopState>) -> Value {
+    let list: Vec<Value> = state
+        .vocals_engine
+        .list_voicebanks()
+        .into_iter()
+        .map(|vb| {
+            json!({
+                "id": vb.id,
+                "name": vb.name,
+                "path": vb.root_dir.to_string_lossy(),
+                "languages": vb.languages,
+                "speakers": vb.speakers,
+                "diffsinger_ready": vb.valid,
+                "portrait_path": vb.portrait_path.map(|p| p.to_string_lossy().to_string())
+            })
+        })
+        .collect();
+    Value::Array(list)
+}
+
+#[derive(Deserialize)]
+struct HarmonyPayload {
+    track_id: String,
+    clip_id: Option<String>,
+    preset: String,
+    lyrics: Option<String>,
+    notes: Option<Vec<MidiNote>>,
+    language: Option<String>,
+    voicebank: Option<String>,
+    synthesize_audio: Option<bool>,
+}
+
+fn parse_harmony_preset(s: &str) -> HarmonyPreset {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "third_above" => HarmonyPreset::ThirdAbove,
+        "third_below" => HarmonyPreset::ThirdBelow,
+        "fifth_above" => HarmonyPreset::FifthAbove,
+        "octave_up" => HarmonyPreset::OctaveUp,
+        "octave_down" => HarmonyPreset::OctaveDown,
+        "choir_satb" => HarmonyPreset::ChoirSatb,
+        _ => HarmonyPreset::PopDuo,
+    }
+}
+
+#[tauri::command]
+fn virgo_vocals_generate_harmony(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+    payload: HarmonyPayload,
+) -> Result<Value, String> {
+    let (mut proj, proj_dir) = {
         let sess = state
             .session
             .lock()
@@ -461,97 +880,871 @@ fn virgo_dsp_bridge(
         (sess.project().clone(), sess.project_dir().to_path_buf())
     };
 
-    let req_bytes = serde_json::to_vec(&DspWorkerInput {
-        action: &action,
-        project: &proj_clone,
-        project_dir: proj_dir.to_string_lossy().to_string(),
-        payload: &payload,
-        elevenlabs_api_key: read_elevenlabs_key(),
-    })
-    .map_err(|e| e.to_string())?;
+    let lead_track = proj
+        .tracks
+        .iter()
+        .find(|t| t.id == payload.track_id)
+        .cloned()
+        .ok_or_else(|| format!("Track '{}' not found", payload.track_id))?;
 
-    let mut cmd = Command::new(&py_bin);
-    if py_bin == "py" {
-        cmd.arg("-3");
-    }
-    cmd.arg(&worker_script)
-        .current_dir(&state.workspace_root)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .env("PYTHONUTF8", "1")
-        .env("PYTHONIOENCODING", "utf-8");
+    let lead_clip = payload
+        .clip_id
+        .as_deref()
+        .and_then(|cid| lead_track.clips.iter().find(|c| c.id == cid))
+        .or_else(|| lead_track.clips.last())
+        .cloned();
 
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
+    let lead_notes: Vec<MidiNote> = payload
+        .notes
+        .filter(|v| !v.is_empty())
+        .or_else(|| lead_clip.as_ref().map(|c| c.notes.clone()).filter(|v| !v.is_empty()))
+        .ok_or_else(|| {
+            "Generate a lead Vocaloid line first (or provide MIDI notes) so harmonies can follow its melody."
+                .to_string()
+        })?;
+
+    let start_beat = lead_clip.as_ref().map_or(0.0, |c| c.start_beat);
+    let lyrics_ref = payload
+        .lyrics
+        .as_deref()
+        .or_else(|| lead_clip.as_ref().and_then(|c| c.vocaloid_lyrics.as_deref()));
+    let preset = parse_harmony_preset(&payload.preset);
+    let stack = generate_harmony_stack(
+        &lead_notes,
+        lyrics_ref,
+        &proj.transport.key,
+        &proj.transport.scale,
+        preset,
+    );
+
+    let do_synth = payload.synthesize_audio.unwrap_or(true);
+    let bpm = proj.transport.bpm.clamp(20.0, 300.0);
+    let lang = payload.language.as_deref().unwrap_or("auto").to_string();
+    let vb_name = payload
+        .voicebank
+        .clone()
+        .or_else(|| lead_clip.as_ref().and_then(|c| c.voicebank.clone()))
+        .unwrap_or_default();
+
+    let audio_dir = proj_dir.join("assets").join("audio");
+    fs::create_dir_all(&audio_dir).map_err(|e| e.to_string())?;
+    let colors = ["#f472b6", "#c084fc", "#38bdf8", "#fb923c"];
+    let mut created_tracks = 0_usize;
+
+    for (vi, voice) in stack.voices.iter().enumerate() {
+        let clip_id = new_id("clip");
+        let mut raw_rel = None;
+        let mut peaks = Vec::new();
+        let mut dur_beats = voice
+            .notes
+            .iter()
+            .map(|n| n.start_beat + n.duration_beat)
+            .fold(4.0_f64, f64::max);
+
+        if do_synth {
+            let events: Vec<SingingNoteEvent> = voice
+                .notes
+                .iter()
+                .map(|n| {
+                    SingingNoteEvent::new(
+                        n.pitch,
+                        n.start_beat,
+                        n.duration_beat,
+                        n.lyric.clone().unwrap_or_else(|| "la".to_string()),
+                    )
+                    .with_velocity(n.velocity)
+                })
+                .collect();
+            let opts = VoiceSynthesisOptions {
+                bpm,
+                vibrato_rate_hz: (5.4 + voice.vibrato_rate_offset_hz).clamp(3.0, 8.0),
+                vibrato_depth_cents: 22.0,
+                breathiness: (0.14 + voice.breathiness_offset).clamp(0.0, 0.8),
+                formant_shift_st: voice.formant_shift_st,
+                brightness: 0.65,
+                voicebank_name: vb_name.clone(),
+                backend: "diffsinger_onnx".to_string(),
+                language: lang.clone(),
+                ..VoiceSynthesisOptions::default()
+            };
+            if let Ok(rendered) = state.vocals_engine.synthesize_singing(&events, &opts, 44_100) {
+                let wav_name = format!("{clip_id}_raw.wav");
+                let wav_path = audio_dir.join(&wav_name);
+                write_stereo_wav_f32(&wav_path, &rendered.samples, rendered.sample_rate)
+                    .map_err(|e| e.to_string())?;
+                let mut left = Vec::with_capacity(rendered.frame_count);
+                let mut right = Vec::with_capacity(rendered.frame_count);
+                for &[l, r] in rendered.samples.as_chunks::<2>().0 {
+                    left.push(l);
+                    right.push(r);
+                }
+                peaks = compute_waveform_peaks(&left, &right, 160)
+                    .into_iter()
+                    .map(f64::from)
+                    .collect();
+                dur_beats = (rendered.duration_secs() * bpm / 60.0).max(0.5);
+                raw_rel = Some(format!("assets/audio/{wav_name}"));
+            }
+        }
+
+        let new_clip = Clip {
+            id: clip_id,
+            name: voice.name.clone(),
+            clip_type: "audio".to_string(),
+            start_beat,
+            duration_beats: dur_beats,
+            notes: voice.notes.clone(),
+            raw_audio_path: raw_rel,
+            use_processed: false,
+            waveform_peaks: peaks,
+            vocaloid_lyrics: lyrics_ref.map(ToString::to_string),
+            vocaloid_backend: "diffsinger_onnx".to_string(),
+            voicebank: if vb_name.is_empty() {
+                None
+            } else {
+                Some(vb_name.clone())
+            },
+            ..Clip::default()
+        };
+
+        let mut new_trk = Track {
+            id: new_id("trk"),
+            name: voice.name.clone(),
+            track_type: "audio".to_string(),
+            bus: "vocals".to_string(),
+            color: colors[vi % colors.len()].to_string(),
+            group_id: lead_track.group_id.clone(),
+            volume: (lead_track.volume * voice.gain).clamp(0.15, 1.25),
+            pan: voice.pan.clamp(-1.0, 1.0),
+            send_reverb: (lead_track.send_reverb + 0.12).min(0.65),
+            send_delay: lead_track.send_delay,
+            clips: vec![new_clip],
+            ..Track::default()
+        };
+        new_trk.instrument.engine = "audio".to_string();
+        proj.tracks.push(new_trk);
+        created_tracks += 1;
     }
 
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("Failed launching transitional DSP worker: {e}"))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(&req_bytes).map_err(|e| e.to_string())?;
-    }
-    let output = child.wait_with_output().map_err(|e| e.to_string())?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("DSP worker failed: {}", stderr.trim()));
-    }
-    let parsed: Value = serde_json::from_slice(&output.stdout)
-        .map_err(|e| format!("Invalid DSP worker JSON: {e}"))?;
-    if parsed.get("ok").and_then(Value::as_bool) == Some(false) {
-        return Err(parsed
-            .get("error")
-            .and_then(Value::as_str)
-            .unwrap_or("DSP worker returned error")
-            .to_string());
-    }
+    let summary = format!(
+        "Generated {} harmony stack ({created_tracks} vocal layer(s))",
+        payload.preset
+    );
+    commit_project_replace(&app, &state, proj, &summary)?;
+    Ok(json!({
+        "ok": true,
+        "created_tracks": created_tracks,
+        "summary": summary
+    }))
+}
 
-    // If the worker returned an updated project (e.g. vocal clip added / Mix Doctor applied),
-    // commit it atomically through the Unified Command Engine so undo & split-folder stay authoritative!
-    if let Some(updated_proj) = parsed.get("updated_project").cloned() {
-        let summary = parsed
-            .get("summary")
-            .and_then(Value::as_str)
-            .unwrap_or("DSP operation applied")
-            .to_string();
-        let mut params = Map::new();
-        params.insert("project".into(), updated_proj);
-        params.insert("push_undo".into(), Value::Bool(true));
-        params.insert("summary".into(), Value::String(summary.clone()));
-        let mut sess = state
+// ===========================================================================
+// Pure-Rust DSP / Vocal / Export Dispatcher (100% replaces python/dsp_worker.py!)
+// ===========================================================================
+
+fn resolve_audio_in_project(raw: &str, proj_dir: &Path, ws_root: &Path) -> Option<PathBuf> {
+    let p = PathBuf::from(raw);
+    if p.is_absolute() && p.is_file() {
+        return Some(p);
+    }
+    let c1 = proj_dir.join(&p);
+    if c1.is_file() {
+        return Some(c1);
+    }
+    let c2 = ws_root.join(&p);
+    if c2.is_file() {
+        return Some(c2);
+    }
+    if let Some(fname) = p.file_name() {
+        let c3 = proj_dir.join("assets").join("audio").join(fname);
+        if c3.is_file() {
+            return Some(c3);
+        }
+    }
+    None
+}
+
+#[tauri::command]
+fn virgo_dsp_bridge(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+    action: String,
+    payload: Value,
+) -> Result<Value, String> {
+    let (mut proj, proj_dir) = {
+        let sess = state
             .session
             .lock()
             .map_err(|_| "Session lock poisoned".to_string())?;
-        let _ = sess.execute(
-            CommandRequest {
-                id: "project.replace".into(),
-                params,
-                expected_revision: None,
-                request_id: None,
-            },
-            CommandSource::Ui,
-        );
-        emit_state_sync(&app, &sess, "ui", &summary);
-    }
+        (sess.project().clone(), sess.project_dir().to_path_buf())
+    };
+    let ws_root = state.workspace_root.clone();
 
-    Ok(parsed)
+    match action.as_str() {
+        "render_preview" => {
+            let out_dir = proj_dir.join("exports");
+            fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
+            let opts = OfflineRenderOptions {
+                start_beat: payload
+                    .get("start_beat")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0),
+                end_beat: payload.get("end_beat").and_then(Value::as_f64),
+                tail_seconds: 1.6,
+                target_lufs: payload.get("target_lufs").and_then(Value::as_f64),
+                sample_rate: 44_100,
+                collect_stems: true,
+            };
+            let res = render_project_offline(
+                &proj,
+                &proj_dir,
+                &ws_root,
+                &opts,
+                Some(&state.sf2_cache),
+            );
+            let preview_path = out_dir.join("preview_mix.wav");
+            write_wav(
+                &preview_path,
+                &res.master_left,
+                &res.master_right,
+                res.sample_rate,
+                WavBitDepth::Pcm24,
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(json!({
+                "ok": true,
+                "preview_path": preview_path.to_string_lossy(),
+                "analysis": res.analysis
+            }))
+        }
+
+        "export_song" => {
+            let out_dir = proj_dir.join("exports");
+            let fmt = payload
+                .get("format")
+                .and_then(Value::as_str)
+                .unwrap_or("wav");
+            let stems = payload
+                .get("export_stems")
+                .and_then(Value::as_str)
+                .unwrap_or("none");
+            let exp_name = payload.get("export_name").and_then(Value::as_str);
+            let exp_opts = AudioExportOptions {
+                format: fmt,
+                target_lufs: payload.get("target_lufs").and_then(Value::as_f64),
+                export_stems: stems,
+                start_beat: payload
+                    .get("start_beat")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0),
+                end_beat: payload.get("end_beat").and_then(Value::as_f64),
+                export_name: exp_name,
+            };
+            let res = export_project_audio(
+                &proj,
+                &proj_dir,
+                &ws_root,
+                &out_dir,
+                &exp_opts,
+                Some(&state.sf2_cache),
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(json!({
+                "ok": true,
+                "master_path": res.master_path,
+                "format": res.format,
+                "stems": res.stems,
+                "analysis": res.analysis
+            }))
+        }
+
+        "export_daw" => {
+            let out_dir = proj_dir.join("exports");
+            let fmt = payload
+                .get("format")
+                .and_then(Value::as_str)
+                .unwrap_or("all");
+            let include_stems = payload
+                .get("include_stems")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let exp_name = payload.get("export_name").and_then(Value::as_str);
+            let res = export_daw_package(&proj, &proj_dir, &out_dir, fmt, include_stems, exp_name)
+                .map_err(|e| e.to_string())?;
+            let mut v = serde_json::to_value(res).map_err(|e| e.to_string())?;
+            if let Some(obj) = v.as_object_mut() {
+                obj.insert("ok".into(), Value::Bool(true));
+            }
+            Ok(v)
+        }
+
+        "auto_fix_mix" => {
+            let opts = OfflineRenderOptions::default();
+            let before = render_project_offline(
+                &proj,
+                &proj_dir,
+                &ws_root,
+                &opts,
+                Some(&state.sf2_cache),
+            )
+            .analysis;
+            let (fixed_proj, applied) = compute_and_apply_mix_fixes(&proj, &before);
+            if applied.is_empty() {
+                return Ok(json!({
+                    "ok": true,
+                    "applied_fixes": [],
+                    "before_analysis": before,
+                    "after_analysis": before
+                }));
+            }
+            let after = render_project_offline(
+                &fixed_proj,
+                &proj_dir,
+                &ws_root,
+                &opts,
+                Some(&state.sf2_cache),
+            )
+            .analysis;
+            let summary = format!("Mix Doctor applied {} fix(es)", applied.len());
+            commit_project_replace(&app, &state, fixed_proj, &summary)?;
+            Ok(json!({
+                "ok": true,
+                "applied_fixes": applied,
+                "before_analysis": before,
+                "after_analysis": after,
+                "summary": summary
+            }))
+        }
+
+        "upload_audio" => {
+            let tid = payload
+                .get("track_id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "Missing track_id".to_string())?;
+            let bytes_b64 = payload
+                .get("bytes_b64")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "Missing bytes_b64".to_string())?;
+            let filename = payload
+                .get("filename")
+                .and_then(Value::as_str)
+                .unwrap_or("take.wav");
+            let start_beat = payload
+                .get("start_beat")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
+            let clip_name = payload
+                .get("clip_name")
+                .and_then(Value::as_str)
+                .unwrap_or("Audio Clip");
+
+            let imported = import_audio_bytes_to_project(&proj_dir, bytes_b64, filename, 44_100)
+                .map_err(|e| e.to_string())?;
+            let bpm = proj.transport.bpm.clamp(20.0, 300.0);
+            let dur_beats = (imported.duration_sec * bpm / 60.0).max(0.25);
+            let peaks: Vec<f64> = imported.waveform_peaks.into_iter().map(f64::from).collect();
+            let clip = Clip {
+                id: new_id("clip"),
+                name: clip_name.to_string(),
+                clip_type: "audio".to_string(),
+                start_beat,
+                duration_beats: dur_beats,
+                raw_audio_path: Some(imported.relative_path),
+                use_processed: false,
+                waveform_peaks: peaks,
+                ..Clip::default()
+            };
+            let trk = proj
+                .tracks
+                .iter_mut()
+                .find(|t| t.id == tid)
+                .ok_or_else(|| format!("Track '{tid}' not found"))?;
+            trk.clips.push(clip.clone());
+            let summary = format!("Imported audio clip '{}'", clip.name);
+            commit_project_replace(&app, &state, proj, &summary)?;
+            Ok(json!({ "ok": true, "clip": clip, "summary": summary }))
+        }
+
+        "process_vocal" => {
+            let tid = payload
+                .get("track_id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "Missing track_id".to_string())?;
+            let clip_id_opt = payload.get("clip_id").and_then(Value::as_str);
+            let apply_all = payload
+                .get("apply_to_all")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let at_patch: Option<AutoTuneConfig> = payload
+                .get("autotune")
+                .filter(|v| v.is_object())
+                .and_then(|v| serde_json::from_value(v.clone()).ok());
+            let vc_patch: Option<VoiceChangerConfig> = payload
+                .get("voice_changer")
+                .filter(|v| v.is_object())
+                .and_then(|v| serde_json::from_value(v.clone()).ok());
+            let ch_patch: Option<VocalChainConfig> = payload
+                .get("vocal_chain")
+                .filter(|v| v.is_object())
+                .and_then(|v| serde_json::from_value(v.clone()).ok());
+
+            let key = proj.transport.key.clone();
+            let scale = proj.transport.scale.clone();
+            let bpm = proj.transport.bpm.clamp(20.0, 300.0);
+            let trk = proj
+                .tracks
+                .iter_mut()
+                .find(|t| t.id == tid)
+                .ok_or_else(|| format!("Track '{tid}' not found"))?;
+
+            let target_indices: Vec<usize> = if apply_all {
+                trk.clips
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, c)| c.clip_type == "audio")
+                    .map(|(i, _)| i)
+                    .collect()
+            } else if let Some(cid) = clip_id_opt {
+                trk.clips
+                    .iter()
+                    .position(|c| c.id == cid)
+                    .into_iter()
+                    .collect()
+            } else {
+                trk.clips
+                    .iter()
+                    .rposition(|c| c.clip_type == "audio")
+                    .into_iter()
+                    .collect()
+            };
+            if target_indices.is_empty() {
+                return Err("No audio clip found on track to process".to_string());
+            }
+
+            let audio_dir = proj_dir.join("assets").join("audio");
+            fs::create_dir_all(&audio_dir).map_err(|e| e.to_string())?;
+            let mut last_clip: Option<Clip> = None;
+
+            for ci in target_indices {
+                let clip = &mut trk.clips[ci];
+                if let Some(ref at) = at_patch {
+                    clip.autotune = at.clone();
+                }
+                if let Some(ref vc) = vc_patch {
+                    clip.voice_changer = vc.clone();
+                }
+                if let Some(ref ch) = ch_patch {
+                    clip.vocal_chain = ch.clone();
+                }
+                let raw_rel = clip
+                    .raw_audio_path
+                    .as_deref()
+                    .ok_or_else(|| "Clip has no raw_audio_path".to_string())?;
+                let abs_raw = resolve_audio_in_project(raw_rel, &proj_dir, &ws_root)
+                    .ok_or_else(|| format!("Audio file not found: {raw_rel}"))?;
+                let dec = decode_audio_file(&abs_raw).map_err(|e| e.to_string())?;
+                let out = process_vocal_audio(
+                    &dec.left,
+                    &dec.right,
+                    &clip.autotune,
+                    &clip.voice_changer,
+                    &clip.vocal_chain,
+                    &key,
+                    &scale,
+                    bpm,
+                    dec.sample_rate,
+                );
+                let proc_name = format!("{}_processed.wav", clip.id);
+                let proc_path = audio_dir.join(&proc_name);
+                write_wav(
+                    &proc_path,
+                    &out.left,
+                    &out.right,
+                    dec.sample_rate,
+                    WavBitDepth::Pcm24,
+                )
+                .map_err(|e| e.to_string())?;
+                clip.processed_audio_path = Some(format!("assets/audio/{proc_name}"));
+                clip.use_processed = true;
+                clip.waveform_peaks = out.waveform_peaks;
+                clip.pitch_curve = out.pitch_curve;
+                last_clip = Some(clip.clone());
+            }
+
+            let final_clip = last_clip.ok_or_else(|| "No clip processed".to_string())?;
+            let summary = format!("Processed vocal FX on '{}'", final_clip.name);
+            commit_project_replace(&app, &state, proj, &summary)?;
+            Ok(json!({ "ok": true, "clip": final_clip, "summary": summary }))
+        }
+
+        "generate_vocaloid" => {
+            let tid = payload
+                .get("track_id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "Missing track_id".to_string())?;
+            let lyrics = payload
+                .get("lyrics")
+                .and_then(Value::as_str)
+                .unwrap_or("la la la");
+            let backend = payload
+                .get("backend")
+                .and_then(Value::as_str)
+                .unwrap_or("diffsinger_onnx");
+            let language = payload
+                .get("language")
+                .and_then(Value::as_str)
+                .unwrap_or("auto");
+            let voicebank = payload
+                .get("voicebank")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let start_beat = payload
+                .get("start_beat")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
+            let bpm = proj.transport.bpm.clamp(20.0, 300.0);
+
+            let raw_notes = payload
+                .get("notes")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let mut events = Vec::new();
+            let mut clip_notes = Vec::new();
+            for n in &raw_notes {
+                let pitch = n.get("pitch").and_then(Value::as_i64).unwrap_or(64) as i32;
+                let sb = n.get("start_beat").and_then(Value::as_f64).unwrap_or(0.0);
+                let db = n
+                    .get("duration_beat")
+                    .or_else(|| n.get("duration_beats"))
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.75);
+                let vel = n.get("velocity").and_then(Value::as_i64).unwrap_or(104) as i32;
+                let lyr = n
+                    .get("lyric")
+                    .and_then(Value::as_str)
+                    .unwrap_or("la")
+                    .to_string();
+                let ph_ov = n
+                    .get("phoneme_override")
+                    .and_then(Value::as_str)
+                    .map(ToString::to_string);
+                let mut ev = SingingNoteEvent::new(pitch, sb, db, lyr.clone()).with_velocity(vel);
+                if let Some(ph) = ph_ov {
+                    ev = ev.with_phoneme_override(ph);
+                }
+                events.push(ev);
+                clip_notes.push(MidiNote {
+                    id: new_id("note"),
+                    pitch,
+                    start_beat: sb,
+                    duration_beat: db,
+                    velocity: vel,
+                    lyric: Some(lyr),
+                });
+            }
+
+            let opts = VoiceSynthesisOptions {
+                bpm,
+                vibrato_rate_hz: payload
+                    .get("vibrato_rate_hz")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(5.4),
+                vibrato_depth_cents: payload
+                    .get("vibrato_depth_cents")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(20.0),
+                breathiness: payload
+                    .get("breathiness")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.14),
+                formant_shift_st: payload
+                    .get("formant_shift_st")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0),
+                brightness: payload
+                    .get("brightness")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.68),
+                voicebank_name: voicebank.to_string(),
+                backend: backend.to_string(),
+                language: language.to_string(),
+                ..VoiceSynthesisOptions::default()
+            };
+
+            let rendered = state
+                .vocals_engine
+                .synthesize_singing(&events, &opts, 44_100)
+                .map_err(|e| e.to_string())?;
+
+            let audio_dir = proj_dir.join("assets").join("audio");
+            fs::create_dir_all(&audio_dir).map_err(|e| e.to_string())?;
+            let clip_id = new_id("clip");
+            let wav_name = format!("{clip_id}_raw.wav");
+            let wav_path = audio_dir.join(&wav_name);
+            write_stereo_wav_f32(&wav_path, &rendered.samples, rendered.sample_rate)
+                .map_err(|e| e.to_string())?;
+
+            let mut left = Vec::with_capacity(rendered.frame_count);
+            let mut right = Vec::with_capacity(rendered.frame_count);
+            for &[l, r] in rendered.samples.as_chunks::<2>().0 {
+                left.push(l);
+                right.push(r);
+            }
+            let peaks: Vec<f64> = compute_waveform_peaks(&left, &right, 160)
+                .into_iter()
+                .map(f64::from)
+                .collect();
+            let dur_beats = (rendered.duration_secs() * bpm / 60.0).max(0.5);
+            let clip_name = payload
+                .get("clip_name")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(ToString::to_string)
+                .unwrap_or_else(|| format!("Vocal: {}", lyrics.chars().take(24).collect::<String>()));
+
+            let clip = Clip {
+                id: clip_id,
+                name: clip_name,
+                clip_type: "audio".to_string(),
+                start_beat,
+                duration_beats: dur_beats,
+                notes: clip_notes,
+                raw_audio_path: Some(format!("assets/audio/{wav_name}")),
+                use_processed: false,
+                waveform_peaks: peaks,
+                vocaloid_lyrics: Some(lyrics.to_string()),
+                vocaloid_backend: rendered.backend_used.clone(),
+                voicebank: if rendered.voicebank_used.is_empty() {
+                    None
+                } else {
+                    Some(rendered.voicebank_used.clone())
+                },
+                ..Clip::default()
+            };
+
+            let trk = proj
+                .tracks
+                .iter_mut()
+                .find(|t| t.id == tid)
+                .ok_or_else(|| format!("Track '{tid}' not found"))?;
+            trk.clips.push(clip.clone());
+
+            let summary = format!(
+                "Synthesized '{}' ({}, {})",
+                clip.name, rendered.active_provider, rendered.language_used
+            );
+            commit_project_replace(&app, &state, proj, &summary)?;
+            Ok(json!({
+                "ok": true,
+                "clip": clip,
+                "active_provider": rendered.active_provider,
+                "cache_hits": rendered.cache_hits,
+                "summary": summary
+            }))
+        }
+
+        "bounce_midi" => {
+            let tid = payload
+                .get("track_id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "Missing track_id".to_string())?;
+            let cid = payload
+                .get("clip_id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "Missing clip_id".to_string())?;
+            let src_trk = proj
+                .tracks
+                .iter()
+                .find(|t| t.id == tid)
+                .cloned()
+                .ok_or_else(|| format!("Track '{tid}' not found"))?;
+            let src_clip = src_trk
+                .clips
+                .iter()
+                .find(|c| c.id == cid)
+                .cloned()
+                .ok_or_else(|| format!("Clip '{cid}' not found"))?;
+
+            let new_clip_id = new_id("clip");
+            let wav_name = format!("{new_clip_id}_raw.wav");
+            let dest_wav = proj_dir.join("assets").join("audio").join(&wav_name);
+            let (dur_beats, peaks) = bounce_midi_clip_to_wav(
+                &proj,
+                &src_trk,
+                &src_clip,
+                &proj_dir,
+                &ws_root,
+                &dest_wav,
+                Some(&state.sf2_cache),
+            )
+            .map_err(|e| e.to_string())?;
+
+            let new_clip = Clip {
+                id: new_clip_id,
+                name: format!("{} (Audio)", src_clip.name),
+                clip_type: "audio".to_string(),
+                start_beat: src_clip.start_beat,
+                duration_beats: dur_beats,
+                raw_audio_path: Some(format!("assets/audio/{wav_name}")),
+                use_processed: false,
+                waveform_peaks: peaks,
+                ..Clip::default()
+            };
+            let mut new_trk = Track {
+                id: new_id("trk"),
+                name: format!("{} (Bounced)", src_trk.name),
+                track_type: "audio".to_string(),
+                bus: src_trk.bus.clone(),
+                color: src_trk.color.clone(),
+                volume: src_trk.volume,
+                pan: src_trk.pan,
+                clips: vec![new_clip.clone()],
+                ..Track::default()
+            };
+            new_trk.instrument.engine = "audio".to_string();
+            proj.tracks.push(new_trk.clone());
+
+            let summary = format!("Bounced '{}' to editable waveform", new_clip.name);
+            commit_project_replace(&app, &state, proj, &summary)?;
+            Ok(json!({
+                "ok": true,
+                "track": new_trk,
+                "clip": new_clip,
+                "summary": summary
+            }))
+        }
+
+        "elevenlabs_voices" => {
+            let key = read_elevenlabs_key()
+                .ok_or_else(|| "ElevenLabs API key not configured".to_string())?;
+            let voices = list_elevenlabs_voices(&key).map_err(|e| e.to_string())?;
+            Ok(json!({ "ok": true, "voices": voices }))
+        }
+
+        "elevenlabs_tts" => {
+            let key = read_elevenlabs_key()
+                .ok_or_else(|| "ElevenLabs API key not configured".to_string())?;
+            let text = payload
+                .get("text")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "Missing text".to_string())?
+                .to_string();
+            let voice_id = payload
+                .get("voice_id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "Missing voice_id".to_string())?
+                .to_string();
+            let start_beat = payload
+                .get("start_beat")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
+
+            let tid = if let Some(t) = payload.get("track_id").and_then(Value::as_str) {
+                t.to_string()
+            } else if let Some(existing) = proj.tracks.iter().find(|t| t.track_type == "audio") {
+                existing.id.clone()
+            } else {
+                let mut vox = Track {
+                    id: new_id("trk"),
+                    name: "AI Vocals".to_string(),
+                    track_type: "audio".to_string(),
+                    bus: "vocals".to_string(),
+                    color: "#ec4899".to_string(),
+                    ..Track::default()
+                };
+                vox.instrument.engine = "audio".to_string();
+                let id = vox.id.clone();
+                proj.tracks.push(vox);
+                id
+            };
+
+            let clip_id = new_id("clip");
+            let wav_name = format!("{clip_id}_raw.wav");
+            let wav_path = proj_dir.join("assets").join("audio").join(&wav_name);
+            let req = ElevenLabsTtsRequest {
+                text: text.clone(),
+                voice_id,
+                model_id: payload
+                    .get("model_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("eleven_v3")
+                    .to_string(),
+                stability: payload
+                    .get("stability")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.5) as f32,
+                similarity_boost: payload
+                    .get("similarity_boost")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.75) as f32,
+                style: payload.get("style").and_then(Value::as_f64).unwrap_or(0.15) as f32,
+                speed: payload.get("speed").and_then(Value::as_f64).unwrap_or(1.0) as f32,
+                target_sample_rate: 44_100,
+            };
+            let dec = synthesize_elevenlabs_tts(&key, &req, &wav_path).map_err(|e| e.to_string())?;
+            let bpm = proj.transport.bpm.clamp(20.0, 300.0);
+            let dur_beats = (dec.duration_sec() * bpm / 60.0).max(0.25);
+            let peaks: Vec<f64> = compute_waveform_peaks(&dec.left, &dec.right, 160)
+                .into_iter()
+                .map(f64::from)
+                .collect();
+            let clip_name = payload
+                .get("clip_name")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(ToString::to_string)
+                .unwrap_or_else(|| format!("TTS: {}", text.trim().chars().take(26).collect::<String>()));
+
+            let clip = Clip {
+                id: clip_id,
+                name: clip_name,
+                clip_type: "audio".to_string(),
+                start_beat,
+                duration_beats: dur_beats,
+                raw_audio_path: Some(format!("assets/audio/{wav_name}")),
+                use_processed: false,
+                waveform_peaks: peaks,
+                ..Clip::default()
+            };
+            if let Some(trk) = proj.tracks.iter_mut().find(|t| t.id == tid) {
+                trk.clips.push(clip.clone());
+            }
+            let summary = format!("Generated ElevenLabs TTS '{}'", clip.name);
+            commit_project_replace(&app, &state, proj, &summary)?;
+            Ok(json!({
+                "ok": true,
+                "track_id": tid,
+                "clip": clip,
+                "summary": summary
+            }))
+        }
+
+        other => Err(format!("Unknown pure-Rust DSP action: '{other}'")),
+    }
 }
 
-fn spawn_background_services(
+struct BackgroundServicesCtx {
     app: AppHandle,
     workspace_root: PathBuf,
     session: Arc<Mutex<Session>>,
+    audio_engine: Arc<AudioEngine>,
+    sf2_cache: Arc<Sf2Cache>,
+    track_id_order: Arc<Mutex<Vec<String>>>,
     approved: Arc<Mutex<HashSet<String>>>,
     pending: Arc<Mutex<HashSet<String>>>,
-) {
+}
+
+fn spawn_background_services(ctx: BackgroundServicesCtx) {
     // 1. Local Named Pipe MCP Attach Server (zero TCP ports!)
-    let pipe_app = app.clone();
-    let pipe_sess = Arc::clone(&session);
-    let pipe_root = workspace_root.clone();
+    let pipe_app = ctx.app.clone();
+    let pipe_sess = Arc::clone(&ctx.session);
+    let pipe_audio = Arc::clone(&ctx.audio_engine);
+    let pipe_sf2 = Arc::clone(&ctx.sf2_cache);
+    let pipe_order = Arc::clone(&ctx.track_id_order);
+    let pipe_root = ctx.workspace_root.clone();
+    let approved = Arc::clone(&ctx.approved);
+    let pending = Arc::clone(&ctx.pending);
     thread::spawn(move || {
         let Ok(listener) = bind_pipe_listener(&pipe_root) else {
             return;
@@ -562,6 +1755,10 @@ fn spawn_background_services(
             };
             let app_ref = pipe_app.clone();
             let sess_ref = Arc::clone(&pipe_sess);
+            let audio_ref = Arc::clone(&pipe_audio);
+            let sf2_ref = Arc::clone(&pipe_sf2);
+            let order_ref = Arc::clone(&pipe_order);
+            let ws_ref = pipe_root.clone();
             let appr_ref = Arc::clone(&approved);
             let pend_ref = Arc::clone(&pending);
             let _ = serve_single_connection(stream, move |env| {
@@ -590,19 +1787,27 @@ fn spawn_background_services(
                     ));
                 }
 
-                let mut sess = sess_ref.lock().map_err(|_| {
-                    CommandError::new(ErrorCode::InternalError, "Session lock poisoned")
-                })?;
-                let resp = sess.execute(env.request, CommandSource::Mcp)?;
-                emit_state_sync(&app_ref, &sess, "mcp", &resp.summary);
+                let (resp, proj_clone, proj_dir) = {
+                    let mut sess = sess_ref.lock().map_err(|_| {
+                        CommandError::new(ErrorCode::InternalError, "Session lock poisoned")
+                    })?;
+                    let resp = sess.execute(env.request, CommandSource::Mcp)?;
+                    emit_state_sync(&app_ref, &sess, "mcp", &resp.summary);
+                    (resp, sess.project().clone(), sess.project_dir().to_path_buf())
+                };
+                sync_audio_graph(&ws_ref, &audio_ref, &sf2_ref, &order_ref, &proj_clone, &proj_dir);
                 Ok(resp)
             });
         }
     });
 
     // 2. Live Split-Folder Project File Watcher (100 ms burst grouping)
-    let watch_app = app;
-    let watch_sess = session;
+    let watch_app = ctx.app.clone();
+    let watch_sess = Arc::clone(&ctx.session);
+    let watch_audio = Arc::clone(&ctx.audio_engine);
+    let watch_sf2 = Arc::clone(&ctx.sf2_cache);
+    let watch_order = Arc::clone(&ctx.track_id_order);
+    let watch_root = ctx.workspace_root.clone();
     thread::spawn(move || {
         let mut active_dir = PathBuf::new();
         let mut watcher: Option<ProjectWatcher> = None;
@@ -618,22 +1823,88 @@ fn spawn_background_services(
             }
             if let Some(ref mut w) = watcher
                 && w.poll_ready().is_some()
-                    && let Ok(mut sess) = watch_sess.lock()
-                        && let Ok(changed) = sess.reload_from_disk_if_valid() {
-                            if changed {
-                                emit_state_sync(
-                                    &watch_app,
-                                    &sess,
-                                    "watcher",
-                                    "Reloaded live edits from project folder",
-                                );
-                            } else if !sess.last_problems().is_empty() {
-                                let _ = watch_app.emit(
-                                    "virgo:problems",
-                                    json!({ "problems": sess.last_problems() }),
-                                );
-                            }
+            {
+                let mut synced: Option<(ProjectState, PathBuf)> = None;
+                if let Ok(mut sess) = watch_sess.lock()
+                    && let Ok(changed) = sess.reload_from_disk_if_valid()
+                {
+                    if changed {
+                        emit_state_sync(
+                            &watch_app,
+                            &sess,
+                            "watcher",
+                            "Reloaded live edits from project folder",
+                        );
+                        synced = Some((sess.project().clone(), sess.project_dir().to_path_buf()));
+                    } else if !sess.last_problems().is_empty() {
+                        let _ = watch_app.emit(
+                            "virgo:problems",
+                            json!({ "problems": sess.last_problems() }),
+                        );
+                    }
+                }
+                if let Some((proj_clone, proj_dir)) = synced {
+                    sync_audio_graph(
+                        &watch_root,
+                        &watch_audio,
+                        &watch_sf2,
+                        &watch_order,
+                        &proj_clone,
+                        &proj_dir,
+                    );
+                }
+            }
+        }
+    });
+
+    // 3. 60 Hz Lock-Free Native MeterBank & Playhead Emitter (zero semantic UI re-renders!)
+    let meter_app = ctx.app;
+    let meter_audio = ctx.audio_engine;
+    let meter_order = ctx.track_id_order;
+    thread::spawn(move || {
+        let mut was_active = false;
+        loop {
+            thread::sleep(Duration::from_millis(16));
+            let _ = meter_audio.reclaim_garbage();
+            let snap = meter_audio.meter_snapshot();
+            let is_active = snap.playing
+                || snap.recording
+                || snap.count_in_beats_remaining > 0.0
+                || snap.master_peak_l > 1e-4
+                || snap.master_peak_r > 1e-4;
+            if !is_active && !was_active {
+                continue;
+            }
+            was_active = is_active;
+
+            let mut track_peaks: HashMap<String, f32> = HashMap::new();
+            if let Ok(ids) = meter_order.lock() {
+                for (i, id) in ids.iter().enumerate() {
+                    if let Some(&(pl, pr)) = snap.track_peaks.get(i) {
+                        let p = pl.max(pr);
+                        if p > 1e-4 {
+                            track_peaks.insert(id.clone(), p);
                         }
+                    }
+                }
+            }
+
+            let _ = meter_app.emit(
+                "virgo:meters",
+                json!({
+                    "playing": snap.playing,
+                    "recording": snap.recording,
+                    "beat_pos": snap.beat_pos,
+                    "count_in_beats": snap.count_in_beats_remaining,
+                    "master_peak_l": snap.master_peak_l,
+                    "master_peak_r": snap.master_peak_r,
+                    "track_peaks": track_peaks,
+                    "cpu_load_pct": snap.cpu_load_pct,
+                    "underruns": snap.underruns,
+                    "sample_rate": snap.active_sample_rate,
+                    "buffer_frames": snap.active_buffer_frames
+                }),
+            );
         }
     });
 }
@@ -647,23 +1918,51 @@ fn main() {
             return;
         }
     };
+
+    let audio_engine = Arc::new(
+        AudioEngine::new()
+            .unwrap_or_else(|_| AudioEngine::new_offline(AudioEngineConfig::default())),
+    );
+    // Auto-connect first native WinMM MIDI keyboard if one is plugged in (zero browser popups!)
+    let _ = audio_engine.connect_midi_input(None);
+
+    let sf2_cache = Arc::new(Sf2Cache::new());
+    let vocals_engine = Arc::new(DiffSingerEngine::from_workspace(&workspace_root));
+    let track_id_order = Arc::new(Mutex::new(Vec::new()));
+    let active_recording = Arc::new(Mutex::new(None));
     let approved_mcp_clients = Arc::new(Mutex::new(HashSet::new()));
     let pending_mcp_clients = Arc::new(Mutex::new(HashSet::new()));
+
+    // Compile initial audio graph for the opened project immediately
+    if let Ok(sess) = session.lock() {
+        sync_audio_graph(
+            &workspace_root,
+            &audio_engine,
+            &sf2_cache,
+            &track_id_order,
+            sess.project(),
+            sess.project_dir(),
+        );
+    }
 
     let state = DesktopState {
         workspace_root: workspace_root.clone(),
         session: Arc::clone(&session),
+        audio_engine: Arc::clone(&audio_engine),
+        sf2_cache: Arc::clone(&sf2_cache),
+        vocals_engine: Arc::clone(&vocals_engine),
+        track_id_order: Arc::clone(&track_id_order),
+        active_recording: Arc::clone(&active_recording),
         approved_mcp_clients: Arc::clone(&approved_mcp_clients),
         pending_mcp_clients: Arc::clone(&pending_mcp_clients),
     };
 
+    let bg_audio = Arc::clone(&audio_engine);
+    let bg_sf2 = Arc::clone(&sf2_cache);
+    let bg_order = Arc::clone(&track_id_order);
     let res = tauri::Builder::default()
         .manage(state)
         .setup(move |app| {
-            // Create the main window programmatically from tauri.conf.json so we can attach a
-            // native WebView2 permission handler: silently grant DAW permissions (MIDI, Microphone,
-            // Autoplay, ClipboardRead) without showing a browser-style `http://tauri.localhost`
-            // popup, and deny everything else (camera, geolocation, sensors, etc.).
             if let Some(win_cfg) = app.config().app.windows.first().cloned() {
                 WebviewWindowBuilder::from_config(app.handle(), &win_cfg)?
                     .on_permission_request(|_, kind| match kind {
@@ -675,13 +1974,16 @@ fn main() {
                     })
                     .build()?;
             }
-            spawn_background_services(
-                app.handle().clone(),
-                workspace_root.clone(),
-                Arc::clone(&session),
-                Arc::clone(&approved_mcp_clients),
-                Arc::clone(&pending_mcp_clients),
-            );
+            spawn_background_services(BackgroundServicesCtx {
+                app: app.handle().clone(),
+                workspace_root: workspace_root.clone(),
+                session: Arc::clone(&session),
+                audio_engine: Arc::clone(&bg_audio),
+                sf2_cache: Arc::clone(&bg_sf2),
+                track_id_order: Arc::clone(&bg_order),
+                approved: Arc::clone(&approved_mcp_clients),
+                pending: Arc::clone(&pending_mcp_clients),
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -706,9 +2008,22 @@ fn main() {
             virgo_get_changelog,
             virgo_check_update,
             virgo_dsp_bridge,
+            virgo_audio_list_devices,
+            virgo_audio_configure,
+            virgo_audio_play,
+            virgo_audio_pause,
+            virgo_audio_stop,
+            virgo_audio_seek,
+            virgo_audio_live_midi,
+            virgo_audio_start_recording,
+            virgo_audio_stop_recording,
+            virgo_vocals_runtime_status,
+            virgo_vocals_list_voicebanks,
+            virgo_vocals_generate_harmony,
         ])
         .run(tauri::generate_context!());
 
+    audio_engine.shutdown();
     if let Err(err) = res {
         eprintln!("Error while running Virgo Studio: {err}");
     }

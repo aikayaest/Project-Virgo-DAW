@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-2.0.0--alpha.1-4ade80?style=flat-square&logo=github" alt="Version 2.0.0-alpha.1" /></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-2.0.0--alpha.3-4ade80?style=flat-square&logo=github" alt="Version 2.0.0-alpha.3" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-facc15?style=flat-square" alt="MIT License" /></a>
   <img src="https://img.shields.io/badge/platform-Windows%2010%2F11-38bdf8?style=flat-square&logo=windows" alt="Windows 10/11" />
   <img src="https://img.shields.io/badge/MCP-Named%20Pipe%20%2B%20Atomic%20Tx-a78bfa?style=flat-square" alt="MCP Native" />
@@ -33,7 +33,7 @@
 - **Unlike prompt-only AI music generators** that spit out a flat, uneditable audio file where you cannot fix a single note or instrument, Virgo Studio is a **real multi-track DAW**. Every drum hit, MIDI note, synth knob, vocal line, volume fader, and FX chain stays 100% editable by *you* or your AI agent — live in real time, with full `Ctrl+Z` undo.
 - **Built for Human + AI Co-Production:** Connect any MCP-capable agent via `virgo-cli mcp --attach` over a **local Windows named pipe** (zero open TCP ports, interactive in-app Allow/Deny consent, atomic transactions with 1-click `Ctrl+Z` undo), edit split-folder `MySong.virgo/` JSON files live with `problems.txt` validation, and optionally connect any local **Markdown / Obsidian Vault** so your agent remembers your favorite synth recipes and song notes across sessions.
 
-> **Virgo Studio v2.0 Alpha Roadmap:** `v2.0.0-alpha.1` ships the 100% MIT pure-Rust core workspace, native Tauri v2 shell (replacing Electron), split-folder live projects with SQLite WAL history, and named-pipe MCP. Upcoming v2 milestones add the pure-Rust WASAPI Shared/Exclusive audio core (Phase 2), pure-Rust DiffSinger ONNX vocal engine retiring Python completely (Phase 3), and isolated 64-bit CLAP/VST3 plugin hosting (Phase 4).
+> **Virgo Studio v2.0 Alpha Roadmap:** `v2.0.0-alpha.3` ships the **100% MIT, zero-Python** pure-Rust DAW: native Tauri v2 shell, WASAPI Shared/Exclusive real-time audio core (`virgo-engine`), unified live = offline DSP/Synth/SF2/FX & codec engine (`virgo-dsp` + `virgo-media`), pure-Rust DiffSinger ONNX neural singing engine via `ort` v2 (`virgo-vocals`) with CUDA 12/DirectML/CPU & 1-click harmony stacks, split-folder live projects with SQLite WAL history, and zero-TCP named-pipe MCP. Next milestone: isolated 64-bit CLAP/VST3 plugin hosting (Phase 4).
 
 ### Inspirations
 
@@ -109,8 +109,7 @@ Want Virgo Studio and your AI agent to remember your favorite synth patches, voc
 - **Windows 10 / 11 (64-bit)** (with built-in Edge WebView2)
 - **Git** (`winget install Git.Git`)
 - **Rust (stable MSVC)** (`winget install Rustlang.Rustup` + VS Build Tools C++ workload)
-- **Node.js 18+ LTS** (`winget install OpenJS.NodeJS.LTS`)
-- **Python 3.11+** (`winget install Python.Python.3.12`) — *transitional during v2.0-alpha.1 for DiffSinger/DSP; Phase 3 retires Python completely in pure Rust*
+- **Node.js 18+ LTS** (`winget install OpenJS.NodeJS.LTS`) — *(zero Python or `.venv` required!)*
 
 ### One-Command Setup
 
@@ -120,7 +119,7 @@ cd Project-Virgo-Studio
 powershell -ExecutionPolicy Bypass -File .\setup.ps1
 ```
 
-`setup.ps1` creates `.venv`, installs frontend & transitional DSP dependencies, generates the 8 starter WAV drum kits & GM SoundFont, downloads the optional **CHiAKi DiffSinger** voicebank (~490 MB) and CC0 orchestral SoundFonts, compiles the pure-Rust + Tauri v2 binaries (`app\Virgo Studio.exe` & `app\virgo-cli.exe`), and creates a **Virgo Studio** Desktop shortcut.
+`setup.ps1` installs frontend packages, compiles the 100% pure-Rust + Tauri v2 binaries (`app\Virgo Studio.exe` & `app\virgo-cli.exe`), bundles optional MIT `onnxruntime.dll` if present in `runtime\onnxruntime\`, and creates a **Virgo Studio** Desktop shortcut.
 
 <details>
 <summary><strong>Setup flags & fast incremental updater</strong></summary>
@@ -165,22 +164,25 @@ powershell -ExecutionPolicy Bypass -File .\update.ps1
 
 ```text
 Project-Virgo-Studio/
-├── crates/               # Pure-Rust workspace crates (0 unsafe, MIT)
+├── crates/               # 100% Pure-Rust workspace crates (0 unsafe, MIT, Zero Python)
 │   ├── virgo-model/      # Schema v2 ProjectState, presets, music theory, starter songs
 │   ├── virgo-project/    # Split-folder MySong.virgo/, atomic I/O, SHA-256 blobs, SQLite WAL history, watcher
 │   ├── virgo-session/    # Unified typed command engine, atomic tx, permissions, Markdown Vault & safe assets
-│   └── virgo-mcp/        # Zero-TCP local Windows named-pipe bridge & JSON-RPC 2.0 stdio MCP server
+│   ├── virgo-mcp/        # Zero-TCP local Windows named-pipe bridge & JSON-RPC 2.0 stdio MCP server
+│   ├── virgo-dsp/        # PolyBLEP 23-archetype synth, rustysynth SF2, WSOLA stretch, FX+sidechain, Auto-Tune/Voice Changer, BS.1770 LUFS + Mix Doctor
+│   ├── virgo-media/      # Unified live=offline GraphRenderer, symphonia decode, WAV/FLAC/320k MP3 encode, .mid/.dawproject/.virgodaw & ElevenLabs TTS
+│   ├── virgo-engine/     # WASAPI Shared/Exclusive real-time audio, lock-free rtrb bridge, atomic MeterBank, WinMM MIDI & disk-streaming recorder
+│   └── virgo-vocals/     # Pure-Rust DiffSinger ONNX singing engine (ort v2 CUDA/DirectML/CPU), EN/JA/TR G2P, SHA-256 cache, multi-voicebank & harmony stacks
 ├── apps/
-│   ├── virgo-desktop/    # Native Tauri v2 shell (Virgo Studio.exe), OS Credential Manager, consent UI
-│   └── virgo-cli/        # Headless CLI & MCP attach client (inspect, commands, migrate, mcp)
-├── src/                  # React 19 + TypeScript UI, decoupled playback store, Web Audio preview
-├── python/               # Transitional Phase 1 one-shot dsp_worker.py (retired in Phases 2-3)
-├── scripts/              # Native release packager (build-exe.ps1), extras downloader, file-type registration
+│   ├── virgo-desktop/    # Native Tauri v2 shell (Virgo Studio.exe), OS Credential Manager, permission handler, consent UI
+│   └── virgo-cli/        # Headless CLI & MCP attach client (inspect, commands, migrate, render, analyze, devices, voicebanks, mcp)
+├── src/                  # React 19 + TypeScript UI, decoupled 60Hz playback store
+├── scripts/              # Native release packager (build-exe.ps1) & file-type registration
 ├── assets/               # App icon, runtime SoundFonts, drum kits & voicebanks (gitignored)
 ├── docs/assets/          # README hero banner & demo screenshot
 ├── LICENSE & NOTICE      # 100% MIT License + optional starter asset attributions
 ├── CHANGELOG.md          # Full version update log (also viewable in-app)
-├── setup.ps1             # One-command Windows installer
+├── setup.ps1             # One-command Windows installer (Zero Python)
 ├── update.ps1            # Fast incremental updater
 ├── SETUP.md              # Detailed setup, flags & troubleshooting
 └── AGENTS.md             # AI Agent & MCP integration handbook

@@ -1,0 +1,24 @@
+[package]
+name = "virgo-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+virgo-model.workspace = true
+cpal.workspace = true
+rtrb.workspace = true
+midir.workspace = true
+hound.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+wasapi.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

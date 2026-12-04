@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, KeyRound, Mic, Pause, Play, Plus, Sparkles, Upload, Wand2, Waves } from 'lucide-react';
 import { useDawStore } from '../store/useDawStore';
 import { usePlaybackStore } from '../store/usePlaybackStore';
-import { virgoBridge } from '../ipc/virgoBridge';
+import { virgoBridge, VoicebankInfo, VocalsRuntimeStatus } from '../ipc/virgoBridge';
 import { NOTE_NAMES, SCALE_LABELS } from '../audio/musicTheory';
 import { VocaloidPersonaMeta } from '../types/daw';
 import { BUILTIN_VOCALOID_PERSONAS } from '../data/presetsFallback';
@@ -84,7 +84,36 @@ export const VocalStudio: React.FC = () => {
   const [pace, setPace] = useState<'slow' | 'normal' | 'fast'>('normal');
   const [registerShift, setRegisterShift] = useState<number>(0); // -5 Low | 0 Normal | +5 High
   const [vocBackend, setVocBackend] = useState('diffsinger_onnx');
+  const [voicebanks, setVoicebanks] = useState<VoicebankInfo[]>([]);
+  const [selectedVoicebank, setSelectedVoicebank] = useState<string>('');
+  const [vocRuntime, setVocRuntime] = useState<VocalsRuntimeStatus | null>(null);
+  const [harmonyPreset, setHarmonyPreset] = useState<string>('pop_duo');
+  const [harmonyBusy, setHarmonyBusy] = useState(false);
   const voicebankInputRef = useRef<HTMLInputElement | null>(null);
+
+  const refreshVoicebanks = async () => {
+    if (!virgoBridge.isDesktop()) return;
+    try {
+      const [vbs, rt] = await Promise.all([
+        virgoBridge.vocalsListVoicebanks(),
+        virgoBridge.vocalsRuntimeStatus(),
+      ]);
+      setVoicebanks(vbs || []);
+      setVocRuntime(rt || null);
+      if (vbs?.length > 0 && !selectedVoicebank) {
+        const firstReady = vbs.find((v) => v.diffsinger_ready) || vbs[0];
+        setSelectedVoicebank(firstReady.name);
+      }
+    } catch {
+      // ignore during startup
+    }
+  };
+
+  useEffect(() => {
+    if (subTab === 'vocaloid') {
+      void refreshVoicebanks();
+    }
+  }, [subTab]);
 
   const handleImportVoicebankZip = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -96,6 +125,7 @@ export const VocalStudio: React.FC = () => {
           `Imported voicebank '${res.name}' into assets/voicebanks/${res.name}${res.diffsinger_detected ? ' (DiffSinger ready!)' : ''}`,
           'ui'
         );
+        void refreshVoicebanks();
       } else {
         useDawStore.getState().notify(res.detail || res.error || 'Voicebank import failed', 'error');
       }
@@ -290,16 +320,45 @@ export const VocalStudio: React.FC = () => {
       notes,
       backend: vocBackend,
       language: vocLanguage,
+      voicebank: selectedVoicebank || undefined,
       start_beat: startBeat,
       vibrato_rate_hz: vibRate,
       vibrato_depth_cents: vibDepth,
       formant_shift_st: vocFormant,
       breathiness: vocBreath,
       brightness: vocBrightness,
-      clip_name: `${personaName}: ${words.join(' ').slice(0, 22)}`,
+      clip_name: `${selectedVoicebank || personaName}: ${words.join(' ').slice(0, 22)}`,
     });
     if (created) {
       seek(startBeat);
+    }
+  };
+
+  const runHarmonyStack = async () => {
+    if (!vocalTrack) return;
+    setHarmonyBusy(true);
+    try {
+      const res = await virgoBridge.vocalsGenerateHarmony({
+        track_id: vocalTrack.id,
+        clip_id: clip?.id ?? null,
+        preset: harmonyPreset,
+        lyrics: lyricWords.join(' '),
+        language: vocLanguage,
+        voicebank: selectedVoicebank || null,
+        synthesize_audio: true,
+      });
+      if (res?.ok) {
+        useDawStore.getState().notify(
+          res.summary || `Generated ${harmonyPreset} harmony stack (${res.created_tracks || 1} layer(s))`,
+          'ui'
+        );
+      } else {
+        useDawStore.getState().notify(res?.error || 'Harmony stack generation failed', 'error');
+      }
+    } catch (err: any) {
+      useDawStore.getState().notify(err?.message || 'Harmony stack generation failed', 'error');
+    } finally {
+      setHarmonyBusy(false);
     }
   };
 
@@ -764,12 +823,39 @@ export const VocalStudio: React.FC = () => {
 
         {subTab === 'vocaloid' && (
           <div className="space-y-2.5">
-            {/* Simple 1-Line Explainer */}
-            <div className="bg-violet-950/30 border border-violet-500/35 rounded px-3 py-1.5 flex items-center justify-between gap-2 text-[11px] text-violet-200">
+            {/* Pure-Rust DiffSinger ONNX Status + Multi-Voicebank Selector */}
+            <div className="bg-violet-950/30 border border-violet-500/35 rounded px-3 py-1.5 flex items-center justify-between gap-2 flex-wrap text-[11px] text-violet-200">
               <span>
-                <strong>CHiAKi Neural DiffSinger (Local AI):</strong> Sings in <strong>English</strong>, <strong>Japanese</strong>, &amp; <strong>Turkish</strong>! Use hyphens for syllables (e.g. <code>to-night</code>, <code>ge-ce</code>), tuned to <strong className="text-white">{project.transport.key} {project.transport.scale}</strong>.
+                <strong>Pure-Rust DiffSinger ONNX (Zero Python):</strong> Sings in <strong>EN / JA / TR</strong> tuned to <strong className="text-white">{project.transport.key} {project.transport.scale}</strong>.
               </span>
-              <span className="text-[10px] font-mono text-violet-300 shrink-0">Places clip at beat {currentBeat.toFixed(1)}</span>
+              <div className="flex items-center gap-2 shrink-0">
+                {vocRuntime && (
+                  <span
+                    className={`text-[9.5px] font-mono px-1.5 py-0.5 rounded border ${
+                      vocRuntime.gpu_accelerated
+                        ? 'bg-emerald-500/20 text-emerald-200 border-emerald-400/40'
+                        : 'bg-sky-500/15 text-sky-200 border-sky-400/35'
+                    }`}
+                  >
+                    {vocRuntime.active_provider}
+                  </span>
+                )}
+                {voicebanks.length > 0 && (
+                  <select
+                    value={selectedVoicebank}
+                    onChange={(e) => setSelectedVoicebank(e.target.value)}
+                    className="studio-input py-0.5 text-[10.5px] max-w-[160px]"
+                    title="Select installed DiffSinger voicebank"
+                  >
+                    {voicebanks.map((vb) => (
+                      <option key={vb.id} value={vb.name}>
+                        {vb.name} ({vb.languages.slice(0, 3).join('/').toUpperCase() || 'MULTI'})
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <span className="text-[10px] font-mono text-violet-300">Beat {currentBeat.toFixed(1)}</span>
+              </div>
             </div>
 
             {/* Step 1: Pick a Singer */}
@@ -1042,6 +1128,34 @@ export const VocalStudio: React.FC = () => {
                     {isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
                   </button>
                 </div>
+
+                {/* 1-Click Diatonic Harmony & Choir Stack Generator */}
+                <div className="pt-1.5 border-t border-[var(--v-border-soft)] space-y-1">
+                  <div className="text-[9.5px] font-mono uppercase text-fuchsia-300">1-Click Harmony / Choir Stack</div>
+                  <div className="flex gap-1">
+                    <select
+                      value={harmonyPreset}
+                      onChange={(e) => setHarmonyPreset(e.target.value)}
+                      className="studio-input flex-1 py-1 text-[10px]"
+                    >
+                      <option value="pop_duo">Pop Duo (3rd Above + Octave Air)</option>
+                      <option value="third_above">Diatonic 3rd Above</option>
+                      <option value="third_below">Diatonic 3rd Below</option>
+                      <option value="fifth_above">Power 5th Above</option>
+                      <option value="octave_up">High Octave Doubler</option>
+                      <option value="octave_down">Low Octave Warmth</option>
+                      <option value="choir_satb">4-Part SATB Choir Stack</option>
+                    </select>
+                    <button
+                      onClick={runHarmonyStack}
+                      disabled={harmonyBusy || !!busyLabel}
+                      className="studio-btn px-2 py-1 text-[10px] bg-fuchsia-500/20 border-fuchsia-400/50 text-fuchsia-200 hover:bg-fuchsia-500/30 shrink-0"
+                      title="Generate scale-locked diatonic vocal harmonies with stereo pan & micro-timing"
+                    >
+                      <Sparkles className="w-3 h-3" /> {harmonyBusy ? '...' : 'Harmonize'}
+                    </button>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
@@ -1064,7 +1178,7 @@ export const VocalStudio: React.FC = () => {
                 </span>
               </div>
               <p className="text-[10.5px] text-slate-400 leading-relaxed">
-                Stored locally in <code className="text-slate-300">.virgo-secrets.json</code> on your PC. Never included in <code>.virgodaw</code> exports.
+                Stored securely in <strong className="text-slate-200">Windows Credential Manager</strong> (OS DPAPI). Never written to plaintext files or included in <code>.virgodaw</code> exports.
               </p>
               <input
                 type="password"

@@ -5,12 +5,16 @@ members = [
     "crates/virgo-project",
     "crates/virgo-session",
     "crates/virgo-mcp",
+    "crates/virgo-dsp",
+    "crates/virgo-media",
+    "crates/virgo-engine",
+    "crates/virgo-vocals",
     "apps/virgo-cli",
     "apps/virgo-desktop",
 ]
 
 [workspace.package]
-version = "2.0.0-alpha.1"
+version = "2.0.0-alpha.3"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"
@@ -31,6 +35,7 @@ unreachable = "deny"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 serde_path_to_error = "0.1"
+serde_yaml_ng = "0.10"
 uuid = { version = "1", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 sha2 = "0.10"
@@ -49,10 +54,32 @@ thiserror = "2"
 tauri = { version = "2.13" }
 tauri-build = "2.8"
 
+# Phase 2 & 3 Pure-Rust Audio, Media, Engine & DiffSinger ONNX (100% permissive licenses)
+cpal = "0.18"
+wasapi = "0.28"
+rustysynth = "1.3"
+rtrb = "0.4"
+hound = "3.5"
+symphonia = { version = "0.6", features = ["all"] }
+flacenc = { version = "0.5", default-features = false }
+rusty_mp3 = "1.2"
+rustfft = "6.4"
+realfft = "3.5"
+midir = "0.11"
+midly = "0.5"
+quick-xml = "0.42"
+base64 = "0.23"
+ndarray = "0.17"
+ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "ndarray", "load-dynamic", "directml", "cuda", "api-24"] }
+
 virgo-model = { path = "crates/virgo-model" }
 virgo-project = { path = "crates/virgo-project" }
 virgo-session = { path = "crates/virgo-session" }
 virgo-mcp = { path = "crates/virgo-mcp" }
+virgo-dsp = { path = "crates/virgo-dsp" }
+virgo-media = { path = "crates/virgo-media" }
+virgo-engine = { path = "crates/virgo-engine" }
+virgo-vocals = { path = "crates/virgo-vocals" }
 
 [profile.release]
 lto = "thin"

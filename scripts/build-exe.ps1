@@ -39,6 +39,15 @@ $AppCli = Join-Path $AppDir "virgo-cli.exe"
 Copy-Item $SrcStudio $AppExe -Force
 Copy-Item $SrcCli $AppCli -Force
 
+# Bundle onnxruntime.dll (MIT) if present in runtime/onnxruntime/ so pure-Rust DiffSinger ONNX runs out of the box with zero Python!
+$OrtDir = Join-Path $Root "runtime\onnxruntime"
+if (Test-Path (Join-Path $OrtDir "onnxruntime.dll")) {
+  Get-ChildItem $OrtDir -Filter "*.dll" | ForEach-Object {
+    Copy-Item $_.FullName (Join-Path $AppDir $_.Name) -Force
+  }
+  Write-Host "Bundled ONNX Runtime DLLs from runtime\onnxruntime\" -ForegroundColor Green
+}
+
 $WshShell = New-Object -ComObject WScript.Shell
 $Desktop = [Environment]::GetFolderPath('Desktop')
 foreach ($ShortcutPath in @(

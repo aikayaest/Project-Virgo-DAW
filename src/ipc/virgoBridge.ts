@@ -64,6 +64,74 @@ export interface McpConsentRequestEvent {
   command_id: string;
 }
 
+export interface NativeAudioDeviceInfo {
+  id: string;
+  name: string;
+  is_default: boolean;
+  is_input: boolean;
+  supported_sample_rates: number[];
+  min_buffer_frames: number;
+  max_buffer_frames: number;
+}
+
+export interface NativeMidiPortInfo {
+  index: number;
+  name: string;
+}
+
+export interface NativeAudioStatus {
+  driver_mode: 'wasapi_shared' | 'wasapi_exclusive';
+  output_device_id: string | null;
+  input_device_id: string | null;
+  midi_input_port: string | null;
+  sample_rate: number;
+  buffer_frames: number;
+  playing: boolean;
+  recording: boolean;
+  cpu_load_pct: number;
+  underruns: number;
+  backend_label: string;
+}
+
+export interface NativeAudioDevicesResponse {
+  outputs: NativeAudioDeviceInfo[];
+  inputs: NativeAudioDeviceInfo[];
+  midi_inputs: NativeMidiPortInfo[];
+  status: NativeAudioStatus;
+}
+
+export interface NativeMeterEvent {
+  playing: boolean;
+  recording: boolean;
+  beat_pos: number;
+  count_in_beats: number;
+  master_peak_l: number;
+  master_peak_r: number;
+  track_peaks: Record<string, number>;
+  cpu_load_pct: number;
+  underruns: number;
+  sample_rate: number;
+  buffer_frames: number;
+}
+
+export interface VoicebankInfo {
+  id: string;
+  name: string;
+  path: string;
+  languages: string[];
+  speakers: string[];
+  diffsinger_ready: boolean;
+  portrait_path?: string | null;
+}
+
+export interface VocalsRuntimeStatus {
+  available: boolean;
+  active_provider: string;
+  gpu_accelerated: boolean;
+  dll_path: string | null;
+  voicebanks_count: number;
+}
+
 export function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
@@ -184,7 +252,7 @@ export const virgoBridge = {
   },
 
   async getAppVersion(): Promise<string> {
-    if (!isTauriRuntime()) return '2.0.0-alpha.1';
+    if (!isTauriRuntime()) return '2.0.0-alpha.3';
     return invoke<string>('virgo_get_app_version');
   },
 
@@ -198,6 +266,82 @@ export const virgoBridge = {
 
   async dspBridge(action: string, payload: Record<string, any> = {}): Promise<any> {
     return invoke('virgo_dsp_bridge', { action, payload });
+  },
+
+  // Phase 2: Pure-Rust Real-Time WASAPI Audio Engine & Native WinMM MIDI
+  async audioListDevices(): Promise<NativeAudioDevicesResponse> {
+    return invoke<NativeAudioDevicesResponse>('virgo_audio_list_devices');
+  },
+
+  async audioConfigure(config: {
+    driver_mode?: 'wasapi_shared' | 'wasapi_exclusive';
+    output_device_id?: string | null;
+    input_device_id?: string | null;
+    midi_input_port?: string | null;
+    sample_rate?: number;
+    buffer_frames?: number;
+  }): Promise<NativeAudioStatus> {
+    return invoke<NativeAudioStatus>('virgo_audio_configure', { config });
+  },
+
+  async audioPlay(startBeat?: number): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await invoke('virgo_audio_play', { startBeat: startBeat ?? null });
+  },
+
+  async audioPause(): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await invoke('virgo_audio_pause');
+  },
+
+  async audioStop(): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await invoke('virgo_audio_stop');
+  },
+
+  async audioSeek(beat: number): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await invoke('virgo_audio_seek', { beat });
+  },
+
+  async audioLiveMidi(event: {
+    kind: 'note_on' | 'note_off' | 'all_notes_off';
+    track_id?: string | null;
+    pitch?: number;
+    velocity?: number;
+  }): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await invoke('virgo_audio_live_midi', { event });
+  },
+
+  async audioStartRecording(trackId: string, countInBars = 1, latencyMs = 12): Promise<any> {
+    return invoke('virgo_audio_start_recording', { trackId, countInBars, latencyMs });
+  },
+
+  async audioStopRecording(): Promise<any> {
+    return invoke('virgo_audio_stop_recording');
+  },
+
+  // Phase 3: Pure-Rust DiffSinger ONNX Vocals & Harmony Stack
+  async vocalsRuntimeStatus(): Promise<VocalsRuntimeStatus> {
+    return invoke<VocalsRuntimeStatus>('virgo_vocals_runtime_status');
+  },
+
+  async vocalsListVoicebanks(): Promise<VoicebankInfo[]> {
+    return invoke<VoicebankInfo[]>('virgo_vocals_list_voicebanks');
+  },
+
+  async vocalsGenerateHarmony(payload: {
+    track_id: string;
+    clip_id?: string | null;
+    preset: string;
+    lyrics?: string;
+    notes?: any[];
+    language?: string;
+    voicebank?: string | null;
+    synthesize_audio?: boolean;
+  }): Promise<any> {
+    return invoke('virgo_vocals_generate_harmony', { payload });
   },
 
   // Native Tauri v2 window controls (replacing Electron preload bridge)
@@ -277,6 +421,17 @@ export const virgoBridge = {
     if (!isTauriRuntime()) return () => {};
     let unlisten: UnlistenFn | null = null;
     void listen<McpConsentRequestEvent>('virgo:mcp-consent-request', (ev) => cb(ev.payload)).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      unlisten?.();
+    };
+  },
+
+  onNativeMeters(cb: (evt: NativeMeterEvent) => void): () => void {
+    if (!isTauriRuntime()) return () => {};
+    let unlisten: UnlistenFn | null = null;
+    void listen<NativeMeterEvent>('virgo:meters', (ev) => cb(ev.payload)).then((fn) => {
       unlisten = fn;
     });
     return () => {

@@ -45,6 +45,7 @@ import {
 import { useDawStore } from '../store/useDawStore';
 import { Track } from '../types/daw';
 import { useI18n } from '../data/i18n';
+import { virgoBridge } from '../ipc/virgoBridge';
 import { HelpTip } from './HelpTip';
 
 const PIANO_KEY_OFFSETS: Record<string, number> = {
@@ -634,7 +635,7 @@ export const PlayModeView: React.FC = () => {
       const [status, note, velocity] = ev.data || [];
       if ((status & 0xf0) === 0x90 && velocity > 0) playOrRecordNote(note, velocity);
     };
-    if (typeof navigator !== 'undefined' && typeof (navigator as any).requestMIDIAccess === 'function') {
+    if (!virgoBridge.isDesktop() && typeof navigator !== 'undefined' && typeof (navigator as any).requestMIDIAccess === 'function') {
       (navigator as any).requestMIDIAccess().then((access: any) => {
         midiAccess = access;
         for (const input of access.inputs.values()) input.onmidimessage = onMidi;
