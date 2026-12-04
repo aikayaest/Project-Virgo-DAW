@@ -278,6 +278,8 @@ class VirgoSandboxEngine {
   private proj: SandboxProject = createDefaultSandboxProject();
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
+  private masterVolume = 0.85;
+  private pendingStepTimers = new Set<number>();
 
   public onStep?: (globalStep: number) => void;
 
@@ -285,12 +287,20 @@ class VirgoSandboxEngine {
     this.proj = proj;
   }
 
+  public setMasterVolume(vol: number) {
+    const clamped = Math.max(0, Math.min(1.5, Number.isFinite(vol) ? vol : 0.85));
+    this.masterVolume = clamped;
+    if (this.masterGain && this.ctx) {
+      this.masterGain.gain.setTargetAtTime(clamped, this.ctx.currentTime, 0.015);
+    }
+  }
+
   private async ensureBus(): Promise<{ ctx: AudioContext; out: GainNode }> {
     const ctx = await audioEngine.ensureContext();
     this.ctx = ctx;
     if (!this.masterGain || this.masterGain.context !== ctx) {
       this.masterGain = ctx.createGain();
-      this.masterGain.gain.value = 0.85;
+      this.masterGain.gain.value = this.masterVolume;
       this.masterGain.connect(ctx.destination);
     }
     return { ctx, out: this.masterGain };
@@ -325,6 +335,19 @@ class VirgoSandboxEngine {
       window.clearInterval(this.timer);
       this.timer = null;
     }
+    for (const id of this.pendingStepTimers) {
+      window.clearTimeout(id);
+    }
+    this.pendingStepTimers.clear();
+    if (this.masterGain && this.ctx) {
+      // Smoothly ramp to silence and reconnect gain on next start
+      this.masterGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.01);
+      window.setTimeout(() => {
+        if (!this.isRunning && this.masterGain && this.ctx) {
+          this.masterGain.gain.setValueAtTime(this.masterVolume, this.ctx.currentTime);
+        }
+      }, 60);
+    }
     this.step = 0;
     this.onStep?.(-1);
   }
@@ -338,9 +361,11 @@ class VirgoSandboxEngine {
       this.scheduleStep(globalStep, this.nextStepTime, stepDur);
       const uiStep = globalStep;
       const delayMs = Math.max(0, (this.nextStepTime - this.ctx.currentTime) * 1000);
-      window.setTimeout(() => {
+      const tid = window.setTimeout(() => {
+        this.pendingStepTimers.delete(tid);
         if (this.isRunning) this.onStep?.(uiStep);
       }, delayMs);
+      this.pendingStepTimers.add(tid);
       this.nextStepTime += stepDur;
       this.step++;
     }

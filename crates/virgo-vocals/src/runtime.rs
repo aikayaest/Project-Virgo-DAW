@@ -83,7 +83,7 @@ struct InitializedOrt {
 }
 
 static ORT_RUNTIME: OnceLock<Mutex<Option<InitializedOrt>>> = OnceLock::new();
-static CUDA_PRELOADED: OnceLock<()> = OnceLock::new();
+static CUDA_PRELOADED_DIRS: OnceLock<Mutex<std::collections::HashSet<PathBuf>>> = OnceLock::new();
 static SESSION_CACHE: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<VoicebankSessions>>>>> =
     OnceLock::new();
 
@@ -159,10 +159,31 @@ pub fn candidate_ort_dylib_paths(workspace_root: Option<&Path>) -> Vec<PathBuf> 
         );
     }
 
-    // 5. Existing Virgo DAW venv installation on Windows
-    cands.push(PathBuf::from(
-        r"C:\Users\aikay\Documents\Virgo DAW\.venv\Lib\site-packages\onnxruntime\capi\onnxruntime.dll",
-    ));
+    // 5. Optional VIRGO_RUNTIME_DIR environment variable override
+    if let Ok(rt_dir) = std::env::var("VIRGO_RUNTIME_DIR") {
+        let trimmed = rt_dir.trim();
+        if !trimmed.is_empty() {
+            let base = PathBuf::from(trimmed);
+            cands.push(base.join(lib));
+            cands.push(base.join("onnxruntime").join(lib));
+        }
+    }
+
+    // 6. Standard user Documents\Virgo DAW runtime (portable via USERPROFILE)
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        let doc_base = PathBuf::from(profile).join("Documents").join("Virgo DAW");
+        cands.push(doc_base.join("app").join(lib));
+        cands.push(doc_base.join("runtime").join("onnxruntime").join(lib));
+        cands.push(
+            doc_base
+                .join(".venv")
+                .join("Lib")
+                .join("site-packages")
+                .join("onnxruntime")
+                .join("capi")
+                .join(lib),
+        );
+    }
 
     cands
 }
@@ -170,87 +191,106 @@ pub fn candidate_ort_dylib_paths(workspace_root: Option<&Path>) -> Vec<PathBuf> 
 /// Safely preload NVIDIA CUDA 12/13 and cuDNN 9 DLLs from pip `nvidia/*/bin` folders
 /// using `ort::util::preload_dylib` (zero unsafe code in this crate).
 fn preload_cuda_dylibs(dll_path: &Path, workspace_root: Option<&Path>) {
-    CUDA_PRELOADED.get_or_init(|| {
-        let mut nvidia_roots: Vec<PathBuf> = Vec::new();
+    let key = dll_path
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| dll_path.to_path_buf());
+    let preloaded = CUDA_PRELOADED_DIRS.get_or_init(|| Mutex::new(std::collections::HashSet::new()));
+    if let Ok(mut guard) = preloaded.lock()
+        && !guard.insert(key)
+    {
+        return;
+    }
 
-        // Derive site-packages/nvidia next to onnxruntime/capi/onnxruntime.dll
-        if let Some(capi_dir) = dll_path.parent()
-            && let Some(ort_pkg_dir) = capi_dir.parent()
-            && let Some(site_pkgs) = ort_pkg_dir.parent()
-        {
-            let nv = site_pkgs.join("nvidia");
-            if nv.is_dir() {
-                nvidia_roots.push(nv);
+    let mut nvidia_roots: Vec<PathBuf> = Vec::new();
+
+    // Derive site-packages/nvidia next to onnxruntime/capi/onnxruntime.dll
+    if let Some(capi_dir) = dll_path.parent()
+        && let Some(ort_pkg_dir) = capi_dir.parent()
+        && let Some(site_pkgs) = ort_pkg_dir.parent()
+    {
+        let nv = site_pkgs.join("nvidia");
+        if nv.is_dir() {
+            nvidia_roots.push(nv);
+        }
+    }
+
+    if let Some(ws) = workspace_root {
+        let nv = ws
+            .join(".venv")
+            .join("Lib")
+            .join("site-packages")
+            .join("nvidia");
+        if nv.is_dir() && !nvidia_roots.contains(&nv) {
+            nvidia_roots.push(nv);
+        }
+        let rt_nv = ws.join("runtime").join("nvidia");
+        if rt_nv.is_dir() && !nvidia_roots.contains(&rt_nv) {
+            nvidia_roots.push(rt_nv);
+        }
+    }
+
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        let doc_nv = PathBuf::from(profile)
+            .join("Documents")
+            .join("Virgo DAW")
+            .join(".venv")
+            .join("Lib")
+            .join("site-packages")
+            .join("nvidia");
+        if doc_nv.is_dir() && !nvidia_roots.contains(&doc_nv) {
+            nvidia_roots.push(doc_nv);
+        }
+    }
+
+    // Topological dependency order for Windows `LoadLibraryExW(..., 0)`:
+    // CUDA runtime/NVRTC/BLAS/FFT first, then `cudnn_graph64_9.dll` before `cudnn_ops64_9.dll`,
+    // then all remaining cuDNN 9 sublibraries, and `cudnn64_9.dll` LAST.
+    #[cfg(target_os = "windows")]
+    const ORDERED_CUDA_LIBS: &[(&str, &str)] = &[
+        ("cuda_runtime", "cudart64_12.dll"),
+        ("cuda_runtime", "cudart64_13.dll"),
+        ("nvjitlink", "nvJitLink_120_0.dll"),
+        ("cublas", "cublasLt64_12.dll"),
+        ("cublas", "cublas64_12.dll"),
+        ("cublas", "cublasLt64_13.dll"),
+        ("cublas", "cublas64_13.dll"),
+        ("cufft", "cufft64_11.dll"),
+        ("cufft", "cufftw64_11.dll"),
+        ("cufft", "cufft64_12.dll"),
+        ("curand", "curand64_10.dll"),
+        ("cuda_nvrtc", "nvrtc-builtins64_129.dll"),
+        ("cuda_nvrtc", "nvrtc64_120_0.dll"),
+        ("cudnn", "cudnn_graph64_9.dll"),
+        ("cudnn", "cudnn_ops64_9.dll"),
+        ("cudnn", "cudnn_heuristic64_9.dll"),
+        ("cudnn", "cudnn_adv64_9.dll"),
+        ("cudnn", "cudnn_cnn64_9.dll"),
+        ("cudnn", "cudnn_engines_precompiled64_9.dll"),
+        ("cudnn", "cudnn_engines_runtime_compiled64_9.dll"),
+        ("cudnn", "cudnn_engines_tensor_ir64_9.dll"),
+        ("cudnn", "cudnn_ext64_9.dll"),
+        ("cudnn", "cudnn64_9.dll"),
+    ];
+
+    #[cfg(target_os = "windows")]
+    for nv_root in &nvidia_roots {
+        for &(sub, file) in ORDERED_CUDA_LIBS {
+            let candidate = nv_root.join(sub).join("bin").join(file);
+            if candidate.is_file() {
+                let _ = ort::util::preload_dylib(&candidate);
             }
         }
+    }
 
-        if let Some(ws) = workspace_root {
-            let nv = ws
-                .join(".venv")
-                .join("Lib")
-                .join("site-packages")
-                .join("nvidia");
-            if nv.is_dir() && !nvidia_roots.contains(&nv) {
-                nvidia_roots.push(nv);
-            }
+    // Also preload onnxruntime_providers_shared.dll next to onnxruntime.dll if present
+    #[cfg(target_os = "windows")]
+    if let Some(dll_dir) = dll_path.parent() {
+        let shared = dll_dir.join("onnxruntime_providers_shared.dll");
+        if shared.is_file() {
+            let _ = ort::util::preload_dylib(&shared);
         }
-
-        let virgo_nv = PathBuf::from(
-            r"C:\Users\aikay\Documents\Virgo DAW\.venv\Lib\site-packages\nvidia",
-        );
-        if virgo_nv.is_dir() && !nvidia_roots.contains(&virgo_nv) {
-            nvidia_roots.push(virgo_nv);
-        }
-
-        // Topological dependency order for Windows `LoadLibraryExW(..., 0)`:
-        // CUDA runtime/NVRTC/BLAS/FFT first, then `cudnn_graph64_9.dll` before `cudnn_ops64_9.dll`,
-        // then all remaining cuDNN 9 sublibraries, and `cudnn64_9.dll` LAST.
-        #[cfg(target_os = "windows")]
-        const ORDERED_CUDA_LIBS: &[(&str, &str)] = &[
-            ("cuda_runtime", "cudart64_12.dll"),
-            ("cuda_runtime", "cudart64_13.dll"),
-            ("nvjitlink", "nvJitLink_120_0.dll"),
-            ("cublas", "cublasLt64_12.dll"),
-            ("cublas", "cublas64_12.dll"),
-            ("cublas", "cublasLt64_13.dll"),
-            ("cublas", "cublas64_13.dll"),
-            ("cufft", "cufft64_11.dll"),
-            ("cufft", "cufftw64_11.dll"),
-            ("cufft", "cufft64_12.dll"),
-            ("curand", "curand64_10.dll"),
-            ("cuda_nvrtc", "nvrtc-builtins64_129.dll"),
-            ("cuda_nvrtc", "nvrtc64_120_0.dll"),
-            ("cudnn", "cudnn_graph64_9.dll"),
-            ("cudnn", "cudnn_ops64_9.dll"),
-            ("cudnn", "cudnn_heuristic64_9.dll"),
-            ("cudnn", "cudnn_adv64_9.dll"),
-            ("cudnn", "cudnn_cnn64_9.dll"),
-            ("cudnn", "cudnn_engines_precompiled64_9.dll"),
-            ("cudnn", "cudnn_engines_runtime_compiled64_9.dll"),
-            ("cudnn", "cudnn_engines_tensor_ir64_9.dll"),
-            ("cudnn", "cudnn_ext64_9.dll"),
-            ("cudnn", "cudnn64_9.dll"),
-        ];
-
-        #[cfg(target_os = "windows")]
-        for nv_root in &nvidia_roots {
-            for &(sub, file) in ORDERED_CUDA_LIBS {
-                let candidate = nv_root.join(sub).join("bin").join(file);
-                if candidate.is_file() {
-                    let _ = ort::util::preload_dylib(&candidate);
-                }
-            }
-        }
-
-        // Also preload onnxruntime_providers_shared.dll next to onnxruntime.dll if present
-        #[cfg(target_os = "windows")]
-        if let Some(dll_dir) = dll_path.parent() {
-            let shared = dll_dir.join("onnxruntime_providers_shared.dll");
-            if shared.is_file() {
-                let _ = ort::util::preload_dylib(&shared);
-            }
-        }
-    });
+    }
 }
 
 /// Initialize the dynamic ONNX Runtime library from the best available candidate DLL.

@@ -58,11 +58,8 @@ export const InstrumentInspector: React.FC<{ embedded?: boolean }> = ({ embedded
   const handleImportDrumKit = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []);
     if (!files.length) return;
-    const kitName = window.prompt('Name for your custom Drum Kit:', 'My Custom Kit')?.trim();
-    if (!kitName) {
-      e.target.value = '';
-      return;
-    }
+    const baseFromFile = files[0].name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim().slice(0, 28);
+    const kitName = baseFromFile ? `${baseFromFile} Kit` : `Custom Kit ${new Date().toLocaleTimeString()}`;
     try {
       const res = await virgoBridge.importDrumKit(kitName, files);
       if (res.ok) {
@@ -350,14 +347,19 @@ export const InstrumentInspector: React.FC<{ embedded?: boolean }> = ({ embedded
                     <button
                       key={`${p.bank}:${p.program}`}
                       onClick={() => {
-                        setTrackInstrument(track.id, {
+                        void setTrackInstrument(track.id, {
                           engine: 'sf2',
                           sf2_path: activeSF2?.path,
                           sf2_bank: p.bank,
                           sf2_program: p.program,
                           preset_name: p.name,
+                        }).then(() => {
+                          window.setTimeout(() => {
+                            const freshTrack =
+                              useDawStore.getState().project?.tracks.find((t) => t.id === track.id) || track;
+                            void audioEngine.previewNote(freshTrack, 60, 108, 0.7);
+                          }, 80);
                         });
-                        setTimeout(() => audioEngine.previewNote(track, 60, 108, 0.7), 60);
                       }}
                       className={`w-full text-left px-2 py-1.5 rounded text-xs flex items-center justify-between border ${
                         active ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-200' : 'bg-[#0e121c] border-[#21293c] text-slate-300 hover:bg-[#171e2f]'

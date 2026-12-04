@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import {
   CheckCircle2,
   Circle,
@@ -23,6 +23,15 @@ export const FirstSongMissionModal: React.FC<FirstSongMissionModalProps> = ({ op
   const setUiMode = useDawStore((s) => s.setUiMode);
   const setActiveBottomTab = useDawStore((s) => s.setActiveBottomTab);
   const setShowAnalyzerModal = useDawStore((s) => s.setShowAnalyzerModal);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
 
   if (!open || !project) return null;
 
@@ -119,8 +128,14 @@ export const FirstSongMissionModal: React.FC<FirstSongMissionModalProps> = ({ op
   const pct = Math.round((completed / stages.length) * 100);
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="virgo-panel border border-[var(--v-border)] rounded-lg w-full max-w-2xl max-h-[88vh] flex flex-col overflow-hidden shadow-2xl">
+    <div
+      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 virgo-modal-backdrop"
+      onClick={onClose}
+    >
+      <div
+        className="virgo-panel border border-[var(--v-border)] rounded-xl w-full max-w-2xl max-h-[88vh] flex flex-col overflow-hidden shadow-2xl virgo-modal-enter"
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="virgo-accent-bar shrink-0" />
         <div className="px-4 py-3 border-b border-[var(--v-border)] flex items-center justify-between">
           <div className="flex items-center gap-2">

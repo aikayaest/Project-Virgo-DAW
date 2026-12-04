@@ -53,19 +53,19 @@ impl DiffSingerEngine {
         }
     }
 
-    /// Create an engine rooted at `workspace_root` (uses `<workspace>/assets` if voicebanks exist
-    /// there, otherwise falls back to the installed Virgo DAW assets directory if present).
+    /// Create an engine rooted at `workspace_root` (always prefers `<workspace>/assets` so newly
+    /// imported voicebanks are discovered immediately, with optional `VIRGO_ASSETS_DIR` override).
     pub fn from_workspace(workspace_root: &Path) -> Self {
         let local_assets = workspace_root.join("assets");
-        let assets_dir = if !scan_voicebanks(&local_assets).is_empty() {
-            local_assets
-        } else {
-            let fallback = PathBuf::from(r"C:\Users\aikay\Documents\Virgo DAW\assets");
-            if fallback.join("voicebanks").is_dir() {
-                fallback
+        let assets_dir = if let Ok(env_assets) = std::env::var("VIRGO_ASSETS_DIR") {
+            let p = PathBuf::from(env_assets.trim());
+            if p.join("voicebanks").is_dir() && scan_voicebanks(&local_assets).is_empty() {
+                p
             } else {
                 local_assets
             }
+        } else {
+            local_assets
         };
         Self::new(Some(workspace_root.to_path_buf()), assets_dir)
     }

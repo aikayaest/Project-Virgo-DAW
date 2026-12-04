@@ -240,7 +240,7 @@ mod win32_impl {
                 unsafe {
                     let _ = ShowWindow(hwnd, SW_SHOW);
                     let mut msg = MSG::default();
-                    while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                    while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
                         let _ = TranslateMessage(&msg);
                         DispatchMessageW(&msg);
                     }

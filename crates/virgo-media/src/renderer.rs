@@ -1683,6 +1683,19 @@ pub fn render_project_offline(
     opts: &OfflineRenderOptions,
     sf2_cache: Option<&Sf2Cache>,
 ) -> OfflineRenderResult {
+    render_project_offline_cached(project, project_dir, workspace_root, opts, sf2_cache, None)
+}
+
+/// Same as [`render_project_offline`], but reuses an optional [`AudioAssetCache`] so repeated
+/// Mix Doctor / Export / AI Producer previews skip redundant disk decode & resampling.
+pub fn render_project_offline_cached(
+    project: &ProjectState,
+    project_dir: &Path,
+    workspace_root: &Path,
+    opts: &OfflineRenderOptions,
+    sf2_cache: Option<&Sf2Cache>,
+    asset_cache: Option<&AudioAssetCache>,
+) -> OfflineRenderResult {
     let sr = opts.sample_rate.clamp(16_000, 192_000);
     let bpm = project.transport.bpm.clamp(20.0, 300.0);
     let spb = 60.0 / bpm;
@@ -1695,7 +1708,14 @@ pub fn render_project_offline(
     let total_seconds = eff_end_beat * spb + opts.tail_seconds.max(0.0);
     let total_samples = ((total_seconds * f64::from(sr)).round() as usize).max(sr as usize / 4);
 
-    let mut graph = GraphRenderer::compile(project, project_dir, workspace_root, sr, sf2_cache);
+    let mut graph = GraphRenderer::compile_cached(
+        project,
+        project_dir,
+        workspace_root,
+        sr,
+        sf2_cache,
+        asset_cache,
+    );
     let track_labels: Vec<String> = graph
         .tracks
         .iter()

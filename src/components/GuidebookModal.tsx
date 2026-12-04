@@ -104,6 +104,15 @@ export const GuidebookModal: React.FC = () => {
     filtered[0] ||
     GUIDEBOOK_ENTRIES[0];
 
+  useEffect(() => {
+    if (!showGuideModal) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowGuideModal(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [showGuideModal, setShowGuideModal]);
+
   if (!showGuideModal) return null;
 
   const entryTitle = isTr && currentEntry.titleTr ? currentEntry.titleTr : currentEntry.title;
@@ -121,7 +130,7 @@ export const GuidebookModal: React.FC = () => {
         if (e.target === e.currentTarget) setShowGuideModal(false);
       }}
     >
-      <div className="virgo-panel border border-[var(--v-border)] rounded-xl w-full max-w-5xl h-[84vh] flex flex-col overflow-hidden shadow-2xl">
+      <div className="virgo-panel border border-[var(--v-border)] rounded-xl w-full max-w-5xl h-[84vh] flex flex-col overflow-hidden shadow-2xl virgo-modal-enter">
         <div className="virgo-accent-bar" />
 
         {/* Friendly Top Header */}
@@ -142,13 +151,19 @@ export const GuidebookModal: React.FC = () => {
 
           <div className="flex items-center gap-2 flex-wrap">
             <button
-              onClick={() => startTour('play')}
+              onClick={() => {
+                setShowGuideModal(false);
+                startTour('play');
+              }}
               className="studio-btn border-[var(--v-primary-green)]/50 text-[var(--v-primary-yellow)]"
             >
               <Compass className="w-3.5 h-3.5 text-[var(--v-primary-green)]" /> Play Mode Tour
             </button>
             <button
-              onClick={() => startTour('pro')}
+              onClick={() => {
+                setShowGuideModal(false);
+                startTour('pro');
+              }}
               className="studio-btn border-[var(--v-support-purple)]/50"
             >
               <Compass className="w-3.5 h-3.5 text-[var(--v-support-pink)]" /> Pro Studio Tour

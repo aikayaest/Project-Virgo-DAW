@@ -43,6 +43,30 @@ export interface VirgoDesktopStateSnapshot {
   project_dir: string;
   problems: ProjectProblem[];
   pipe_id: string;
+  audio_warning?: string | null;
+  logs_dir?: string;
+}
+
+export interface DiagnosticLogEntry {
+  ts: string;
+  level: 'INFO' | 'WARN' | 'ERROR' | 'CRASH' | string;
+  target: string;
+  message: string;
+}
+
+export interface CrashReportInfo {
+  filename: string;
+  path: string;
+  bytes: number;
+  modified_utc: string;
+}
+
+export interface LogsTailResponse {
+  logs_dir: string;
+  log_file: string;
+  plugin_log_file: string;
+  entries: DiagnosticLogEntry[];
+  crash_reports: CrashReportInfo[];
 }
 
 export interface StateSyncEvent {
@@ -318,6 +342,42 @@ export const virgoBridge = {
     return invoke<boolean>('virgo_open_folder', { folderPath: folderPath ?? null });
   },
 
+  async openUrl(url: string): Promise<boolean> {
+    if (!isTauriRuntime()) {
+      window.open(url, '_blank', 'noopener,noreferrer');
+      return true;
+    }
+    return invoke<boolean>('virgo_open_url', { url });
+  },
+
+  async logFrontendEvent(payload: {
+    level: string;
+    target: string;
+    message: string;
+    details?: string;
+    write_crash_report?: boolean;
+  }): Promise<{ ok: boolean; crash_report_path?: string | null }> {
+    if (!isTauriRuntime()) return { ok: false, crash_report_path: null };
+    return invoke('virgo_log_frontend_event', { payload });
+  },
+
+  async logsTail(limit = 200, level?: string | null): Promise<LogsTailResponse> {
+    return invoke<LogsTailResponse>('virgo_logs_tail', { limit, level: level ?? null });
+  },
+
+  async logsClear(): Promise<{ ok: boolean }> {
+    return invoke('virgo_logs_clear');
+  },
+
+  async logsExportBundle(note?: string | null): Promise<{ ok: boolean; path: string; content: string }> {
+    return invoke('virgo_logs_export_bundle', { note: note ?? null });
+  },
+
+  async audioTestTone(): Promise<boolean> {
+    if (!isTauriRuntime()) return false;
+    return invoke<boolean>('virgo_audio_test_tone');
+  },
+
   async getAppVersion(): Promise<string> {
     if (!isTauriRuntime()) return '2.0.0';
     return invoke<string>('virgo_get_app_version');
@@ -529,64 +589,87 @@ export const virgoBridge = {
 
   onWindowMaximizedChange(cb: (maximized: boolean) => void): () => void {
     if (!isTauriRuntime()) return () => {};
+    let disposed = false;
     let unlisten: UnlistenFn | null = null;
     const win = getCurrentWindow();
-    void win.onResized(async () => {
-      try {
-        cb(await win.isMaximized());
-      } catch {
-        // ignore
-      }
-    }).then((fn) => {
-      unlisten = fn;
-    });
+    void win
+      .onResized(async () => {
+        try {
+          if (!disposed) cb(await win.isMaximized());
+        } catch {
+          // ignore
+        }
+      })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      });
     return () => {
+      disposed = true;
       unlisten?.();
     };
   },
 
   onStateSync(cb: (evt: StateSyncEvent) => void): () => void {
     if (!isTauriRuntime()) return () => {};
+    let disposed = false;
     let unlisten: UnlistenFn | null = null;
-    void listen<StateSyncEvent>('virgo:state-sync', (ev) => cb(ev.payload)).then((fn) => {
-      unlisten = fn;
+    void listen<StateSyncEvent>('virgo:state-sync', (ev) => {
+      if (!disposed) cb(ev.payload);
+    }).then((fn) => {
+      if (disposed) fn();
+      else unlisten = fn;
     });
     return () => {
+      disposed = true;
       unlisten?.();
     };
   },
 
   onProblems(cb: (problems: ProjectProblem[]) => void): () => void {
     if (!isTauriRuntime()) return () => {};
+    let disposed = false;
     let unlisten: UnlistenFn | null = null;
     void listen<{ problems: ProjectProblem[] }>('virgo:problems', (ev) => {
-      cb(ev.payload?.problems || []);
+      if (!disposed) cb(ev.payload?.problems || []);
     }).then((fn) => {
-      unlisten = fn;
+      if (disposed) fn();
+      else unlisten = fn;
     });
     return () => {
+      disposed = true;
       unlisten?.();
     };
   },
 
   onMcpConsentRequest(cb: (req: McpConsentRequestEvent) => void): () => void {
     if (!isTauriRuntime()) return () => {};
+    let disposed = false;
     let unlisten: UnlistenFn | null = null;
-    void listen<McpConsentRequestEvent>('virgo:mcp-consent-request', (ev) => cb(ev.payload)).then((fn) => {
-      unlisten = fn;
+    void listen<McpConsentRequestEvent>('virgo:mcp-consent-request', (ev) => {
+      if (!disposed) cb(ev.payload);
+    }).then((fn) => {
+      if (disposed) fn();
+      else unlisten = fn;
     });
     return () => {
+      disposed = true;
       unlisten?.();
     };
   },
 
   onNativeMeters(cb: (evt: NativeMeterEvent) => void): () => void {
     if (!isTauriRuntime()) return () => {};
+    let disposed = false;
     let unlisten: UnlistenFn | null = null;
-    void listen<NativeMeterEvent>('virgo:meters', (ev) => cb(ev.payload)).then((fn) => {
-      unlisten = fn;
+    void listen<NativeMeterEvent>('virgo:meters', (ev) => {
+      if (!disposed) cb(ev.payload);
+    }).then((fn) => {
+      if (disposed) fn();
+      else unlisten = fn;
     });
     return () => {
+      disposed = true;
       unlisten?.();
     };
   },

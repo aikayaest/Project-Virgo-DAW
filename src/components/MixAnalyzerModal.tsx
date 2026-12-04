@@ -81,10 +81,20 @@ export const MixAnalyzerModal: React.FC = () => {
   }, [format, targetLufs, stems, dawFormat, dawIncludeStems]);
 
   useEffect(() => {
-    if (showAnalyzerModal) {
-      if (!lastAnalysis) runMixAnalysis();
-      if (project?.name) setExportName(project.name);
-    }
+    if (!showAnalyzerModal) return;
+    // Always sync latest defaults from Settings when opening
+    const savedFmt = readPref<'wav' | 'flac' | 'mp3'>('virgo_exp_fmt', 'wav');
+    const savedLufs = readPref<string>('virgo_exp_lufs', '-14');
+    setFormat(savedFmt);
+    setTargetLufs(savedLufs);
+    if (!lastAnalysis) void runMixAnalysis();
+    if (project?.name) setExportName(project.name);
+
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowAnalyzerModal(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
   }, [showAnalyzerModal, project?.id]);
 
   if (!showAnalyzerModal) return null;
@@ -445,6 +455,7 @@ export const MixAnalyzerModal: React.FC = () => {
                   <option value="-10.6">-10.6 LUFS (Modern Loud Pop/Rock)</option>
                   <option value="-10">-10 LUFS (Club / High Energy)</option>
                   <option value="-16">-16 LUFS (Acoustic / Folk / Film)</option>
+                  <option value="-23">-23 LUFS (Broadcast EBU R128)</option>
                 </select>
               </div>
               <div>

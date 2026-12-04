@@ -142,12 +142,36 @@ impl WorkerProcess {
         let short = uid.get(..12).unwrap_or("worker");
         let pipe_name = host_pipe_name(short);
 
-        let mut child = Command::new(host_exe)
-            .arg("--pipe")
+        let mut cmd = Command::new(host_exe);
+        cmd.arg("--pipe")
             .arg(&pipe_name)
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stdout(Stdio::null());
+
+        // Capture worker stderr into workspace/logs/plugin-host.log instead of discarding it.
+        let stderr_cfg = host_exe
+            .parent()
+            .and_then(|p| p.parent())
+            .map(|root| root.join("logs"))
+            .and_then(|logs_dir| {
+                let _ = std::fs::create_dir_all(&logs_dir);
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(logs_dir.join("plugin-host.log"))
+                    .ok()
+            })
+            .map_or_else(Stdio::null, Stdio::from);
+        cmd.stderr(stderr_cfg);
+
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt as _;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+
+        let mut child = cmd
             .spawn()
             .map_err(|e| {
                 PluginError::WorkerSpawnFailed(format!(

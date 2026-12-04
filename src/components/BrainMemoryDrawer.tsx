@@ -78,13 +78,31 @@ export const BrainMemoryDrawer: React.FC = () => {
     } else if (payload.drum_kit) {
       await setTrackInstrument(selectedTrack.id, { engine: 'drums', drum_kit: payload.drum_kit });
       notify(`Loaded Vault drum kit '${payload.drum_kit}'`, 'ui');
+    } else if (payload.sf2_path) {
+      await setTrackInstrument(selectedTrack.id, {
+        engine: 'sf2',
+        sf2_path: payload.sf2_path,
+        sf2_bank: payload.sf2_bank ?? 0,
+        sf2_program: payload.sf2_program ?? 0,
+        preset_name: payload.preset_name || item.title,
+      });
+      notify(`Loaded Vault SoundFont '${payload.preset_name || item.title}' onto ${selectedTrack.name}`, 'ui');
+    } else if (payload.engine === 'audio' || payload.vocal_chain) {
+      const clip = selectedTrack.clips.find((c) => c.type === 'audio');
+      if (clip && payload.vocal_chain) {
+        await useDawStore.getState().processVocalClip(selectedTrack.id, clip.id, {
+          vocal_chain: payload.vocal_chain,
+        });
+      } else {
+        notify(`Applied Vault vocal note '${item.title}' (select an audio clip to apply vocal chain)`, 'ui');
+      }
     } else {
       notify(`Inspected '${item.title}' from Vault`, 'ui');
     }
   };
 
   return (
-    <div className="fixed inset-y-14 right-0 w-96 z-40 virgo-panel border-l border-[var(--v-support-pink)]/50 shadow-2xl flex flex-col">
+    <div className="fixed top-[86px] bottom-0 right-0 w-96 z-40 virgo-panel border-l border-[var(--v-support-pink)]/50 shadow-2xl flex flex-col virgo-slide-right">
       <div className="px-3 py-2.5 border-b border-[var(--v-border)] flex items-center justify-between">
         <div className="flex items-center gap-2">
           <FolderOpen className="w-4 h-4 text-[var(--v-support-pink)]" />

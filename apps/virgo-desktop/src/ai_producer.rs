@@ -12,8 +12,13 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use virgo_dsp::{Sf2Cache, compute_and_apply_mix_fixes};
-use virgo_media::{OfflineRenderOptions, WavBitDepth, mask_api_key, render_project_offline, write_wav};
+use virgo_media::{
+    AudioAssetCache, OfflineRenderOptions, WavBitDepth, mask_api_key,
+    render_project_offline_cached, write_wav,
+};
 use virgo_model::{ProjectState, theory};
 use virgo_session::{CommandRequest, CommandSource, Session};
 use virgo_vocals::{DiffSingerEngine, HarmonyPreset, generate_harmony_stack};
@@ -207,7 +212,12 @@ fn plan_via_ollama(
     });
 
     let url = format!("{base}/api/chat");
-    let mut resp = ureq::post(&url)
+    let agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(30)))
+        .build()
+        .new_agent();
+    let mut resp = agent
+        .post(&url)
         .send_json(body)
         .map_err(|e| format!("Ollama request to {url} failed: {e}"))?;
     let val: Value = resp
@@ -261,7 +271,12 @@ fn plan_via_openai(
         ]
     });
 
-    let mut resp = ureq::post("https://api.openai.com/v1/chat/completions")
+    let agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(30)))
+        .build()
+        .new_agent();
+    let mut resp = agent
+        .post("https://api.openai.com/v1/chat/completions")
         .header("Authorization", &format!("Bearer {key}"))
         .send_json(body)
         .map_err(|e| format!("OpenAI API request failed: {e}"))?;
@@ -288,6 +303,7 @@ fn render_preview_slice(
     proj_dir: &Path,
     workspace_root: &Path,
     sf2_cache: &Sf2Cache,
+    asset_cache: Option<&AudioAssetCache>,
     dest_rel: &str,
 ) -> Result<(f64, f64, String), String> {
     let end_beat = proj
@@ -304,7 +320,14 @@ fn render_preview_slice(
         collect_stems: false,
         ..OfflineRenderOptions::default()
     };
-    let rendered = render_project_offline(proj, proj_dir, workspace_root, &opts, Some(sf2_cache));
+    let rendered = render_project_offline_cached(
+        proj,
+        proj_dir,
+        workspace_root,
+        &opts,
+        Some(sf2_cache),
+        asset_cache,
+    );
     let abs_out = workspace_root.join(dest_rel);
     if let Some(parent) = abs_out.parent() {
         let _ = std::fs::create_dir_all(parent);
@@ -344,271 +367,299 @@ fn exec_cmd(sess: &mut Session, id: &str, params: Value) -> Result<Value, String
 }
 
 pub fn propose_branch(
-    sess: &mut Session,
+    session: &Arc<Mutex<Session>>,
     workspace_root: &Path,
     sf2_cache: &Sf2Cache,
+    asset_cache: &AudioAssetCache,
     vocals_engine: &DiffSingerEngine,
     req: &AiProducerRequest,
 ) -> Result<(AiProducerProposal, AiProducerBranchState), String> {
-    // Ensure any stale unclosed transaction is rolled back cleanly before opening a new sandbox.
-    if sess.in_transaction() {
-        let _ = exec_cmd(sess, "tx.rollback", json!({}));
-    }
-
-    let before_proj = sess.project().clone();
-    let proj_dir = sess.project_dir().to_path_buf();
+    // 1. Snapshot baseline under a short lock (never hold Session mutex across HTTP or renders!).
+    let (before_proj, proj_dir) = {
+        let mut sess = session
+            .lock()
+            .map_err(|_| "Session lock poisoned".to_string())?;
+        if sess.in_transaction() {
+            let _ = exec_cmd(&mut sess, "tx.rollback", json!({}));
+        }
+        (sess.project().clone(), sess.project_dir().to_path_buf())
+    };
     let before_tracks = before_proj.tracks.len() as i64;
     let before_notes = count_total_notes(&before_proj);
 
-    // 1. Choose structured producer plan (never executes shell commands or arbitrary code).
+    // 2. Choose structured producer plan OFF LOCK (HTTP timeout = 30s).
     let (plan, used_provider) = match req.provider.as_str() {
         "ollama" => (plan_via_ollama(req, &before_proj)?, "ollama".to_string()),
         "openai" => (plan_via_openai(req, &before_proj)?, "openai".to_string()),
         _ => (infer_builtin_plan(req, &before_proj), "builtin".to_string()),
     };
 
-    // 2. Render Dry (before) preview + baseline BS.1770 metrics.
+    // 3. Render Dry (before) preview + baseline BS.1770 metrics OFF LOCK.
     let (dry_lufs, dry_peak_dbtp, dry_preview_path) = render_preview_slice(
         &before_proj,
         &proj_dir,
         workspace_root,
         sf2_cache,
+        Some(asset_cache),
         "exports/ai_dry_preview.wav",
     )?;
 
-    // 3. Open atomic transaction for the Wet sandbox.
-    exec_cmd(
-        sess,
-        "tx.begin",
-        json!({ "label": format!("AI Producer: {}", plan.title) }),
-    )?;
+    // Optional pre-render for polish_mix OFF LOCK so mutex stays responsive.
+    let pre_mix_render = if plan.actions.iter().any(|a| a.as_str() == "polish_mix") {
+        let opts = OfflineRenderOptions {
+            sample_rate: 44_100,
+            start_beat: 0.0,
+            end_beat: Some(16.0),
+            collect_stems: false,
+            ..OfflineRenderOptions::default()
+        };
+        Some(render_project_offline_cached(
+            &before_proj,
+            &proj_dir,
+            workspace_root,
+            &opts,
+            Some(sf2_cache),
+            Some(asset_cache),
+        ))
+    } else {
+        None
+    };
 
-    let mut applied_cmds: Vec<String> = Vec::new();
-    let apply_res: Result<(), String> = (|| {
-        for action in &plan.actions {
-            match action.as_str() {
-                "polish_mix" => {
-                    let proj = sess.working_project().clone();
-                    let opts = OfflineRenderOptions {
-                        sample_rate: 44_100,
-                        start_beat: 0.0,
-                        end_beat: Some(16.0),
-                        collect_stems: false,
-                        ..OfflineRenderOptions::default()
-                    };
-                    let rendered = render_project_offline(
-                        &proj,
-                        &proj_dir,
-                        workspace_root,
-                        &opts,
-                        Some(sf2_cache),
-                    );
-                    let (fixed_proj, fixes) =
-                        compute_and_apply_mix_fixes(&proj, &rendered.analysis);
-                    exec_cmd(
-                        sess,
-                        "project.replace",
-                        json!({
-                            "project": fixed_proj,
-                            "push_undo": false,
-                            "summary": "AI Producer Mix Doctor Polish"
-                        }),
-                    )?;
-                    applied_cmds.push(format!("mix.doctor ({} adjustment(s))", fixes.len().max(1)));
-                }
-                "tighten_groove" => {
-                    let targets: Vec<(String, String)> = sess
-                        .working_project()
-                        .tracks
-                        .iter()
-                        .filter(|t| t.track_type == "midi" || t.track_type == "sf2")
-                        .filter_map(|t| {
-                            t.clips
-                                .first()
-                                .filter(|c| !c.notes.is_empty())
-                                .map(|c| (t.id.clone(), c.id.clone()))
-                        })
-                        .take(3)
-                        .collect();
-                    if targets.is_empty() {
-                        applied_cmds.push("midi.humanize (no MIDI clips to adjust)".into());
-                    } else {
-                        for (tid, cid) in targets {
-                            exec_cmd(
-                                sess,
-                                "midi.humanize",
-                                json!({
-                                    "track_id": tid,
-                                    "clip_id": cid,
-                                    "timing_jitter_beats": 0.02,
-                                    "velocity_jitter": 9
-                                }),
-                            )?;
-                            applied_cmds.push(format!("midi.humanize ({tid})"));
+    // 4. Open atomic transaction and apply staged edits under a short lock.
+    let (applied_cmds, after_proj) = {
+        let mut sess = session
+            .lock()
+            .map_err(|_| "Session lock poisoned".to_string())?;
+        exec_cmd(
+            &mut sess,
+            "tx.begin",
+            json!({ "label": format!("AI Producer: {}", plan.title) }),
+        )?;
+
+        let mut applied_cmds: Vec<String> = Vec::new();
+        let apply_res: Result<(), String> = (|| {
+            for action in &plan.actions {
+                match action.as_str() {
+                    "polish_mix" => {
+                        let proj = sess.working_project().clone();
+                        let (fixed_proj, fixes) = if let Some(rendered) = pre_mix_render.as_ref() {
+                            compute_and_apply_mix_fixes(&proj, &rendered.analysis)
+                        } else {
+                            (proj, Vec::new())
+                        };
+                        exec_cmd(
+                            &mut sess,
+                            "project.replace",
+                            json!({
+                                "project": fixed_proj,
+                                "push_undo": false,
+                                "summary": "AI Producer Mix Doctor Polish"
+                            }),
+                        )?;
+                        applied_cmds.push(format!("mix.doctor ({} adjustment(s))", fixes.len().max(1)));
+                    }
+                    "tighten_groove" => {
+                        let targets: Vec<(String, String)> = sess
+                            .working_project()
+                            .tracks
+                            .iter()
+                            .filter(|t| t.track_type == "midi" || t.track_type == "sf2")
+                            .filter_map(|t| {
+                                t.clips
+                                    .first()
+                                    .filter(|c| !c.notes.is_empty())
+                                    .map(|c| (t.id.clone(), c.id.clone()))
+                            })
+                            .take(3)
+                            .collect();
+                        if targets.is_empty() {
+                            applied_cmds.push("midi.humanize (no MIDI clips to adjust)".into());
+                        } else {
+                            for (tid, cid) in targets {
+                                exec_cmd(
+                                    &mut sess,
+                                    "midi.humanize",
+                                    json!({
+                                        "track_id": tid,
+                                        "clip_id": cid,
+                                        "timing_jitter_beats": 0.02,
+                                        "velocity_jitter": 9
+                                    }),
+                                )?;
+                                applied_cmds.push(format!("midi.humanize ({tid})"));
+                            }
                         }
                     }
-                }
-                "add_vocal_harmony" => {
-                    let _ = vocals_engine;
-                    // Find a melodic or vocal clip with MIDI notes and build a stereo Pop Duo diatonic harmony stack.
-                    let lead_notes = sess.working_project().tracks.iter().find_map(|t| {
-                        t.clips
-                            .iter()
-                            .find(|c| !c.notes.is_empty())
-                            .map(|c| (c.start_beat, c.duration_beats, c.notes.clone()))
-                    });
-                    if let Some((start_beat, dur_beats, notes)) = lead_notes {
+                    "add_vocal_harmony" => {
+                        let _ = vocals_engine;
+                        let lead_notes = sess.working_project().tracks.iter().find_map(|t| {
+                            t.clips
+                                .iter()
+                                .find(|c| !c.notes.is_empty())
+                                .map(|c| (c.start_beat, c.duration_beats, c.notes.clone()))
+                        });
+                        if let Some((start_beat, dur_beats, notes)) = lead_notes {
+                            let key = sess.working_project().transport.key.clone();
+                            let scale = sess.working_project().transport.scale.clone();
+                            let stack = generate_harmony_stack(
+                                &notes,
+                                None,
+                                &key,
+                                &scale,
+                                HarmonyPreset::PopDuo,
+                            );
+                            let mut proj = sess.working_project().clone();
+                            for voice in stack.voices {
+                                let cid = virgo_model::new_id("clip");
+                                let mut trk = virgo_model::Track {
+                                    id: virgo_model::new_id("trk"),
+                                    name: format!("AI {}", voice.name),
+                                    track_type: "midi".into(),
+                                    bus: "vocals".into(),
+                                    color: "#a855f7".into(),
+                                    volume: (0.65 * voice.gain).clamp(0.15, 1.0),
+                                    pan: voice.pan.clamp(-1.0, 1.0),
+                                    send_reverb: 0.28,
+                                    clips: vec![virgo_model::Clip {
+                                        id: cid,
+                                        name: voice.name,
+                                        clip_type: "midi".into(),
+                                        start_beat,
+                                        duration_beats: dur_beats,
+                                        notes: voice.notes,
+                                        ..virgo_model::Clip::default()
+                                    }],
+                                    ..virgo_model::Track::default()
+                                };
+                                trk.instrument.preset_name = "Ethereal Pad".into();
+                                proj.tracks.push(trk);
+                            }
+                            exec_cmd(
+                                &mut sess,
+                                "project.replace",
+                                json!({ "project": proj, "push_undo": false, "summary": "AI Producer Pop Duo Harmony" }),
+                            )?;
+                            applied_cmds.push("harmony.layer (PopDuo MIDI Pad)".into());
+                            continue;
+                        }
+                        let _ = exec_cmd(
+                            &mut sess,
+                            "track.add",
+                            json!({
+                                "name": "AI Harmony Choir Pad",
+                                "track_type": "midi",
+                                "bus": "vocals",
+                                "color": "#a855f7",
+                                "preset_name": "Ethereal Pad"
+                            }),
+                        )?;
+                        let tid = sess
+                            .working_project()
+                            .tracks
+                            .last()
+                            .map(|t| t.id.clone())
+                            .ok_or_else(|| "Failed to locate newly added harmony track".to_string())?;
                         let key = sess.working_project().transport.key.clone();
                         let scale = sess.working_project().transport.scale.clone();
-                        let stack = generate_harmony_stack(
-                            &notes,
-                            None,
-                            &key,
-                            &scale,
-                            HarmonyPreset::PopDuo,
+                        let genre = sess.working_project().genre.clone();
+                        let chords = theory::build_chord_progression(
+                            &key, &scale, &genre, None, 4, 1.0, "block", 82, 0.0,
                         );
-                        let mut proj = sess.working_project().clone();
-                        for voice in stack.voices {
-                            let cid = virgo_model::new_id("clip");
-                            let mut trk = virgo_model::Track {
-                                id: virgo_model::new_id("trk"),
-                                name: format!("AI {}", voice.name),
-                                track_type: "midi".into(),
-                                bus: "vocals".into(),
-                                color: "#a855f7".into(),
-                                volume: (0.65 * voice.gain).clamp(0.15, 1.0),
-                                pan: voice.pan.clamp(-1.0, 1.0),
-                                send_reverb: 0.28,
-                                clips: vec![virgo_model::Clip {
-                                    id: cid,
-                                    name: voice.name,
-                                    clip_type: "midi".into(),
-                                    start_beat,
-                                    duration_beats: dur_beats,
-                                    notes: voice.notes,
-                                    ..virgo_model::Clip::default()
-                                }],
-                                ..virgo_model::Track::default()
-                            };
-                            trk.instrument.preset_name = "Ethereal Pad".into();
-                            proj.tracks.push(trk);
-                        }
                         exec_cmd(
-                            sess,
-                            "project.replace",
-                            json!({ "project": proj, "push_undo": false, "summary": "AI Producer Pop Duo Harmony" }),
+                            &mut sess,
+                            "midi.write",
+                            json!({
+                                "track_id": tid,
+                                "notes": chords,
+                                "clip_start_beat": 0.0,
+                                "replace": true
+                            }),
                         )?;
-                        applied_cmds.push("vocals.generate_harmony (PopDuo)".into());
-                        continue;
+                        applied_cmds.push("track.add + midi.write (Harmony Choir Pad)".into());
                     }
-                    // Fallback: create a warm vocal choir pad in the current key
-                    let _ = exec_cmd(
-                        sess,
-                        "track.add",
-                        json!({
-                            "name": "AI Harmony Choir Pad",
-                            "track_type": "midi",
-                            "bus": "vocals",
-                            "color": "#a855f7",
-                            "preset_name": "Ethereal Pad"
-                        }),
-                    )?;
-                    let tid = sess
-                        .working_project()
-                        .tracks
-                        .last()
-                        .map(|t| t.id.clone())
-                        .ok_or_else(|| "Failed to locate newly added harmony track".to_string())?;
-                    let key = sess.working_project().transport.key.clone();
-                    let scale = sess.working_project().transport.scale.clone();
-                    let genre = sess.working_project().genre.clone();
-                    let chords = theory::build_chord_progression(
-                        &key, &scale, &genre, None, 4, 1.0, "block", 82, 0.0,
-                    );
-                    exec_cmd(
-                        sess,
-                        "midi.write",
-                        json!({
-                            "track_id": tid,
-                            "notes": chords,
-                            "clip_start_beat": 0.0,
-                            "replace": true
-                        }),
-                    )?;
-                    applied_cmds.push("track.add + midi.write (Harmony Choir Pad)".into());
-                }
-                _ => {
-                    // Default: add lush wide pad + countermelody locked to key & scale
-                    let _ = exec_cmd(
-                        sess,
-                        "track.add",
-                        json!({
-                            "name": "AI Lush Counter-Pad",
-                            "track_type": "midi",
-                            "bus": "instruments",
-                            "color": "#38bdf8",
-                            "preset_name": "Dreamwave Pad"
-                        }),
-                    )?;
-                    let tid = sess
-                        .working_project()
-                        .tracks
-                        .last()
-                        .map(|t| t.id.clone())
-                        .ok_or_else(|| "Failed to locate newly added pad track".to_string())?;
-                    let key = sess.working_project().transport.key.clone();
-                    let scale = sess.working_project().transport.scale.clone();
-                    let genre = sess.working_project().genre.clone();
-                    let mut notes = theory::build_chord_progression(
-                        &key, &scale, &genre, None, 3, 1.0, "block", 76, 0.0,
-                    );
-                    let arp = theory::build_chord_progression(
-                        &key, &scale, &genre, None, 5, 1.0, "arp", 68, 0.0,
-                    );
-                    notes.extend(arp.into_iter().step_by(2));
-                    exec_cmd(
-                        sess,
-                        "midi.write",
-                        json!({
-                            "track_id": tid,
-                            "notes": notes,
-                            "clip_start_beat": 0.0,
-                            "replace": true
-                        }),
-                    )?;
-                    exec_cmd(
-                        sess,
-                        "track.mixer",
-                        json!({
-                            "track_id": tid,
-                            "updates": { "volume": 0.62, "send_reverb": 0.38 }
-                        }),
-                    )?;
-                    applied_cmds.push("track.add (AI Lush Counter-Pad)".into());
-                    applied_cmds.push("midi.write (scale-locked chords + countermelody)".into());
-                    applied_cmds.push("track.mixer (volume=0.62, reverb=0.38)".into());
+                    _ => {
+                        let _ = exec_cmd(
+                            &mut sess,
+                            "track.add",
+                            json!({
+                                "name": "AI Lush Counter-Pad",
+                                "track_type": "midi",
+                                "bus": "instruments",
+                                "color": "#38bdf8",
+                                "preset_name": "Dreamwave Pad"
+                            }),
+                        )?;
+                        let tid = sess
+                            .working_project()
+                            .tracks
+                            .last()
+                            .map(|t| t.id.clone())
+                            .ok_or_else(|| "Failed to locate newly added pad track".to_string())?;
+                        let key = sess.working_project().transport.key.clone();
+                        let scale = sess.working_project().transport.scale.clone();
+                        let genre = sess.working_project().genre.clone();
+                        let mut notes = theory::build_chord_progression(
+                            &key, &scale, &genre, None, 3, 1.0, "block", 76, 0.0,
+                        );
+                        let arp = theory::build_chord_progression(
+                            &key, &scale, &genre, None, 5, 1.0, "arp", 68, 0.0,
+                        );
+                        notes.extend(arp.into_iter().step_by(2));
+                        exec_cmd(
+                            &mut sess,
+                            "midi.write",
+                            json!({
+                                "track_id": tid,
+                                "notes": notes,
+                                "clip_start_beat": 0.0,
+                                "replace": true
+                            }),
+                        )?;
+                        exec_cmd(
+                            &mut sess,
+                            "track.mixer",
+                            json!({
+                                "track_id": tid,
+                                "updates": { "volume": 0.62, "send_reverb": 0.38 }
+                            }),
+                        )?;
+                        applied_cmds.push("track.add (AI Lush Counter-Pad)".into());
+                        applied_cmds.push("midi.write (scale-locked chords + countermelody)".into());
+                        applied_cmds.push("track.mixer (volume=0.62, reverb=0.38)".into());
+                    }
                 }
             }
+            Ok(())
+        })();
+
+        if let Err(err) = apply_res {
+            let _ = exec_cmd(&mut sess, "tx.rollback", json!({}));
+            return Err(err);
         }
-        Ok(())
-    })();
+        (applied_cmds, sess.working_project().clone())
+    };
 
-    if let Err(err) = apply_res {
-        let _ = exec_cmd(sess, "tx.rollback", json!({}));
-        return Err(err);
-    }
-
-    // 4. Render Wet (after) preview + diff metrics while transaction remains open!
-    let after_proj = sess.working_project().clone();
+    // 5. Render Wet (after) preview OFF LOCK; roll back cleanly if writing the preview fails!
     let after_tracks = after_proj.tracks.len() as i64;
     let after_notes = count_total_notes(&after_proj);
-    let (wet_lufs, wet_peak_dbtp, wet_preview_path) = render_preview_slice(
+    let (wet_lufs, wet_peak_dbtp, wet_preview_path) = match render_preview_slice(
         &after_proj,
         &proj_dir,
         workspace_root,
         sf2_cache,
+        Some(asset_cache),
         "exports/ai_wet_preview.wav",
-    )?;
+    ) {
+        Ok(res) => res,
+        Err(err) => {
+            if let Ok(mut sess) = session.lock()
+                && sess.in_transaction()
+            {
+                let _ = exec_cmd(&mut sess, "tx.rollback", json!({}));
+            }
+            return Err(err);
+        }
+    };
 
     let title = if plan.title.trim().is_empty() {
         "AI Producer Enhancement".to_string()
@@ -652,9 +703,11 @@ mod tests {
     fn builtin_ai_producer_stages_dry_wet_and_rolls_back_cleanly()
     -> Result<(), Box<dyn std::error::Error>> {
         let tmp = tempdir()?;
-        let mut sess = Session::open(tmp.path().to_path_buf())?;
-        let before_tracks = sess.project().tracks.len();
+        let sess_raw = Session::open(tmp.path().to_path_buf())?;
+        let before_tracks = sess_raw.project().tracks.len();
+        let sess_arc = Arc::new(Mutex::new(sess_raw));
         let sf2 = Sf2Cache::new();
+        let assets = AudioAssetCache::new();
         let vocals = DiffSingerEngine::from_workspace(tmp.path());
 
         let req = AiProducerRequest {
@@ -665,17 +718,18 @@ mod tests {
             model: None,
         };
 
-        let (prop, _branch) = propose_branch(&mut sess, tmp.path(), &sf2, &vocals, &req)
+        let (prop, _branch) = propose_branch(&sess_arc, tmp.path(), &sf2, &assets, &vocals, &req)
             .map_err(|e| format!("propose failed: {e}"))?;
         assert!(prop.ok);
         assert!(prop.branch_active);
-        assert!(sess.in_transaction());
         assert_eq!(prop.tracks_delta, 1);
         assert!(prop.notes_delta > 0);
         assert!(tmp.path().join("exports/ai_dry_preview.wav").is_file());
         assert!(tmp.path().join("exports/ai_wet_preview.wav").is_file());
 
         // Discard (rollback) restores exact original track count!
+        let mut sess = sess_arc.lock().map_err(|_| "lock poisoned")?;
+        assert!(sess.in_transaction());
         exec_cmd(&mut sess, "tx.rollback", json!({}))
             .map_err(|e| format!("rollback failed: {e}"))?;
         assert!(!sess.in_transaction());

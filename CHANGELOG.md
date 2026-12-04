@@ -4,6 +4,21 @@ All notable additions, improvements, and bug fixes for **Virgo Studio** are docu
 
 ---
 
+## [2.0.1] - 2026-12-04
+
+### Added
+- **Modular Pro Studio DAW Architecture (Hybrid Ableton + FL Layout):** Introduced collapsible, resizable **Left Studio Browser Rail** (`Alt+B`: Instruments/Presets, SFX, Isolated CLAP/VST3 Plugins, Music Vault), resizable **Right Inspector**, bottom **Studio Status Bar** with isolated 30 Hz audio telemetry & quick log access, **`Ctrl+K` Fuzzy Command Palette**, **1-click Essential / Studio / Producer Workspace Presets**, and a customizable **Transport Bar** (`Customize` popover) with a decluttered **`+ Add Track`** menu in Arrangement.
+- **Guided Groovebox + Mini-DAW Play Mode Redesign:** Redesigned Play Mode with auto-persistence across mode switches, a built-in Master Volume control, **Live Drum Pads (`1–8`)** alongside the Live Piano and 7-Chord Picker, and safe **Append vs. Replace** export into Pro Studio.
+- **Persistent Crash & Bug Diagnostics System:** Added rolling disk logs (`logs/virgo-studio.log`, `logs/plugin-host.log`), Rust `std::panic` crash reports with captured stack backtraces (`logs/crash-*.log`), global React `ErrorBoundary` / `window.onerror` / `unhandledrejection` bridge, API-key redaction, and a dedicated **Settings → Diagnostics & Logs** console with live filtering, **Open Logs Folder**, and 1-click **Sanitized Bug Report Bundle** export/copy.
+- **Categorized 7-Section Settings Studio:** Reorganized Settings into a clean searchable sidebar (`Audio & MIDI`, `Workspace & UI`, `Workflow & Rec`, `Keybinds`, `Appearance`, `Diagnostics & Logs`, `About & Updates`) with a native Rust WASAPI **Test Sound** chime and zero duplicate browser/desktop device pickers.
+- **Premium Motion & Tactile Feedback System:** Added GPU-accelerated modal/drawer/toast/tooltip transitions, tactile hover/press feedback, unified `.studio-fader` sliders, full **Alabaster Light** theme contrast calibration, and a **Reduced Motion** accessibility toggle.
+
+### Fixed
+- **Critical Audio, Recording & Backend Stability Fixes:** Fixed WASAPI `configure` so switching to an unavailable device cleanly restores the previous audio stream instead of leaving the engine silent; wired desktop Play/Record cleanly to native WASAPI recording; fixed MIDI recording `stop_recording()` cleanup; fixed TOCTOU lost project updates during recording/plugin edits; moved AI Producer HTTP & Dry/Wet preview renders off the session mutex with rollback on failure; added Windows `CREATE_NO_WINDOW` to plugin host workers; removed hardcoded developer paths from `virgo-vocals`; bounded named-pipe IPC reads; and added UTF-8 BOM-safe vault privacy checks & zip decompression byte caps.
+- **Critical Frontend & UX Bug Fixes:** Fixed Blank Canvas Piano Roll React hooks crash; fixed `PlayModeView` React 19 StrictMode Undo/Redo double-pop, invalid exported `SynthParams`, note-resize click-to-delete, and modal shortcut bleed-through; fixed Arrangement `trim-left` audio `offset_beats`, MIDI note shifting, and track volume slider vs. drag-reorder conflict; fixed Step Sequencer 0-length infinite loop and Swing undo flood; fixed Tauri event-listener unmount leaks; eliminated 60 Hz TransportBar & closed Settings re-renders; and added error reporting & retry UI instead of silent fallbacks.
+
+---
+
 ## [2.0.0] - 2026-12-04
 
 ### Added

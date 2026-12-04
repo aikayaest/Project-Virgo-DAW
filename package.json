@@ -1,6 +1,6 @@
 {
   "name": "virgo-daw",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "license": "MIT",
   "description": "Virgo Studio v2.0 - 100% Pure-Rust & Tauri v2 Agent-Native Desktop DAW with Isolated 64-bit CLAP/VST3 Plugins, WASAPI Shared/Exclusive Audio, DiffSinger ONNX Neural Singing, Multi-Take Comping, DAWproject/ALS/FLP Import & Transactional AI Producer",
   "scripts": {

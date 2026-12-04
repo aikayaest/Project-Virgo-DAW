@@ -19,6 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import { InspectorTab, useDawStore } from '../store/useDawStore';
+import { useWorkspaceStore } from '../store/useWorkspaceStore';
 import { Clip, FXModule, FXType, VoiceChangerPresetMeta } from '../types/daw';
 import { BUILTIN_VOICE_CHANGER_PRESETS } from '../data/presetsFallback';
 import { InstrumentInspector } from './InstrumentInspector';
@@ -163,7 +164,19 @@ export const ClipPropertiesInspector: React.FC = () => {
     setDenoiseAmt(clip.vocal_chain?.denoise_amount ?? 0.55);
     setAtPreset(clip.autotune?.enabled ? (clip.autotune.mode === 'manual_snap' ? 'transparent' : clip.autotune.mode) : 'off');
     setAtStrength(clip.autotune?.mix ?? 0.85);
-  }, [clip?.id, clip?.voice_changer?.mode, clip?.voice_changer?.enabled, clip?.autotune?.enabled, clip?.autotune?.mode]);
+  }, [
+    clip?.id,
+    clip?.voice_changer?.mode,
+    clip?.voice_changer?.enabled,
+    clip?.voice_changer?.strength,
+    clip?.voice_changer?.pitch_shift_st,
+    clip?.voice_changer?.formant_shift_st,
+    clip?.voice_changer?.intensity,
+    clip?.vocal_chain?.denoise_amount,
+    clip?.autotune?.enabled,
+    clip?.autotune?.mode,
+    clip?.autotune?.mix,
+  ]);
 
   const handleApplyVocalPolish = async (override?: { denoise?: number; at?: 'off' | 'folk_gentle' | 'transparent' | 'hard_tune' }) => {
     if (!track || !clip || clip.type !== 'audio') return;
@@ -272,7 +285,7 @@ export const ClipPropertiesInspector: React.FC = () => {
     commitProject(next, `Transposed '${c.name}' by ${semitones > 0 ? '+' : ''}${semitones} st`, true);
   };
 
-  const scaleMidiClipSpeed = (factor: number) => {
+  const scaleMidiClipSpeed = (factor: number, pushUndo = true) => {
     if (!project || !track || !clip || clip.type !== 'midi' || factor <= 0.1) return;
     const next = structuredClone(project);
     const t = next.tracks.find((x) => x.id === track.id);
@@ -282,12 +295,12 @@ export const ClipPropertiesInspector: React.FC = () => {
     const ratio = prevRate / factor; // >1 slows down (longer), <1 speeds up (shorter)
     c.notes = c.notes.map((n) => ({
       ...n,
-      start_beat: Math.max(0, Number((n.start_beat * ratio).toFixed(3))),
-      duration_beat: Math.max(0.06, Number((n.duration_beat * ratio).toFixed(3))),
+      start_beat: Math.max(0, Number((n.start_beat * ratio).toFixed(4))),
+      duration_beat: Math.max(0.06, Number((n.duration_beat * ratio).toFixed(4))),
     }));
-    c.duration_beats = Math.max(0.5, Number((c.duration_beats * ratio).toFixed(3)));
+    c.duration_beats = Math.max(0.5, Number((c.duration_beats * ratio).toFixed(4)));
     c.playback_rate = factor;
-    commitProject(next, `Scaled '${c.name}' speed to ${factor.toFixed(2)}x`, true);
+    commitProject(next, `Scaled '${c.name}' speed to ${factor.toFixed(2)}x`, pushUndo);
   };
 
   const reverseMidiClipNotes = () => {
@@ -375,10 +388,13 @@ export const ClipPropertiesInspector: React.FC = () => {
   const compMod = getFx('compressor');
   const activeFxCount = (track?.fx || []).filter((m) => m.enabled).length;
 
+  const rightWidth = useWorkspaceStore((s) => s.rightInspectorWidth);
+
   return (
     <aside
       data-tour="pro-inspector"
-      className="w-[364px] shrink-0 virgo-panel border-l border-[var(--v-border)] flex flex-col h-full overflow-hidden"
+      style={{ width: rightWidth }}
+      className="shrink-0 virgo-panel border-l border-[var(--v-border)] flex flex-col h-full overflow-hidden virgo-slide-right"
     >
       {/* Top Header */}
       <div className="px-3 py-2 border-b border-[var(--v-border)] flex items-center justify-between gap-2 shrink-0">
@@ -1148,9 +1164,15 @@ export const ClipPropertiesInspector: React.FC = () => {
                       onChange={(e) => {
                         const nextRate = Number(e.target.value);
                         if (clip.type === 'midi') {
-                          scaleMidiClipSpeed(nextRate);
+                          scaleMidiClipSpeed(nextRate, false);
                         } else {
-                          patchClip({ playback_rate: nextRate }, `Set speed to ${nextRate.toFixed(2)}x`, true);
+                          patchClip({ playback_rate: nextRate }, `Set speed to ${nextRate.toFixed(2)}x`, false);
+                        }
+                      }}
+                      onMouseUp={(e) => {
+                        const finalRate = Number((e.target as HTMLInputElement).value);
+                        if (clip.type !== 'midi') {
+                          patchClip({ playback_rate: finalRate }, `Set speed to ${finalRate.toFixed(2)}x`, true);
                         }
                       }}
                       className="w-full h-1.5"

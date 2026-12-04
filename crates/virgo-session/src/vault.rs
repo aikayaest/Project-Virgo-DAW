@@ -111,7 +111,8 @@ pub fn connect_vault(workspace_root: &Path, vault_path: Option<&str>) -> Result<
 }
 
 fn is_private_frontmatter(text: &str) -> bool {
-    let Some(rest) = text.strip_prefix("---") else {
+    let clean = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let Some(rest) = clean.strip_prefix("---") else {
         return false;
     };
     let Some(end) = rest.find("\n---") else {
@@ -131,7 +132,8 @@ fn is_private_frontmatter(text: &str) -> bool {
 }
 
 fn parse_frontmatter_field(text: &str, field: &str) -> Option<String> {
-    let rest = text.strip_prefix("---")?;
+    let clean = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let rest = clean.strip_prefix("---")?;
     let end = rest.find("\n---")?;
     let fm = &rest[..end];
     let prefix = format!("{}:", field.to_ascii_lowercase());

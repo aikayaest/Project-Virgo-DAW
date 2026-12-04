@@ -116,6 +116,8 @@ pub enum RtCommand {
     LiveMidi(LiveMidiEvent),
     /// Apply an in-place live parameter update without replacing the active audio graph.
     LiveParam(LiveParamUpdate),
+    /// Trigger a brief studio reference chime directly through the active output stream.
+    PlayTestTone,
 }
 
 impl fmt::Debug for RtCommand {
@@ -152,6 +154,7 @@ impl fmt::Debug for RtCommand {
             Self::StopRecording => f.write_str("RtCommand::StopRecording"),
             Self::LiveMidi(ev) => f.debug_tuple("RtCommand::LiveMidi").field(ev).finish(),
             Self::LiveParam(upd) => f.debug_tuple("RtCommand::LiveParam").field(upd).finish(),
+            Self::PlayTestTone => write!(f, "RtCommand::PlayTestTone"),
         }
     }
 }
@@ -253,6 +256,9 @@ pub struct RtRenderCore {
     metronome: MetronomeGenerator,
     metronome_overlay_enabled: bool,
     track_peaks_scratch: [(f32, f32); MAX_TRACK_METERS],
+    test_tone_samples_remaining: u32,
+    test_tone_total_samples: u32,
+    test_tone_phase: f64,
 }
 
 impl RtRenderCore {
@@ -316,6 +322,9 @@ impl RtRenderCore {
             metronome: MetronomeGenerator::new(),
             metronome_overlay_enabled: true,
             track_peaks_scratch: [(0.0, 0.0); MAX_TRACK_METERS],
+            test_tone_samples_remaining: 0,
+            test_tone_total_samples: 0,
+            test_tone_phase: 0.0,
         }
     }
 
@@ -506,6 +515,12 @@ impl RtRenderCore {
                         .push(ReclaimItem::SynthParams(params));
                 }
             }
+            RtCommand::PlayTestTone => {
+                let total = ((f64::from(self.sample_rate) * 0.68).round() as u32).max(1);
+                self.test_tone_total_samples = total;
+                self.test_tone_samples_remaining = total;
+                self.test_tone_phase = 0.0;
+            }
         }
     }
 
@@ -659,6 +674,39 @@ impl RtRenderCore {
                 }
 
                 offset = frames;
+            }
+        }
+
+        // Mix optional native studio test chime (zero-allocation C5-E5-G5 harmonic bell).
+        if self.test_tone_samples_remaining > 0 {
+            let sr = f64::from(self.sample_rate.max(1));
+            let total = f64::from(self.test_tone_total_samples.max(1));
+            let tau = std::f64::consts::TAU;
+            for i in 0..frames {
+                if self.test_tone_samples_remaining == 0 {
+                    break;
+                }
+                let elapsed = total - f64::from(self.test_tone_samples_remaining);
+                let t = elapsed / sr;
+                let env_attack = (t / 0.015).min(1.0);
+                let env_decay = (-t * 4.5).exp();
+                let env = (env_attack * env_decay) as f32;
+                let s1 = (tau * 523.25 * t).sin();
+                let s2 = if t > 0.09 {
+                    (tau * 659.25 * (t - 0.09)).sin() * 0.72 * (-(t - 0.09) * 4.2).exp()
+                } else {
+                    0.0
+                };
+                let s3 = if t > 0.18 {
+                    (tau * 783.99 * (t - 0.18)).sin() * 0.62 * (-(t - 0.18) * 3.8).exp()
+                } else {
+                    0.0
+                };
+                let sample = ((s1 * 0.55 + s2 + s3) as f32) * env * 0.22;
+                left[i] += sample;
+                right[i] += sample;
+                self.test_tone_phase = t;
+                self.test_tone_samples_remaining -= 1;
             }
         }
 

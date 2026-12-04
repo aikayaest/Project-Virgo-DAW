@@ -27,6 +27,7 @@ export const ProjectSessionModal: React.FC = () => {
   const [curScale, setCurScale] = useState('minor');
   const [curNotes, setCurNotes] = useState('');
   const [curTimeSigNum, setCurTimeSigNum] = useState(4);
+  const [curTimeSigDen, setCurTimeSigDen] = useState(4);
   const [curLengthBars, setCurLengthBars] = useState(16);
 
   // Create New Session state (initialized from Settings → New Session Defaults)
@@ -64,19 +65,34 @@ export const ProjectSessionModal: React.FC = () => {
   const [saved, setSaved] = useState<any[]>([]);
 
   useEffect(() => {
-    if (showProjectModal) {
-      listSavedProjects().then(setSaved).catch(() => setSaved([]));
-      if (project) {
-        setCurName(project.name || '');
-        setCurGenre(project.genre || '');
-        setCurBpm(Math.round(project.transport.bpm || 115));
-        setCurKey(project.transport.key || 'C');
-        setCurScale(project.transport.scale || 'minor');
-        setCurNotes(project.notes || '');
-        setCurTimeSigNum(project.transport.time_signature_num || 4);
-        setCurLengthBars(project.transport.song_length_bars || 16);
-      }
+    if (!showProjectModal) return;
+    listSavedProjects().then(setSaved).catch(() => setSaved([]));
+    // Sync latest New Session Defaults from Settings whenever modal opens
+    try {
+      const defBpm = Number(localStorage.getItem('virgo_default_bpm') || '120');
+      if (Number.isFinite(defBpm) && defBpm >= 40 && defBpm <= 240) setBpm(defBpm);
+      setKey(localStorage.getItem('virgo_default_key') || 'C');
+      setScale(localStorage.getItem('virgo_default_scale') || 'minor');
+      setBlankCanvas(localStorage.getItem('virgo_default_blank_canvas') === 'on');
+    } catch {
+      // ignore
     }
+    if (project) {
+      setCurName(project.name || '');
+      setCurGenre(project.genre || '');
+      setCurBpm(Math.round(project.transport.bpm || 115));
+      setCurKey(project.transport.key || 'C');
+      setCurScale(project.transport.scale || 'minor');
+      setCurNotes(project.notes || '');
+      setCurTimeSigNum(project.transport.time_signature_num || 4);
+      setCurTimeSigDen(project.transport.time_signature_den || 4);
+      setCurLengthBars(project.transport.song_length_bars || 16);
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowProjectModal(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
   }, [showProjectModal, project?.id]);
 
   if (!showProjectModal) return null;
@@ -92,6 +108,7 @@ export const ProjectSessionModal: React.FC = () => {
     next.transport.key = curKey;
     next.transport.scale = curScale;
     next.transport.time_signature_num = Math.max(1, Math.min(16, Number(curTimeSigNum) || 4));
+    next.transport.time_signature_den = [2, 4, 8, 16].includes(curTimeSigDen) ? curTimeSigDen : 4;
     next.transport.song_length_bars = Math.max(1, Math.min(256, Number(curLengthBars) || 16));
     await commitProject(next, `Updated session details for '${trimmed}'`, true);
     await saveProject();
@@ -100,8 +117,14 @@ export const ProjectSessionModal: React.FC = () => {
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="virgo-panel border border-[var(--v-border)] rounded-lg w-full max-w-3xl max-h-[90vh] flex flex-col overflow-hidden shadow-2xl">
+    <div
+      className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4 virgo-modal-backdrop"
+      onClick={() => setShowProjectModal(false)}
+    >
+      <div
+        className="virgo-panel border border-[var(--v-border)] rounded-xl w-full max-w-3xl max-h-[90vh] flex flex-col overflow-hidden shadow-2xl virgo-modal-enter"
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="virgo-accent-bar" />
         <div className="px-4 py-3 border-b border-[var(--v-border)] flex items-center justify-between shrink-0">
           <span className="text-sm font-semibold text-white">{t('sess_title')}</span>
@@ -186,11 +209,20 @@ export const ProjectSessionModal: React.FC = () => {
                 </div>
                 <div className="col-span-2">
                   <div className="text-[10px] text-[var(--v-muted)] mb-1">{tr ? 'Ölçü Birimi' : 'Time Sig'}</div>
-                  <select value={curTimeSigNum} onChange={(e) => setCurTimeSigNum(Number(e.target.value))} className="studio-input w-full font-mono">
-                    <option value={4}>4/4</option>
-                    <option value={3}>3/4</option>
-                    <option value={6}>6/8</option>
-                    <option value={5}>5/4</option>
+                  <select
+                    value={`${curTimeSigNum}/${curTimeSigDen}`}
+                    onChange={(e) => {
+                      const [num, den] = e.target.value.split('/').map(Number);
+                      setCurTimeSigNum(num || 4);
+                      setCurTimeSigDen(den || 4);
+                    }}
+                    className="studio-input w-full font-mono"
+                  >
+                    <option value="4/4">4/4</option>
+                    <option value="3/4">3/4</option>
+                    <option value="6/8">6/8</option>
+                    <option value="5/4">5/4</option>
+                    <option value="7/8">7/8</option>
                   </select>
                 </div>
                 <div className="col-span-5">

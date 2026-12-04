@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Clock, Layers, Plus, Scissors, Trash2, X } from 'lucide-react';
 import { useDawStore } from '../store/useDawStore';
 import { virgoBridge } from '../ipc/virgoBridge';
@@ -18,6 +18,15 @@ export const TakeCompingAndTempoPanel: React.FC<TakeCompingAndTempoPanelProps> =
   const [newTsNum, setNewTsNum] = useState('3');
   const [newTsDen, setNewTsDen] = useState('4');
   const [flattening, setFlattening] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
 
   if (!open || !project) return null;
 
@@ -127,8 +136,14 @@ export const TakeCompingAndTempoPanel: React.FC<TakeCompingAndTempoPanelProps> =
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="virgo-panel border border-[var(--v-border)] rounded-lg w-full max-w-2xl max-h-[86vh] flex flex-col overflow-hidden shadow-2xl">
+    <div
+      className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4 virgo-modal-backdrop"
+      onClick={onClose}
+    >
+      <div
+        className="virgo-panel border border-[var(--v-border)] rounded-xl w-full max-w-2xl max-h-[86vh] flex flex-col overflow-hidden shadow-2xl virgo-modal-enter"
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="virgo-accent-bar shrink-0" />
         <div className="px-4 py-3 border-b border-[var(--v-border)] flex items-center justify-between">
           <div className="flex items-center gap-2">

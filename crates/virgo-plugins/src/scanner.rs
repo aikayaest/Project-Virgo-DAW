@@ -552,12 +552,19 @@ fn scan_single_via_subprocess(
     plugin_path: &Path,
     timeout: StdDuration,
 ) -> Result<Vec<ScannedPluginInfo>, String> {
-    let mut child = Command::new(host_exe)
-        .arg("--scan-plugin")
+    let mut cmd = Command::new(host_exe);
+    cmd.arg("--scan-plugin")
         .arg(plugin_path)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt as _;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = cmd
         .spawn()
         .map_err(|e| format!("Failed to spawn scanner process: {e}"))?;
 

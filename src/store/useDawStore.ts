@@ -17,6 +17,8 @@ import {
   ProjectProblem,
   virgoBridge,
 } from '../ipc/virgoBridge';
+import { useWorkspaceStore } from './useWorkspaceStore';
+import { virgoLog } from '../utils/logger';
 
 export type BottomTab = 'piano_roll' | 'step_seq' | 'mixer' | 'vocal_studio' | 'sfx_library';
 export type InspectorTab = 'basic' | 'fx' | 'voice_changer' | 'speed' | 'instrument';
@@ -72,6 +74,7 @@ interface DawStore {
   activeTour: 'play' | 'pro' | null;
   wsConnected: boolean;
   backendOnline: boolean;
+  initError: string | null;
   canUndo: boolean;
   canRedo: boolean;
   autosaveEnabled: boolean;
@@ -183,6 +186,7 @@ interface DawStore {
 let toastCounter = 0;
 let listenersBound = false;
 let latestSyncedRevision = -1;
+let lastTransportStartMs = 0;
 
 // Coalescing 25 ms trailing-edge IPC queues for high-frequency slider/knob drags.
 // Prevents IPC flooding AND keeps dragged faders/knobs from snapping back on stale echoes.
@@ -212,15 +216,18 @@ function overlayPendingLocalParams(incoming: ProjectState, current: ProjectState
         if (!cur) return t;
         let patched = t;
         if (pendingMixer.has(t.id) || inFlightMixer.has(t.id)) {
-          const pend = pendingMixer.get(t.id) || {};
-          patched = {
-            ...patched,
-            volume: cur.volume,
-            pan: cur.pan,
-            send_reverb: cur.send_reverb,
-            send_delay: cur.send_delay,
-            ...pend,
-          };
+          const pend = pendingMixer.get(t.id);
+          if (pend) {
+            patched = { ...patched, ...pend };
+          } else {
+            patched = {
+              ...patched,
+              volume: cur.volume,
+              pan: cur.pan,
+              send_reverb: cur.send_reverb,
+              send_delay: cur.send_delay,
+            };
+          }
         }
         if (pendingSynth.has(t.id) || inFlightSynth.has(t.id)) {
           const pend = pendingSynth.get(t.id) || {};
@@ -239,9 +246,10 @@ function overlayPendingLocalParams(incoming: ProjectState, current: ProjectState
   const nextTransport = hasTrans
     ? {
         ...incoming.transport,
-        bpm: current.transport.bpm,
-        master_volume: current.transport.master_volume,
-        ...(pendingTransport || {}),
+        ...(pendingTransport || {
+          bpm: current.transport.bpm,
+          master_volume: current.transport.master_volume,
+        }),
       }
     : incoming.transport;
 
@@ -278,6 +286,7 @@ export const useDawStore = create<DawStore>((set, get) => ({
   activeTour: null,
   wsConnected: false,
   backendOnline: false,
+  initError: null,
   canUndo: false,
   canRedo: false,
   autosaveEnabled: readStored<string>('virgo_autosave_enabled', 'on') !== 'off',
@@ -311,6 +320,7 @@ export const useDawStore = create<DawStore>((set, get) => ({
       usePlaybackStore.getState().setMeters(meters);
     };
 
+    set({ initError: null });
     try {
       const [snap, cat] = await Promise.all([virgoBridge.getState(), virgoBridge.getCatalog()]);
       const prevTrackId = get().selectedTrackId;
@@ -325,14 +335,42 @@ export const useDawStore = create<DawStore>((set, get) => ({
       // Sync stored Auto-Save preference with the authoritative Rust Session engine
       const prefAutosave = get().autosaveEnabled;
       if (prefAutosave !== snap.autosave_enabled) {
-        void virgoBridge.setAutosave(prefAutosave);
+        void virgoBridge.setAutosave(prefAutosave).catch((e) => {
+          virgoLog.warn('session.autosave', 'Could not sync autosave preference', String(e));
+        });
       }
 
+      if (snap.audio_warning) {
+        useWorkspaceStore.getState().setAudioStartupWarning(snap.audio_warning);
+        get().notify(snap.audio_warning, 'error');
+      } else {
+        useWorkspaceStore.getState().setAudioStartupWarning(null);
+      }
+
+      // Restore persisted native WASAPI audio preferences on desktop startup
+      if (virgoBridge.isDesktop()) {
+        try {
+          const rawAudio = localStorage.getItem('virgo_native_audio_prefs_v2');
+          if (rawAudio) {
+            const parsed = JSON.parse(rawAudio);
+            if (parsed && typeof parsed === 'object') {
+              void virgoBridge.audioConfigure(parsed).catch((e) => {
+                virgoLog.warn('audio.restore', 'Could not restore saved WASAPI config', String(e));
+              });
+            }
+          }
+        } catch {
+          // ignore malformed localStorage
+        }
+      }
+
+      latestSyncedRevision = snap.revision ?? snap.project.version ?? 0;
       set({
         project: snap.project,
         catalog: cat,
         backendOnline: true,
         wsConnected: true,
+        initError: null,
         canUndo: snap.can_undo,
         canRedo: snap.can_redo,
         autosaveEnabled: prefAutosave,
@@ -344,7 +382,10 @@ export const useDawStore = create<DawStore>((set, get) => ({
       });
       audioEngine.syncProject(snap.project);
     } catch (err: any) {
-      get().notify(`Rust session init warning: ${err?.message || err}`, 'error');
+      const msg = err?.message || String(err);
+      virgoLog.error('session.init', 'Session initialization failed', err);
+      set({ initError: msg, backendOnline: false, wsConnected: false });
+      get().notify(`Studio engine init failed: ${msg}`, 'error');
     }
 
     if (!listenersBound) {
@@ -426,6 +467,12 @@ export const useDawStore = create<DawStore>((set, get) => ({
         if (m.playing || m.recording || m.count_in_beats > 0) {
           pb.setPlayhead(m.beat_pos, m.count_in_beats);
         }
+        // Keep transport Play state in sync if native engine stopped naturally or errored
+        const curState = get();
+        const graceElapsed = performance.now() - lastTransportStartMs > 450;
+        if (graceElapsed && curState.isPlaying && !m.playing && !m.recording && m.count_in_beats <= 0) {
+          set({ isPlaying: false });
+        }
         const rmsL = m.master_peak_l * 0.707;
         const rmsR = m.master_peak_r * 0.707;
         const rmsAvg = Math.max(1e-5, (rmsL + rmsR) * 0.5);
@@ -464,6 +511,9 @@ export const useDawStore = create<DawStore>((set, get) => ({
         allow ? `Approved MCP client '${clientName}' for this session` : `Denied MCP client '${clientName}'`,
         'ui'
       );
+    } catch (err: any) {
+      virgoLog.error('mcp.consent', 'Failed to respond to MCP consent request', err);
+      get().notify(`MCP consent error: ${err?.message || err}`, 'error');
     } finally {
       set({ mcpPendingClient: null });
     }
@@ -584,13 +634,20 @@ export const useDawStore = create<DawStore>((set, get) => ({
     const proj = get().project;
     if (!proj) return;
     const curBeat = usePlaybackStore.getState().currentBeat;
+    lastTransportStartMs = performance.now();
     if (virgoBridge.isDesktop()) {
       try {
         await virgoBridge.audioPlay(curBeat);
         set({ isPlaying: true });
         return;
-      } catch {
-        // Fallback to Web Audio preview if native WASAPI stream is unavailable
+      } catch (err: any) {
+        virgoLog.error('audio.play', 'Native WASAPI playback failed', err);
+        get().notify(
+          `Native audio playback failed (${err?.message || err}). Check Settings → Audio & MIDI.`,
+          'error'
+        );
+        set({ isPlaying: false });
+        return;
       }
     }
     audioEngine.syncProject(proj);
@@ -599,13 +656,15 @@ export const useDawStore = create<DawStore>((set, get) => ({
     if (res.missingAssets > 0) {
       get().notify(`${res.missingAssets} audio asset(s) missing or still loading`, 'ui');
     } else if (res.audioState !== 'running') {
-      get().notify('Windows audio device suspended — click Play again or check output device', 'ui');
+      get().notify('Audio device suspended — click Play again or check output device', 'ui');
     }
   },
 
   pause: () => {
     if (virgoBridge.isDesktop()) {
-      void virgoBridge.audioPause().catch(() => {});
+      void virgoBridge.audioPause().catch((err) => {
+        virgoLog.warn('audio.pause', 'Native pause failed', String(err));
+      });
     }
     audioEngine.pause();
     set({ isPlaying: false });
@@ -615,9 +674,18 @@ export const useDawStore = create<DawStore>((set, get) => ({
     const proj = get().project;
     const startB = proj?.transport.loop_enabled ? proj.transport.loop_start_beat : 0;
     if (virgoBridge.isDesktop()) {
-      void virgoBridge.audioStop().then(() => {
-        if (startB > 0) void virgoBridge.audioSeek(startB).catch(() => {});
-      }).catch(() => {});
+      void virgoBridge
+        .audioStop()
+        .then(() => {
+          if (startB > 0) {
+            void virgoBridge.audioSeek(startB).catch((e) => {
+              virgoLog.warn('audio.seek', 'Seek after stop failed', String(e));
+            });
+          }
+        })
+        .catch((err) => {
+          virgoLog.warn('audio.stop', 'Native stop failed', String(err));
+        });
     }
     audioEngine.stop();
     usePlaybackStore.getState().setPlayhead(startB, 0);
@@ -627,7 +695,9 @@ export const useDawStore = create<DawStore>((set, get) => ({
   seek: (beat) => {
     const clamped = Math.max(0, beat);
     if (virgoBridge.isDesktop()) {
-      void virgoBridge.audioSeek(clamped).catch(() => {});
+      void virgoBridge.audioSeek(clamped).catch((err) => {
+        virgoLog.warn('audio.seek', 'Native seek failed', String(err));
+      });
     }
     audioEngine.setPlayhead(clamped);
     usePlaybackStore.getState().setPlayhead(clamped, 0);
@@ -651,6 +721,38 @@ export const useDawStore = create<DawStore>((set, get) => ({
         busyLabel: st.micNoiseCancel ? 'Saving & cleaning background noise...' : 'Saving vocal take...',
       });
       try {
+        if (virgoBridge.isDesktop()) {
+          const res = await virgoBridge.audioStopRecording();
+          const clip: Clip | null = res?.clip || null;
+          if (res?.ok && clip) {
+            const targetTrackId =
+              get().project?.tracks.find((t) => t.clips.some((c) => c.id === clip.id))?.id ||
+              get().selectedTrackId;
+            if (targetTrackId && st.micNoiseCancel) {
+              await get().processVocalClip(targetTrackId, clip.id, {
+                vocal_chain: { ...clip.vocal_chain, denoise_amount: 0.65 },
+              });
+            }
+            set({
+              selectedTrackId: targetTrackId || get().selectedTrackId,
+              selectedClipId: clip.id,
+              showInspector: true,
+              inspectorTab: 'basic',
+            });
+            st.notify(
+              st.micNoiseCancel
+                ? `Vocal recorded (${(res.duration_sec || 0).toFixed(1)}s) & denoised`
+                : `Recorded vocal take saved (${(res.duration_sec || 0).toFixed(1)}s)`,
+              'ui'
+            );
+          } else {
+            const reason = res?.error || 'No microphone audio captured — check Settings → Audio & MIDI.';
+            virgoLog.warn('audio.record', reason);
+            st.notify(reason, 'error');
+          }
+          return;
+        }
+
         const rec = await audioEngine.stopRecording();
         if (rec) {
           const clip = await st.uploadAudioFile(
@@ -672,8 +774,11 @@ export const useDawStore = create<DawStore>((set, get) => ({
             'ui'
           );
         } else {
-          st.notify('No microphone audio captured — check Windows mic permissions/input device', 'error');
+          st.notify('No microphone audio captured — check mic permissions/input device', 'error');
         }
+      } catch (err: any) {
+        virgoLog.error('audio.record', 'Stop recording failed', err);
+        st.notify(`Recording save failed: ${err?.message || err}`, 'error');
       } finally {
         set({ busyLabel: null });
       }
@@ -691,11 +796,19 @@ export const useDawStore = create<DawStore>((set, get) => ({
       target = [...(get().project?.tracks || [])].reverse().find((t) => t.type === 'audio');
     }
     if (!target) return;
+
     try {
+      lastTransportStartMs = performance.now();
       set({ selectedTrackId: target.id, activeBottomTab: 'vocal_studio', isRecording: true, isPlaying: true });
-      await audioEngine.startRecording(target.id);
+      if (virgoBridge.isDesktop()) {
+        const countIn = proj.transport.count_in_bars ?? 1;
+        await virgoBridge.audioStartRecording(target.id, countIn, 12);
+      } else {
+        await audioEngine.startRecording(target.id);
+      }
       st.notify(`Recording onto '${target.name}'${st.micNoiseCancel ? ' (Auto-Denoise ON)' : ''}`, 'ui');
     } catch (err: any) {
+      virgoLog.error('audio.record', 'Start recording failed', err);
       set({ isRecording: false, isPlaying: false });
       st.notify(`Microphone unavailable: ${err?.message || err}`, 'error');
     }
@@ -787,13 +900,23 @@ export const useDawStore = create<DawStore>((set, get) => ({
   },
 
   undo: async () => {
-    const res = await virgoBridge.execute('history.undo');
-    if (res.data?.ok) get().notify('Undo', 'ui');
+    try {
+      const res = await virgoBridge.execute('history.undo');
+      if (res.data?.ok) get().notify('Undo', 'ui');
+    } catch (err: any) {
+      virgoLog.error('history.undo', 'Undo failed', err);
+      get().notify(`Undo failed: ${err?.message || err}`, 'error');
+    }
   },
 
   redo: async () => {
-    const res = await virgoBridge.execute('history.redo');
-    if (res.data?.ok) get().notify('Redo', 'ui');
+    try {
+      const res = await virgoBridge.execute('history.redo');
+      if (res.data?.ok) get().notify('Redo', 'ui');
+    } catch (err: any) {
+      virgoLog.error('history.redo', 'Redo failed', err);
+      get().notify(`Redo failed: ${err?.message || err}`, 'error');
+    }
   },
 
   createProject: async (name, genre, bpm, key, scale, withStarterTracks = true) => {
@@ -818,6 +941,7 @@ export const useDawStore = create<DawStore>((set, get) => ({
       const res = await virgoBridge.execute('project.create', params);
       const created: ProjectState | undefined = res.data?.project;
       if (created) {
+        latestSyncedRevision = -1;
         const firstTrack = created.tracks[0] || null;
         usePlaybackStore.getState().setPlayhead(0, 0);
         set({
@@ -839,12 +963,18 @@ export const useDawStore = create<DawStore>((set, get) => ({
   },
 
   saveProject: async (path) => {
-    const params: Record<string, any> = {};
-    if (path) params.project_path = path;
-    const res = await virgoBridge.execute('project.save', params);
-    const saved = res.data?.file_path || null;
-    get().notify(`Saved ${saved || 'project'}`, 'ui');
-    return saved;
+    try {
+      const params: Record<string, any> = {};
+      if (path) params.project_path = path;
+      const res = await virgoBridge.execute('project.save', params);
+      const saved = res.data?.file_path || null;
+      get().notify(`Saved ${saved || 'project'}`, 'ui');
+      return saved;
+    } catch (err: any) {
+      virgoLog.error('project.save', 'Save project failed', err);
+      get().notify(`Save failed: ${err?.message || err}`, 'error');
+      return null;
+    }
   },
 
   loadProject: async (path) => {
@@ -858,6 +988,7 @@ export const useDawStore = create<DawStore>((set, get) => ({
       const res = await virgoBridge.execute('project.load', { project_path: path });
       const loaded: ProjectState | undefined = res.data?.project;
       if (loaded) {
+        latestSyncedRevision = -1;
         const firstTrack = loaded.tracks[0] || null;
         usePlaybackStore.getState().setPlayhead(0, 0);
         set({
@@ -897,7 +1028,10 @@ export const useDawStore = create<DawStore>((set, get) => ({
       'time_signature_den' in updates ||
       'key' in updates ||
       'scale' in updates ||
-      'song_length_bars' in updates;
+      'count_in_bars' in updates ||
+      'song_length_bars' in updates ||
+      'tempo_map' in updates ||
+      'time_sig_map' in updates;
     pendingTransport = { ...(pendingTransport || {}), ...updates };
     const flush = async () => {
       if (transportTimer !== null) {
@@ -910,6 +1044,9 @@ export const useDawStore = create<DawStore>((set, get) => ({
       inFlightTransport = true;
       try {
         await virgoBridge.execute('transport.update', { updates: batch });
+      } catch (err: any) {
+        virgoLog.error('transport.update', 'Failed updating transport', err);
+        get().notify(`Transport update failed: ${err?.message || err}`, 'error');
       } finally {
         inFlightTransport = false;
         if (pendingTransport && transportTimer === null) {
@@ -925,10 +1062,15 @@ export const useDawStore = create<DawStore>((set, get) => ({
   },
 
   addTrack: async (name, trackType, presetName) => {
-    const params: Record<string, any> = { name, track_type: trackType };
-    if (presetName) params.preset_name = presetName;
-    const res = await virgoBridge.execute('track.add', params);
-    if (res.data?.track?.id) get().selectTrack(res.data.track.id, null);
+    try {
+      const params: Record<string, any> = { name, track_type: trackType };
+      if (presetName) params.preset_name = presetName;
+      const res = await virgoBridge.execute('track.add', params);
+      if (res.data?.track?.id) get().selectTrack(res.data.track.id, null);
+    } catch (err: any) {
+      virgoLog.error('track.add', 'Add track failed', err);
+      get().notify(`Could not add track: ${err?.message || err}`, 'error');
+    }
   },
 
   deleteTrack: async (trackId) => {
@@ -995,6 +1137,9 @@ export const useDawStore = create<DawStore>((set, get) => ({
       inFlightMixer.add(trackId);
       try {
         await virgoBridge.execute('track.mixer', { track_id: trackId, updates: batch });
+      } catch (err: any) {
+        virgoLog.error('track.mixer', 'Mixer update failed', err);
+        get().notify(`Mixer sync failed: ${err?.message || err}`, 'error');
       } finally {
         inFlightMixer.delete(trackId);
         if (pendingMixer.has(trackId) && !mixerTimers.has(trackId)) {
@@ -1017,7 +1162,12 @@ export const useDawStore = create<DawStore>((set, get) => ({
   },
 
   setTrackInstrument: async (trackId, body) => {
-    await virgoBridge.execute('track.instrument', { track_id: trackId, ...body });
+    try {
+      await virgoBridge.execute('track.instrument', { track_id: trackId, ...body });
+    } catch (err: any) {
+      virgoLog.error('track.instrument', 'Instrument change failed', err);
+      get().notify(`Instrument update failed: ${err?.message || err}`, 'error');
+    }
   },
 
   setSynthParams: async (trackId, updates) => {
@@ -1049,6 +1199,8 @@ export const useDawStore = create<DawStore>((set, get) => ({
       inFlightSynth.add(trackId);
       try {
         await virgoBridge.execute('track.synth', { track_id: trackId, updates: batch });
+      } catch (err: any) {
+        virgoLog.error('track.synth', 'Synth param update failed', err);
       } finally {
         inFlightSynth.delete(trackId);
         if (pendingSynth.has(trackId) && !synthTimers.has(trackId)) {
@@ -1069,30 +1221,45 @@ export const useDawStore = create<DawStore>((set, get) => ({
   },
 
   addOrUpdateFX: async (trackId, fxType, params, enabled = true, fxId, remove = false) => {
-    const req: Record<string, any> = {
-      track_id: trackId,
-      fx_type: fxType,
-      enabled,
-      remove,
-    };
-    if (params) req.params = params;
-    if (fxId) req.fx_id = fxId;
-    await virgoBridge.execute('track.fx', req);
+    try {
+      const req: Record<string, any> = {
+        track_id: trackId,
+        fx_type: fxType,
+        enabled,
+        remove,
+      };
+      if (params) req.params = params;
+      if (fxId) req.fx_id = fxId;
+      await virgoBridge.execute('track.fx', req);
+    } catch (err: any) {
+      virgoLog.error('track.fx', 'FX update failed', err);
+      get().notify(`FX update failed: ${err?.message || err}`, 'error');
+    }
   },
 
   generateChords: async (trackId, opts) => {
-    await virgoBridge.execute('midi.chords', { track_id: trackId, ...opts });
+    try {
+      await virgoBridge.execute('midi.chords', { track_id: trackId, ...opts });
+    } catch (err: any) {
+      virgoLog.error('midi.chords', 'Generate chords failed', err);
+      get().notify(`Chord generation failed: ${err?.message || err}`, 'error');
+    }
   },
 
   humanizeMidi: async (trackId, clipId) => {
-    const params: Record<string, any> = {
-      track_id: trackId,
-      timing_jitter_beats: 0.03,
-      velocity_jitter: 10,
-    };
-    if (clipId) params.clip_id = clipId;
-    await virgoBridge.execute('midi.humanize', params);
-    get().notify('Humanized timing & velocity', 'ui');
+    try {
+      const params: Record<string, any> = {
+        track_id: trackId,
+        timing_jitter_beats: 0.03,
+        velocity_jitter: 10,
+      };
+      if (clipId) params.clip_id = clipId;
+      await virgoBridge.execute('midi.humanize', params);
+      get().notify('Humanized timing & velocity', 'ui');
+    } catch (err: any) {
+      virgoLog.error('midi.humanize', 'Humanize failed', err);
+      get().notify(`Humanize failed: ${err?.message || err}`, 'error');
+    }
   },
 
   // --- Transitional Phase 1 Scoped DSP Bridge (replaced in pure Rust in Phases 2 & 3) ---
@@ -1193,12 +1360,16 @@ export const useDawStore = create<DawStore>((set, get) => ({
       const clip: Clip | null = res.clip || null;
       if (clip) {
         set({ selectedTrackId: trackId, selectedClipId: clip.id, showInspector: true });
-        if (clip.raw_audio_path) {
+        if (clip.raw_audio_path && !virgoBridge.isDesktop()) {
           await audioEngine.loadAudioBuffer(clip.raw_audio_path, true);
         }
         get().notify(`Generated Vocaloid clip '${clip.name}'`, 'ui');
       }
       return clip;
+    } catch (err: any) {
+      virgoLog.error('vocals.generate', 'Vocaloid synthesis failed', err);
+      get().notify(`Vocal synthesis failed: ${err?.message || err}`, 'error');
+      return null;
     } finally {
       set({ busyLabel: null });
     }
@@ -1407,6 +1578,10 @@ export const useDawStore = create<DawStore>((set, get) => ({
       const res = await virgoBridge.dspBridge('render_preview');
       set({ lastAnalysis: res.analysis, lastPreviewPath: res.preview_path });
       return res.analysis;
+    } catch (err: any) {
+      virgoLog.error('mix.analyze', 'Mix analysis failed', err);
+      get().notify(`Mix analysis failed: ${err?.message || err}`, 'error');
+      return null;
     } finally {
       set({ busyLabel: null });
     }
@@ -1426,6 +1601,10 @@ export const useDawStore = create<DawStore>((set, get) => ({
         get().notify('Mix is already clean — no automatic fixes needed!', 'ui');
       }
       return res;
+    } catch (err: any) {
+      virgoLog.error('mix.autofix', 'Mix Doctor failed', err);
+      get().notify(`Mix Doctor failed: ${err?.message || err}`, 'error');
+      return null;
     } finally {
       set({ busyLabel: null });
     }
@@ -1438,6 +1617,10 @@ export const useDawStore = create<DawStore>((set, get) => ({
       set({ lastAnalysis: res.analysis });
       get().notify(`Exported ${res.master_path}`, 'ui');
       return res;
+    } catch (err: any) {
+      virgoLog.error('export.song', 'Song export failed', err);
+      get().notify(`Export failed: ${err?.message || err}`, 'error');
+      return null;
     } finally {
       set({ busyLabel: null });
     }
@@ -1457,6 +1640,10 @@ export const useDawStore = create<DawStore>((set, get) => ({
       const res = await virgoBridge.dspBridge('export_daw', opts);
       get().notify(`Exported raw ${label} to ${res.output_dir}`, 'ui');
       return res;
+    } catch (err: any) {
+      virgoLog.error('export.daw', 'DAW project export failed', err);
+      get().notify(`DAW export failed: ${err?.message || err}`, 'error');
+      return null;
     } finally {
       set({ busyLabel: null });
     }

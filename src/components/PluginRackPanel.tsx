@@ -32,6 +32,7 @@ export const PluginRackPanel: React.FC<PluginRackPanelProps> = ({ trackId }) => 
   const [selectedPluginKey, setSelectedPluginKey] = useState<string>('');
   const [expandedSlotId, setExpandedSlotId] = useState<string | null>(null);
   const [slotParams, setSlotParams] = useState<Record<string, PluginParamInfo[]>>({});
+  const [paramSearch, setParamSearch] = useState('');
 
   const refresh = async () => {
     if (!virgoBridge.isDesktop()) return;
@@ -69,10 +70,15 @@ export const PluginRackPanel: React.FC<PluginRackPanelProps> = ({ trackId }) => 
     setScanning(true);
     try {
       const res = await virgoBridge.pluginsScan();
-      setRegistry(res.plugins || []);
+      const found = res.plugins || [];
+      setRegistry(found);
       setStats(res.stats || null);
+      if (found.length > 0) {
+        const first = found[0];
+        setSelectedPluginKey((cur) => cur || `${first.format}|${first.path}|${first.id}`);
+      }
       notify(
-        `Scanned ${res.plugins.length} 64-bit CLAP/VST3 plugin(s) (${res.stats.quarantined_count} quarantined)`,
+        `Scanned ${found.length} 64-bit CLAP/VST3 plugin(s) (${res.stats.quarantined_count} quarantined)`,
         'ui'
       );
     } catch (err: any) {
@@ -257,7 +263,7 @@ export const PluginRackPanel: React.FC<PluginRackPanelProps> = ({ trackId }) => 
                         void virgoBridge
                           .pluginsRemoveSlot(track.id, slot.id)
                           .then(() => notify(`Removed plugin '${slot.name}'`, 'ui'))
-                          .catch(() => {})
+                          .catch((err) => notify(`Failed to remove plugin: ${err?.message || err}`, 'error'))
                       }
                       className="studio-btn p-1 text-rose-300"
                       title="Unload plugin slot"
@@ -268,26 +274,42 @@ export const PluginRackPanel: React.FC<PluginRackPanelProps> = ({ trackId }) => 
                 </div>
 
                 {expanded && params.length > 0 && (
-                  <div className="space-y-1.5 pt-1 border-t border-[var(--v-border-soft)] max-h-40 overflow-y-auto pr-1">
-                    {params.slice(0, 24).map((p) => (
-                      <div key={p.id}>
-                        <div className="flex justify-between text-[9.5px] text-slate-300">
-                          <span className="truncate">{p.name}</span>
-                          <span className="font-mono text-emerald-300">
-                            {p.value.toFixed(2)} {p.unit}
-                          </span>
-                        </div>
-                        <input
-                          type="range"
-                          min={p.min}
-                          max={p.max}
-                          step={(p.max - p.min) / 200 || 0.01}
-                          value={p.value}
-                          onChange={(e) => handleParamChange(slot.id, p.id, Number(e.target.value))}
-                          className="w-full h-1"
-                        />
-                      </div>
-                    ))}
+                  <div className="space-y-1.5 pt-1 border-t border-[var(--v-border-soft)]">
+                    {params.length > 10 && (
+                      <input
+                        value={paramSearch}
+                        onChange={(e) => setParamSearch(e.target.value)}
+                        placeholder={`Filter ${params.length} parameters…`}
+                        className="studio-input w-full py-0.5 text-[10px]"
+                      />
+                    )}
+                    <div className="space-y-1.5 max-h-44 overflow-y-auto pr-1">
+                      {params
+                        .filter(
+                          (p) =>
+                            !paramSearch.trim() ||
+                            p.name.toLowerCase().includes(paramSearch.trim().toLowerCase())
+                        )
+                        .map((p) => (
+                          <div key={p.id}>
+                            <div className="flex justify-between text-[9.5px] text-slate-300">
+                              <span className="truncate">{p.name}</span>
+                              <span className="font-mono text-emerald-300">
+                                {p.value.toFixed(2)} {p.unit}
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              min={p.min}
+                              max={p.max}
+                              step={(p.max - p.min) / 200 || 0.01}
+                              value={p.value}
+                              onChange={(e) => handleParamChange(slot.id, p.id, Number(e.target.value))}
+                              className="w-full h-1"
+                            />
+                          </div>
+                        ))}
+                    </div>
                   </div>
                 )}
               </div>

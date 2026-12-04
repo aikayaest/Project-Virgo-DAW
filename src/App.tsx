@@ -1,11 +1,27 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Columns2, Grid3X3, LayoutList, Layers, Mic, Music2, Sliders, Volume2 } from 'lucide-react';
+import {
+  AlertTriangle,
+  Columns2,
+  FolderOpen,
+  Grid3X3,
+  LayoutList,
+  Layers,
+  Mic,
+  Music2,
+  RotateCcw,
+  Sliders,
+  Volume2,
+} from 'lucide-react';
 import { BottomTab, useDawStore } from './store/useDawStore';
 import { usePlaybackStore } from './store/usePlaybackStore';
+import { useWorkspaceStore } from './store/useWorkspaceStore';
 import { virgoBridge } from './ipc/virgoBridge';
 import { McpConsentToast } from './components/McpConsentToast';
 import { TransportBar } from './components/TransportBar';
 import { VirgoTitleBar } from './components/VirgoTitleBar';
+import { StudioBrowserRail } from './components/StudioBrowserRail';
+import { StudioStatusBar } from './components/StudioStatusBar';
+import { CommandPaletteModal } from './components/CommandPaletteModal';
 import { ArrangementView } from './components/ArrangementView';
 import { PianoRoll } from './components/PianoRoll';
 import { StepSequencer } from './components/StepSequencer';
@@ -34,66 +50,40 @@ import {
 import { useI18n } from './data/i18n';
 
 export default function App() {
-  const {
-    init,
-    theme,
-    iconId,
-    uiMode,
-    setUiMode,
-    activeBottomTab,
-    setActiveBottomTab,
-    workspaceLayout,
-    setWorkspaceLayout,
-    toggleWorkspaceFocus,
-    showChannelRack,
-    setShowChannelRack,
-    arrangementTool,
-    setArrangementTool,
-    showInspector,
-    setShowInspector,
-    showSettingsModal,
-    setShowSettingsModal,
-    setShowGuideModal,
-    setShowProjectModal,
-    toast,
-    busyLabel,
-    isPlaying,
-    play,
-    pause,
-    seek,
-    toggleRecord,
-    undo,
-    redo,
-    saveProject,
-    updateTransport,
-    selectedTrackId,
-    updateTrackMixer,
-    addTrack,
-    splitSelectedClipAtPlayhead,
-    duplicateSelectedClip,
-    deleteSelectedClip,
-    project,
-  } = useDawStore();
+  // Granular Zustand selectors — prevents root re-renders on unrelated store updates!
+  const init = useDawStore((s) => s.init);
+  const initError = useDawStore((s) => s.initError);
+  const hasProject = useDawStore((s) => Boolean(s.project));
+  const projectName = useDawStore((s) => s.project?.name || '');
+  const projectBpm = useDawStore((s) => s.project?.transport.bpm || 120);
+  const projectKey = useDawStore((s) => s.project?.transport.key || 'C');
+  const projectScale = useDawStore((s) => s.project?.transport.scale || 'minor');
+  const theme = useDawStore((s) => s.theme);
+  const iconId = useDawStore((s) => s.iconId);
+  const uiMode = useDawStore((s) => s.uiMode);
+  const activeBottomTab = useDawStore((s) => s.activeBottomTab);
+  const setActiveBottomTab = useDawStore((s) => s.setActiveBottomTab);
+  const workspaceLayout = useDawStore((s) => s.workspaceLayout);
+  const setWorkspaceLayout = useDawStore((s) => s.setWorkspaceLayout);
+  const toggleWorkspaceFocus = useDawStore((s) => s.toggleWorkspaceFocus);
+  const showChannelRack = useDawStore((s) => s.showChannelRack);
+  const setShowChannelRack = useDawStore((s) => s.setShowChannelRack);
+  const showInspector = useDawStore((s) => s.showInspector);
+  const toast = useDawStore((s) => s.toast);
+  const busyLabel = useDawStore((s) => s.busyLabel);
+  const isPlaying = useDawStore((s) => s.isPlaying);
+
+  const showAiProducer = useWorkspaceStore((s) => s.showAiProducer);
+  const setShowAiProducer = useWorkspaceStore((s) => s.setShowAiProducer);
+  const showFirstSongMission = useWorkspaceStore((s) => s.showFirstSongMission);
+  const setShowFirstSongMission = useWorkspaceStore((s) => s.setShowFirstSongMission);
+  const showCompTempoModal = useWorkspaceStore((s) => s.showCompTempoModal);
+  const setShowCompTempoModal = useWorkspaceStore((s) => s.setShowCompTempoModal);
+  const rightInspectorWidth = useWorkspaceStore((s) => s.rightInspectorWidth);
+  const setRightInspectorWidth = useWorkspaceStore((s) => s.setRightInspectorWidth);
 
   const [keybinds, setKeybinds] = useState<KeybindMap>(() => loadKeybinds());
-  const [showAiProducer, setShowAiProducer] = useState(false);
-  const [showFirstSongMission, setShowFirstSongMission] = useState(false);
-  const [showCompTempoModal, setShowCompTempoModal] = useState(false);
   const { t } = useI18n();
-
-  useEffect(() => {
-    const onOpenAi = () => setShowAiProducer(true);
-    const onOpenMission = () => setShowFirstSongMission(true);
-    const onOpenCompTempo = () => setShowCompTempoModal(true);
-    window.addEventListener('virgo-open-ai-producer', onOpenAi);
-    window.addEventListener('virgo-open-mission', onOpenMission);
-    window.addEventListener('virgo-open-comp-tempo', onOpenCompTempo);
-    return () => {
-      window.removeEventListener('virgo-open-ai-producer', onOpenAi);
-      window.removeEventListener('virgo-open-mission', onOpenMission);
-      window.removeEventListener('virgo-open-comp-tempo', onOpenCompTempo);
-    };
-  }, []);
 
   useEffect(() => {
     const reload = () => setKeybinds(loadKeybinds());
@@ -104,9 +94,9 @@ export default function App() {
   const [splitPct, setSplitPct] = useState<number>(() => {
     try {
       const saved = Number(localStorage.getItem('virgo_daw_split_pct'));
-      return Number.isFinite(saved) && saved >= 24 && saved <= 72 ? saved : 46;
+      return Number.isFinite(saved) && saved >= 24 && saved <= 72 ? saved : 48;
     } catch {
-      return 46;
+      return 48;
     }
   });
 
@@ -114,7 +104,7 @@ export default function App() {
     try {
       localStorage.setItem('virgo_daw_split_pct', String(Math.round(splitPct)));
     } catch {
-      // ignore storage errors
+      // ignore
     }
   }, [splitPct]);
 
@@ -123,7 +113,7 @@ export default function App() {
   }, [theme]);
 
   useEffect(() => {
-    init();
+    void init();
     try {
       const savedZoom = Number(localStorage.getItem('virgo_ui_zoom') || '1');
       if (Number.isFinite(savedZoom) && savedZoom >= 0.8 && savedZoom <= 1.35 && savedZoom !== 1) {
@@ -134,167 +124,165 @@ export default function App() {
     }
   }, [init]);
 
-  // Global Customizable DAW Keyboard Shortcuts (persisted in localStorage)
+  // Global Customizable DAW Keyboard Shortcuts (cleanly guarded when ANY modal or text input is focused)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      // Do not intercept while rebinding/configuring inside Settings or typing in form fields
-      if (showSettingsModal) return;
-      const tag = (e.target as HTMLElement)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) {
+        return;
+      }
 
-      // Always-available global shortcuts (even in Play Mode)
+      const daw = useDawStore.getState();
+      const ws = useWorkspaceStore.getState();
+
+      // Command Palette (Ctrl+K) works unless Settings is actively rebinding
+      if (!daw.showSettingsModal && matchesKeybind(e, keybinds.command_palette)) {
+        e.preventDefault();
+        ws.setShowCommandPalette(!ws.showCommandPalette);
+        return;
+      }
+
+      // Pause all workspace shortcuts while ANY modal is open!
+      const anyModal =
+        daw.showSettingsModal ||
+        daw.showProjectModal ||
+        daw.showAnalyzerModal ||
+        daw.showGuideModal ||
+        ws.showAiProducer ||
+        ws.showFirstSongMission ||
+        ws.showCompTempoModal ||
+        ws.showCommandPalette ||
+        ws.showChangelogModal;
+      if (anyModal) return;
+
+      // Global shortcuts available in both Pro Studio and Play Mode
       if (matchesKeybind(e, keybinds.open_settings)) {
         e.preventDefault();
-        setShowSettingsModal(true);
+        daw.setShowSettingsModal(true);
         return;
       }
       if (matchesKeybind(e, keybinds.open_guidebook)) {
         e.preventDefault();
-        setShowGuideModal(true);
+        daw.setShowGuideModal(true);
         return;
       }
       if (matchesKeybind(e, keybinds.open_sessions)) {
         e.preventDefault();
-        setShowProjectModal(true);
+        daw.setShowProjectModal(true);
         return;
       }
       if (matchesKeybind(e, keybinds.save)) {
         e.preventDefault();
-        void saveProject();
+        void daw.saveProject();
         return;
       }
       if (matchesKeybind(e, keybinds.toggle_play_mode)) {
         e.preventDefault();
-        setUiMode(uiMode === 'pro' ? 'play' : 'pro');
+        daw.setUiMode(daw.uiMode === 'pro' ? 'play' : 'pro');
         return;
       }
 
-      // Play Mode owns 1-4 / Q-R / A-F / Z-V / Space
-      if (uiMode === 'play') return;
+      // Play Mode handles its own Space / Undo / Piano keys
+      if (daw.uiMode === 'play') return;
 
+      const proj = daw.project;
       if (matchesKeybind(e, keybinds.play_pause)) {
         e.preventDefault();
-        isPlaying ? pause() : void play();
+        daw.isPlaying ? daw.pause() : void daw.play();
       } else if (matchesKeybind(e, keybinds.stop_return_zero)) {
         e.preventDefault();
-        pause();
-        seek(0);
+        daw.stop();
       } else if (matchesKeybind(e, keybinds.record)) {
         e.preventDefault();
-        void toggleRecord();
-      } else if (matchesKeybind(e, keybinds.toggle_loop) && project) {
+        void daw.toggleRecord();
+      } else if (matchesKeybind(e, keybinds.toggle_loop) && proj) {
         e.preventDefault();
-        void updateTransport({ loop_enabled: !project.transport.loop_enabled });
-      } else if (matchesKeybind(e, keybinds.toggle_metronome) && project) {
+        void daw.updateTransport({ loop_enabled: !proj.transport.loop_enabled });
+      } else if (matchesKeybind(e, keybinds.toggle_metronome) && proj) {
         e.preventDefault();
-        void updateTransport({ metronome_enabled: !project.transport.metronome_enabled });
-      } else if (matchesKeybind(e, keybinds.nudge_back) && project) {
+        void daw.updateTransport({ metronome_enabled: !proj.transport.metronome_enabled });
+      } else if (matchesKeybind(e, keybinds.nudge_back) && proj) {
         e.preventDefault();
-        const barBeats = project.transport.time_signature_num || 4;
-        seek(Math.max(0, usePlaybackStore.getState().currentBeat - barBeats));
-      } else if (matchesKeybind(e, keybinds.nudge_forward) && project) {
+        const barBeats = proj.transport.time_signature_num || 4;
+        daw.seek(Math.max(0, usePlaybackStore.getState().currentBeat - barBeats));
+      } else if (matchesKeybind(e, keybinds.nudge_forward) && proj) {
         e.preventDefault();
-        const barBeats = project.transport.time_signature_num || 4;
-        seek(usePlaybackStore.getState().currentBeat + barBeats);
+        const barBeats = proj.transport.time_signature_num || 4;
+        daw.seek(usePlaybackStore.getState().currentBeat + barBeats);
       } else if (matchesKeybind(e, keybinds.undo)) {
         e.preventDefault();
-        void undo();
-      } else if (matchesKeybind(e, keybinds.redo) || ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'z')) {
+        void daw.undo();
+      } else if (
+        matchesKeybind(e, keybinds.redo) ||
+        ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'z')
+      ) {
         e.preventDefault();
-        void redo();
+        void daw.redo();
       } else if (matchesKeybind(e, keybinds.split_clip)) {
         e.preventDefault();
-        void splitSelectedClipAtPlayhead();
+        void daw.splitSelectedClipAtPlayhead();
       } else if (matchesKeybind(e, keybinds.duplicate_clip)) {
         e.preventDefault();
-        void duplicateSelectedClip();
+        void daw.duplicateSelectedClip();
       } else if (matchesKeybind(e, keybinds.delete_clip)) {
         e.preventDefault();
-        void deleteSelectedClip();
-      } else if (matchesKeybind(e, keybinds.mute_track) && project && selectedTrackId) {
+        void daw.deleteSelectedClip();
+      } else if (matchesKeybind(e, keybinds.mute_track) && proj && daw.selectedTrackId) {
         e.preventDefault();
-        const trk = project.tracks.find((t) => t.id === selectedTrackId);
-        if (trk) void updateTrackMixer(trk.id, { mute: !trk.mute });
-      } else if (matchesKeybind(e, keybinds.solo_track) && project && selectedTrackId) {
+        const trk = proj.tracks.find((tr) => tr.id === daw.selectedTrackId);
+        if (trk) void daw.updateTrackMixer(trk.id, { mute: !trk.mute });
+      } else if (matchesKeybind(e, keybinds.solo_track) && proj && daw.selectedTrackId) {
         e.preventDefault();
-        const trk = project.tracks.find((t) => t.id === selectedTrackId);
-        if (trk) void updateTrackMixer(trk.id, { solo: !trk.solo });
+        const trk = proj.tracks.find((tr) => tr.id === daw.selectedTrackId);
+        if (trk) void daw.updateTrackMixer(trk.id, { solo: !trk.solo });
       } else if (matchesKeybind(e, keybinds.add_midi_track)) {
         e.preventDefault();
-        const idx = (project?.tracks.length || 0) + 1;
-        void addTrack(`Synth Track ${idx}`, 'midi');
+        const idx = (proj?.tracks.length || 0) + 1;
+        void daw.addTrack(`Synth Track ${idx}`, 'midi');
       } else if (matchesKeybind(e, keybinds.tab_piano_roll)) {
         e.preventDefault();
-        setActiveBottomTab('piano_roll');
+        daw.setActiveBottomTab('piano_roll');
       } else if (matchesKeybind(e, keybinds.tab_step_seq)) {
         e.preventDefault();
-        setActiveBottomTab('step_seq');
+        daw.setActiveBottomTab('step_seq');
       } else if (matchesKeybind(e, keybinds.tab_mixer)) {
         e.preventDefault();
-        setActiveBottomTab('mixer');
+        daw.setActiveBottomTab('mixer');
       } else if (matchesKeybind(e, keybinds.tab_vocal_studio)) {
         e.preventDefault();
-        setActiveBottomTab('vocal_studio');
+        daw.setActiveBottomTab('vocal_studio');
       } else if (matchesKeybind(e, keybinds.tab_sfx_library)) {
         e.preventDefault();
-        setActiveBottomTab('sfx_library');
+        daw.setActiveBottomTab('sfx_library');
       } else if (matchesKeybind(e, keybinds.toggle_inspector)) {
         e.preventDefault();
-        setShowInspector(!showInspector);
+        daw.setShowInspector(!daw.showInspector);
+      } else if (matchesKeybind(e, keybinds.toggle_left_rail)) {
+        e.preventDefault();
+        ws.setLeftRailOpen(!ws.leftRailOpen);
       } else if (matchesKeybind(e, keybinds.focus_arrangement)) {
         e.preventDefault();
-        toggleWorkspaceFocus('arrangement');
+        daw.toggleWorkspaceFocus('arrangement');
       } else if (matchesKeybind(e, keybinds.toggle_channel_rack)) {
         e.preventDefault();
-        setShowChannelRack(!showChannelRack);
+        daw.setShowChannelRack(!daw.showChannelRack);
       } else if (matchesKeybind(e, keybinds.focus_piano_roll)) {
         e.preventDefault();
-        toggleWorkspaceFocus('piano_roll');
+        daw.toggleWorkspaceFocus('piano_roll');
       } else if (matchesKeybind(e, keybinds.focus_mixer)) {
         e.preventDefault();
-        toggleWorkspaceFocus('mixer');
+        daw.toggleWorkspaceFocus('mixer');
       } else if (matchesKeybind(e, keybinds.toggle_paint_mode)) {
         e.preventDefault();
-        setArrangementTool(arrangementTool === 'paint' ? 'select' : 'paint');
+        daw.setArrangementTool(daw.arrangementTool === 'paint' ? 'select' : 'paint');
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [
-    keybinds,
-    showSettingsModal,
-    uiMode,
-    setUiMode,
-    isPlaying,
-    play,
-    pause,
-    seek,
-    toggleRecord,
-    undo,
-    redo,
-    saveProject,
-    updateTransport,
-    selectedTrackId,
-    updateTrackMixer,
-    addTrack,
-    splitSelectedClipAtPlayhead,
-    duplicateSelectedClip,
-    deleteSelectedClip,
-    setActiveBottomTab,
-    toggleWorkspaceFocus,
-    showChannelRack,
-    setShowChannelRack,
-    arrangementTool,
-    setArrangementTool,
-    showInspector,
-    setShowInspector,
-    setShowSettingsModal,
-    setShowGuideModal,
-    setShowProjectModal,
-    project,
-  ]);
+  }, [keybinds]);
 
-  // Windows System Media Transport Controls (SMTC) + Hardware Keyboard Media Keys
+  // Windows System Media Transport Controls (SMTC)
   useEffect(() => {
     const mediaKeysEnabled = () => {
       try {
@@ -303,62 +291,55 @@ export default function App() {
         return true;
       }
     };
-
-    const handleMediaAction = (action: 'play_pause' | 'stop' | 'prev' | 'next') => {
-      if (!mediaKeysEnabled()) return;
-      const barBeats = project?.transport.time_signature_num || 4;
-      if (action === 'play_pause') {
-        isPlaying ? pause() : void play();
-      } else if (action === 'stop') {
-        pause();
-        seek(0);
-      } else if (action === 'prev') {
-        seek(Math.max(0, usePlaybackStore.getState().currentBeat - barBeats));
-      } else if (action === 'next') {
-        seek(usePlaybackStore.getState().currentBeat + barBeats);
-      }
-    };
-
-    // Navigator MediaSession metadata & OS transport controls
     if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
       try {
-        if (project) {
+        if (hasProject) {
           navigator.mediaSession.metadata = new MediaMetadata({
-            title: project.name || 'Untitled Session',
+            title: projectName || 'Untitled Session',
             artist: 'Virgo Studio',
-            album: `${project.transport.bpm} BPM · ${project.transport.key} ${project.transport.scale}`,
+            album: `${projectBpm} BPM · ${projectKey} ${projectScale}`,
           });
         }
         navigator.mediaSession.playbackState = isPlaying ? 'playing' : 'paused';
         navigator.mediaSession.setActionHandler('play', () => {
-          if (mediaKeysEnabled()) void play();
+          if (mediaKeysEnabled()) void useDawStore.getState().play();
         });
         navigator.mediaSession.setActionHandler('pause', () => {
-          if (mediaKeysEnabled()) pause();
+          if (mediaKeysEnabled()) useDawStore.getState().pause();
         });
         navigator.mediaSession.setActionHandler('stop', () => {
-          if (mediaKeysEnabled()) {
-            pause();
-            seek(0);
-          }
+          if (mediaKeysEnabled()) useDawStore.getState().stop();
         });
-        navigator.mediaSession.setActionHandler('previoustrack', () => handleMediaAction('prev'));
-        navigator.mediaSession.setActionHandler('nexttrack', () => handleMediaAction('next'));
       } catch {
         // ignore unsupported browser mediaSession handlers
       }
     }
-  }, [isPlaying, play, pause, seek, project]);
+  }, [isPlaying, hasProject, projectName, projectBpm, projectKey, projectScale]);
 
   const workspaceRef = useRef<HTMLDivElement | null>(null);
 
-  const startResize = (e: React.MouseEvent) => {
+  const startVerticalResize = (e: React.MouseEvent) => {
     const startY = e.clientY;
     const startPct = splitPct;
-    const totalH = Math.max(240, workspaceRef.current?.clientHeight || window.innerHeight - 58);
+    const totalH = Math.max(240, workspaceRef.current?.clientHeight || window.innerHeight - 90);
     const onMove = (me: MouseEvent) => {
       const dy = me.clientY - startY;
       setSplitPct(Math.max(24, Math.min(72, startPct + (dy / totalH) * 100)));
+    };
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  const startInspectorResize = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const origW = rightInspectorWidth;
+    const onMove = (me: MouseEvent) => {
+      setRightInspectorWidth(origW - (me.clientX - startX));
     };
     const onUp = () => {
       window.removeEventListener('mousemove', onMove);
@@ -381,7 +362,7 @@ export default function App() {
       <VirgoTitleBar />
       <TransportBar />
 
-      {!project ? (
+      {!hasProject ? (
         <div className="flex-1 flex flex-col items-center justify-center p-6 text-center select-none">
           <div className="relative mb-5">
             <div className="absolute -inset-4 rounded-full bg-[var(--v-primary-green)]/15 blur-xl animate-pulse" />
@@ -394,18 +375,53 @@ export default function App() {
           <h1 className="text-lg font-bold tracking-wider bg-gradient-to-r from-[var(--v-primary-green)] via-[var(--v-primary-yellow)] to-[var(--v-support-pink)] bg-clip-text text-transparent">
             VIRGO STUDIO
           </h1>
-          <p className="text-xs text-[var(--v-muted)] font-mono mt-1.5">
-            {t('loading_dsp')}
-          </p>
-          <div className="w-56 h-1.5 rounded-full bg-white/10 overflow-hidden mt-4 border border-white/5">
-            <div className="h-full w-1/2 rounded-full bg-gradient-to-r from-[var(--v-primary-green)] via-[var(--v-primary-yellow)] to-[var(--v-support-pink)] animate-pulse" />
-          </div>
+
+          {initError ? (
+            <div className="mt-4 max-w-md virgo-card p-4 space-y-3 border-rose-500/45 virgo-modal-enter">
+              <div className="flex items-center justify-center gap-2 text-rose-400 text-xs font-semibold">
+                <AlertTriangle className="w-4 h-4" />
+                <span>Could not start studio session</span>
+              </div>
+              <p className="text-[11px] font-mono text-[var(--v-muted)] break-words">
+                {initError}
+              </p>
+              <div className="flex items-center justify-center gap-2">
+                <button onClick={() => void init()} className="virgo-cta-btn px-3.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5">
+                  <RotateCcw className="w-3.5 h-3.5" /> Retry Connection
+                </button>
+                {virgoBridge.isDesktop() && (
+                  <button
+                    onClick={() =>
+                      void virgoBridge.logsTail(1).then((r) => {
+                        if (r.logs_dir) void virgoBridge.openExportsFolder(r.logs_dir);
+                      })
+                    }
+                    className="studio-btn py-1.5"
+                  >
+                    <FolderOpen className="w-3.5 h-3.5" /> Open Logs
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : (
+            <>
+              <p className="text-xs text-[var(--v-muted)] font-mono mt-1.5">
+                {t('loading_dsp')}
+              </p>
+              <div className="w-56 h-1.5 rounded-full bg-white/10 overflow-hidden mt-4 border border-[var(--v-border-soft)]">
+                <div className="h-full w-1/2 rounded-full bg-gradient-to-r from-[var(--v-primary-green)] via-[var(--v-primary-yellow)] to-[var(--v-support-pink)] animate-pulse" />
+              </div>
+            </>
+          )}
         </div>
       ) : uiMode === 'play' ? (
         <PlayModeView />
       ) : (
         <div className="flex-1 flex min-h-0 overflow-hidden">
-          {/* Center Workspace: Split OR Full-Screen Focus (Arrangement F5 / Piano Roll F7 / Mixer F9) */}
+          {/* Collapsible & Resizable Left Studio Browser Rail */}
+          <StudioBrowserRail />
+
+          {/* Center Workspace: Arrangement + Resizable Bottom Editor Dock */}
           <div ref={workspaceRef} className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden relative">
             {workspaceLayout !== 'piano_roll' && workspaceLayout !== 'mixer' && (
               <div
@@ -417,11 +433,11 @@ export default function App() {
               </div>
             )}
 
-            {/* Horizontal Resizer + Bottom Tab Bar + Full-Screen Focus Toggles */}
+            {/* Horizontal Resizer + Bottom Dock Tab Bar + Focus Toggles */}
             <div
-              onMouseDown={workspaceLayout === 'split' ? startResize : undefined}
-              className={`min-h-8 py-0.5 virgo-panel border-y border-[var(--v-border)] px-3 flex items-center justify-between gap-2 shrink-0 select-none ${
-                workspaceLayout === 'split' ? 'cursor-ns-resize' : ''
+              onMouseDown={workspaceLayout === 'split' ? startVerticalResize : undefined}
+              className={`min-h-8 py-0.5 virgo-panel border-y border-[var(--v-border)] px-3 flex items-center justify-between gap-2 shrink-0 select-none group ${
+                workspaceLayout === 'split' ? 'cursor-ns-resize hover:border-t-[var(--v-primary-green)]/60 transition-colors' : ''
               }`}
             >
               <div data-tour="pro-tabs" className="flex items-center gap-1 overflow-x-auto" onMouseDown={(e) => e.stopPropagation()}>
@@ -441,9 +457,9 @@ export default function App() {
                           setWorkspaceLayout(tab.id === 'piano_roll' ? 'piano_roll' : 'split');
                         }
                       }}
-                      className={`px-3 py-1 rounded text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors border ${
+                      className={`px-3 py-1 rounded-md text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-all virgo-press border ${
                         isActive
-                          ? 'bg-[var(--v-elevated)] text-[var(--v-primary-yellow)] border-[var(--v-primary-green)]/60 shadow-[0_0_10px_-3px_var(--v-glow)]'
+                          ? 'bg-[var(--v-elevated)] text-[var(--v-primary-yellow)] border-[var(--v-primary-green)]/55 shadow-[0_0_10px_-3px_var(--v-glow)]'
                           : 'text-[var(--v-muted)] border-transparent hover:text-[var(--v-text)] hover:bg-[var(--v-surface)]'
                       }`}
                     >
@@ -456,29 +472,29 @@ export default function App() {
                 })}
               </div>
 
-              {/* Native Workspace Focus Toggles (Split / F5 Arrangement / F6 Channel Rack / F7 Piano / F9 Mixer) */}
+              {/* Workspace Focus Toggles */}
               <div
                 className="flex items-center gap-1 shrink-0"
                 onMouseDown={(e) => e.stopPropagation()}
               >
-                <div className="flex items-center rounded-md border border-[var(--v-border)] bg-[var(--v-surface)] p-0.5 gap-0.5">
+                <div className="flex items-center rounded-md border border-[var(--v-border)] virgo-surface p-0.5 gap-0.5">
                   <button
                     onClick={() => setWorkspaceLayout('split')}
-                    className={`px-2 py-0.5 rounded text-[10px] font-mono font-semibold flex items-center gap-1 transition-all ${
+                    className={`px-2 py-0.5 rounded text-[10px] font-mono font-semibold flex items-center gap-1 transition-all virgo-press ${
                       workspaceLayout === 'split'
-                        ? 'bg-[var(--v-elevated)] text-[var(--v-primary-yellow)] border border-[var(--v-primary-green)]/60'
-                        : 'text-[var(--v-muted)] hover:text-[var(--v-text)] border border-transparent'
+                        ? 'bg-[var(--v-elevated)] text-[var(--v-primary-yellow)]'
+                        : 'text-[var(--v-muted)] hover:text-[var(--v-text)]'
                     }`}
-                    title="Split View (Arrangement + Bottom Dock)"
+                    title="Split View (Arrangement + Editor Dock)"
                   >
                     <Columns2 className="w-3 h-3" /> Split
                   </button>
                   <button
                     onClick={() => toggleWorkspaceFocus('arrangement')}
-                    className={`px-2 py-0.5 rounded text-[10px] font-mono font-semibold flex items-center gap-1 transition-all ${
+                    className={`px-2 py-0.5 rounded text-[10px] font-mono font-semibold flex items-center gap-1 transition-all virgo-press ${
                       workspaceLayout === 'arrangement'
-                        ? 'bg-[var(--v-primary-green)]/20 text-[var(--v-primary-green)] border border-[var(--v-primary-green)]/60'
-                        : 'text-[var(--v-muted)] hover:text-[var(--v-text)] border border-transparent'
+                        ? 'bg-[var(--v-primary-green)]/20 text-[var(--v-primary-green)]'
+                        : 'text-[var(--v-muted)] hover:text-[var(--v-text)]'
                     }`}
                     title="Full-Screen Arrangement (F5)"
                   >
@@ -486,21 +502,21 @@ export default function App() {
                   </button>
                   <button
                     onClick={() => setShowChannelRack(!showChannelRack)}
-                    className={`px-2 py-0.5 rounded text-[10px] font-mono font-semibold flex items-center gap-1 transition-all ${
+                    className={`px-2 py-0.5 rounded text-[10px] font-mono font-semibold flex items-center gap-1 transition-all virgo-press ${
                       showChannelRack
-                        ? 'bg-amber-400/20 text-amber-300 border border-amber-400/60'
-                        : 'text-[var(--v-muted)] hover:text-[var(--v-text)] border border-transparent'
+                        ? 'bg-amber-400/20 text-amber-400'
+                        : 'text-[var(--v-muted)] hover:text-[var(--v-text)]'
                     }`}
                     title="Floating Channel Rack Overlay (F6)"
                   >
-                    <Layers className="w-3 h-3" /> Rack F6
+                    <Layers className="w-3 h-3" /> F6
                   </button>
                   <button
                     onClick={() => toggleWorkspaceFocus('piano_roll')}
-                    className={`px-2 py-0.5 rounded text-[10px] font-mono font-semibold flex items-center gap-1 transition-all ${
+                    className={`px-2 py-0.5 rounded text-[10px] font-mono font-semibold flex items-center gap-1 transition-all virgo-press ${
                       workspaceLayout === 'piano_roll'
-                        ? 'bg-[var(--v-primary-green)]/20 text-[var(--v-primary-green)] border border-[var(--v-primary-green)]/60'
-                        : 'text-[var(--v-muted)] hover:text-[var(--v-text)] border border-transparent'
+                        ? 'bg-[var(--v-primary-green)]/20 text-[var(--v-primary-green)]'
+                        : 'text-[var(--v-muted)] hover:text-[var(--v-text)]'
                     }`}
                     title="Full-Screen Piano Roll (F7)"
                   >
@@ -508,18 +524,15 @@ export default function App() {
                   </button>
                   <button
                     onClick={() => toggleWorkspaceFocus('mixer')}
-                    className={`px-2 py-0.5 rounded text-[10px] font-mono font-semibold flex items-center gap-1 transition-all ${
+                    className={`px-2 py-0.5 rounded text-[10px] font-mono font-semibold flex items-center gap-1 transition-all virgo-press ${
                       workspaceLayout === 'mixer'
-                        ? 'bg-[var(--v-primary-green)]/20 text-[var(--v-primary-green)] border border-[var(--v-primary-green)]/60'
-                        : 'text-[var(--v-muted)] hover:text-[var(--v-text)] border border-transparent'
+                        ? 'bg-[var(--v-primary-green)]/20 text-[var(--v-primary-green)]'
+                        : 'text-[var(--v-muted)] hover:text-[var(--v-text)]'
                     }`}
                     title="Full-Screen Console Mixer (F9)"
                   >
                     <Sliders className="w-3 h-3" /> F9
                   </button>
-                </div>
-                <div className="hidden 2xl:block shrink-0 text-[10px] font-mono text-[var(--v-muted)] ml-1">
-                  {t('shortcut_hint')}
                 </div>
               </div>
             </div>
@@ -540,13 +553,26 @@ export default function App() {
             )}
           </div>
 
-          {/* Right Panel: CapCut-Style Properties, Voice Changer, Speed & Instrument Inspector */}
-          <ClipPropertiesInspector />
+          {/* Resizable Right Properties Inspector */}
+          {showInspector && (
+            <>
+              <div
+                onMouseDown={startInspectorResize}
+                className="virgo-resizer-x"
+                title="Drag to resize Properties Inspector"
+              />
+              <ClipPropertiesInspector />
+            </>
+          )}
         </div>
       )}
 
-      {/* Overlays & Drawers */}
+      {/* Slim Bottom Status Bar */}
+      {hasProject && <StudioStatusBar />}
+
+      {/* Overlays & Modals */}
       <VirgoTooltipLayer />
+      <CommandPaletteModal />
       <ChannelRackOverlay />
       <BrainMemoryDrawer />
       <MixAnalyzerModal />
@@ -561,16 +587,16 @@ export default function App() {
 
       {/* Busy Indicator */}
       {busyLabel && (
-        <div className="fixed bottom-4 left-4 z-50 virgo-panel border border-[var(--v-primary-yellow)]/60 text-[var(--v-primary-yellow)] px-3.5 py-2 rounded-md shadow-xl text-xs font-mono flex items-center gap-2">
+        <div className="fixed bottom-9 left-4 z-50 virgo-panel border border-[var(--v-primary-yellow)]/60 text-[var(--v-primary-yellow)] px-3.5 py-2 rounded-lg shadow-xl text-xs font-mono flex items-center gap-2 virgo-toast-enter">
           <span className="w-2.5 h-2.5 rounded-full bg-[var(--v-primary-green)] animate-ping" />
           <span>{busyLabel}</span>
         </div>
       )}
 
-      {/* Agent Live-Sync / Action Toast */}
+      {/* Action / Agent Toast */}
       {toast && (
         <div
-          className={`fixed bottom-4 right-4 z-50 px-3.5 py-2 rounded-md shadow-xl text-xs font-mono border ${
+          className={`fixed bottom-9 right-4 z-50 px-3.5 py-2 rounded-lg shadow-xl text-xs font-mono border virgo-toast-enter ${
             toast.source === 'mcp'
               ? 'bg-emerald-950/95 border-[var(--v-primary-green)] text-[var(--v-primary-yellow)]'
               : toast.source === 'error'

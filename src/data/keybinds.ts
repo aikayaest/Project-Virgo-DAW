@@ -21,6 +21,8 @@ export type KeybindActionId =
   | 'tab_vocal_studio'
   | 'tab_sfx_library'
   | 'toggle_inspector'
+  | 'toggle_left_rail'
+  | 'command_palette'
   | 'focus_arrangement'
   | 'toggle_channel_rack'
   | 'focus_piano_roll'
@@ -78,6 +80,8 @@ export const KEYBIND_DEFS: KeybindDef[] = [
   { id: 'tab_vocal_studio', label: 'Open Vocaloid & AI Voices', description: 'Switch bottom dock to Vocal Studio', category: 'Views & Panels', defaultCombo: '4' },
   { id: 'tab_sfx_library', label: 'Open SFX Library', description: 'Switch bottom dock to SFX Library', category: 'Views & Panels', defaultCombo: '5' },
   { id: 'toggle_inspector', label: 'Toggle Right Inspector', description: 'Show or hide the clip & instrument inspector', category: 'Views & Panels', defaultCombo: 'I' },
+  { id: 'toggle_left_rail', label: 'Toggle Left Browser Rail', description: 'Show or hide the collapsible Studio Browser (Instruments, SFX, Plugins, Vault)', category: 'Views & Panels', defaultCombo: 'Alt+B' },
+  { id: 'command_palette', label: 'Quick Command Palette', description: 'Search and run any studio action, track preset, or view instantly', category: 'Views & Panels', defaultCombo: 'Ctrl+K' },
   { id: 'focus_arrangement', label: 'Full-Screen Arrangement', description: 'Toggle full-screen Arrangement Playlist view (press again for Split View)', category: 'Views & Panels', defaultCombo: 'F5' },
   { id: 'toggle_channel_rack', label: 'Toggle Channel Rack', description: 'Show or hide the compact floating Channel Rack overlay', category: 'Views & Panels', defaultCombo: 'F6' },
   { id: 'focus_piano_roll', label: 'Full-Screen Piano Roll', description: 'Toggle full-screen Piano Roll MIDI view (press again for Split View)', category: 'Views & Panels', defaultCombo: 'F7' },

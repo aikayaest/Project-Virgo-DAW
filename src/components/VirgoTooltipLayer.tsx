@@ -9,8 +9,8 @@ interface TipState {
 }
 
 /**
- * Replaces Electron/Chromium's native OS `title="..."` tooltips with a single
- * theme-matched, viewport-clamped Virgo Studio tooltip that never clips or overlaps.
+ * Replaces native browser `title="..."` tooltips with a single theme-matched,
+ * animated, viewport-clamped Virgo Studio tooltip that stays in sync with dynamic titles.
  */
 export const VirgoTooltipLayer: React.FC = () => {
   const [tip, setTip] = useState<TipState | null>(null);
@@ -34,7 +34,7 @@ export const VirgoTooltipLayer: React.FC = () => {
       const margin = 10;
       const centerX = r.left + r.width / 2;
       const left = Math.max(margin, Math.min(window.innerWidth - maxW - margin, centerX - maxW / 2));
-      const flipUp = window.innerHeight - r.bottom < 72 && r.top > 72;
+      const flipUp = window.innerHeight - r.bottom < 74 && r.top > 74;
       const top = flipUp ? r.top - 8 : r.bottom + 8;
       setTip({ text, left, top, flipUp });
     };
@@ -51,10 +51,14 @@ export const VirgoTooltipLayer: React.FC = () => {
         clear();
         return;
       }
-      // Upgrade native `title` to `data-vtip` so Electron's browser tooltip never fires
+      // Sync latest native title into data-vtip and suppress OS tooltip
       const nativeTitle = el.getAttribute('title');
-      if (nativeTitle) {
-        el.setAttribute('data-vtip', nativeTitle);
+      if (nativeTitle !== null) {
+        if (nativeTitle.trim()) {
+          el.setAttribute('data-vtip', nativeTitle);
+        } else {
+          el.removeAttribute('data-vtip');
+        }
         el.removeAttribute('title');
       }
       const text = (el.getAttribute('data-vtip') || '').trim();
@@ -67,9 +71,10 @@ export const VirgoTooltipLayer: React.FC = () => {
       activeEl = el;
       timer = window.setTimeout(() => {
         if (activeEl === el && document.body.contains(el)) {
-          showFor(el, text);
+          const fresh = (el.getAttribute('title') || el.getAttribute('data-vtip') || '').trim();
+          if (fresh) showFor(el, fresh);
         }
-      }, 360);
+      }, 320);
     };
 
     const onMouseOut = (e: MouseEvent) => {
@@ -107,7 +112,7 @@ export const VirgoTooltipLayer: React.FC = () => {
         maxWidth: 280,
         transform: tip.flipUp ? 'translateY(-100%)' : undefined,
       }}
-      className="z-[9997] px-2.5 py-1.5 rounded-md virgo-panel border border-[var(--v-border)] shadow-[0_10px_28px_rgba(0,0,0,0.6)] text-[10.5px] text-[var(--v-text)] leading-snug pointer-events-none"
+      className="z-[9997] px-2.5 py-1.5 rounded-md virgo-panel border border-[var(--v-border)] shadow-[0_10px_28px_rgba(0,0,0,0.55)] text-[10.5px] text-[var(--v-text)] leading-snug pointer-events-none virgo-tip-enter"
     >
       {tip.text}
     </div>,

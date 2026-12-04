@@ -12,11 +12,14 @@ if ($LASTEXITCODE -ne 0) {
   throw "Vite renderer build failed with exit code $LASTEXITCODE"
 }
 
-$ProfileFlag = if ($DebugBuild) { @() } else { @("--release") }
 $TargetSub = if ($DebugBuild) { "debug" } else { "release" }
 
 Write-Host "[2/3] Building native Rust + Tauri v2 binaries (virgo-studio, virgo-cli & virgo-plugin-host)..." -ForegroundColor Cyan
-& cargo build @ProfileFlag -p virgo-desktop -p virgo-cli -p virgo-plugin-host
+if ($DebugBuild) {
+  & cargo build -p virgo-desktop -p virgo-cli -p virgo-plugin-host
+} else {
+  & cargo build --release -p virgo-desktop -p virgo-cli -p virgo-plugin-host
+}
 if ($LASTEXITCODE -ne 0) {
   throw "Cargo build failed with exit code $LASTEXITCODE"
 }

@@ -35,26 +35,33 @@ export const StepSequencer: React.FC = () => {
   const seq = track.step_sequencer;
   const activeStep = isPlaying ? Math.floor(currentBeat / 0.25) % seq.length : -1;
 
-  const updateSeq = (mutator: (s: typeof seq) => void, summary: string) => {
+  const updateSeq = (mutator: (s: typeof seq) => void, summary: string, pushUndo = true) => {
     const next = structuredClone(project);
     const trk = next.tracks.find((t) => t.id === track.id);
     if (!trk?.step_sequencer) return;
     mutator(trk.step_sequencer);
-    commitProject(next, summary);
+    commitProject(next, summary, pushUndo);
   };
 
   const setLength = (newLen: number) => {
     updateSeq((s) => {
       s.length = newLen;
       for (const ln of s.lanes) {
-        while (ln.steps.length < newLen) {
-          ln.steps.push(...ln.steps.slice(0, Math.min(ln.steps.length, newLen - ln.steps.length)));
-          ln.velocities.push(...ln.velocities.slice(0, Math.min(ln.velocities.length, newLen - ln.velocities.length)));
-          ln.probabilities.push(...ln.probabilities.slice(0, Math.min(ln.probabilities.length, newLen - ln.probabilities.length)));
+        if (ln.steps.length === 0) {
+          ln.steps = new Array(newLen).fill(false);
+          ln.velocities = new Array(newLen).fill(105);
+          ln.probabilities = new Array(newLen).fill(1.0);
+        } else {
+          while (ln.steps.length < newLen) {
+            const chunk = Math.min(ln.steps.length, newLen - ln.steps.length);
+            ln.steps.push(...ln.steps.slice(0, chunk));
+            ln.velocities.push(...ln.velocities.slice(0, chunk));
+            ln.probabilities.push(...ln.probabilities.slice(0, chunk));
+          }
+          ln.steps = ln.steps.slice(0, newLen);
+          ln.velocities = ln.velocities.slice(0, newLen);
+          ln.probabilities = ln.probabilities.slice(0, newLen);
         }
-        ln.steps = ln.steps.slice(0, newLen);
-        ln.velocities = ln.velocities.slice(0, newLen);
-        ln.probabilities = ln.probabilities.slice(0, newLen);
       }
     }, `Set step sequencer length to ${newLen}`);
   };
@@ -151,7 +158,8 @@ export const StepSequencer: React.FC = () => {
               max={0.75}
               step={0.02}
               value={seq.swing}
-              onChange={(e) => updateSeq((s) => { s.swing = Number(e.target.value); }, 'Adjusted swing')}
+              onChange={(e) => updateSeq((s) => { s.swing = Number(e.target.value); }, 'Adjusted swing', false)}
+              onMouseUp={(e) => updateSeq((s) => { s.swing = Number((e.target as HTMLInputElement).value); }, 'Adjusted swing', true)}
               className="w-20"
             />
             <span className="font-mono text-[10px] text-amber-300 w-8">{Math.round(seq.swing * 100)}%</span>

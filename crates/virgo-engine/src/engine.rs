@@ -100,6 +100,8 @@ impl AudioEngine {
     /// Cleanly stops any active stream, preserves the loaded [`AudioGraphProcessor`] and transport
     /// state across the switch, and starts the newly configured real-time stream.
     pub fn configure(&self, config: AudioEngineConfig) -> EngineResult<EngineStatus> {
+        let prev_config = self.config();
+
         // Step 1: Stop existing stream cleanly and recover its processor + transport state.
         let existing_stream = self
             .stream
@@ -156,7 +158,33 @@ impl AudioEngine {
         );
 
         // Step 3: Start the real-time output stream (WASAPI Shared/Exclusive or cpal fallback).
-        let running_stream = start_output_stream(&config, core)?;
+        let running_stream = match start_output_stream(&config, core) {
+            Ok(stream) => stream,
+            Err(err) => {
+                // Attempt to restore previous audio configuration so the engine does not stay dead.
+                let (restore_tx, restore_rx) = create_rt_bridge(
+                    DEFAULT_COMMAND_RING_CAPACITY,
+                    DEFAULT_RECLAIM_RING_CAPACITY,
+                );
+                let restore_core = RtRenderCore::with_processor(
+                    restore_rx,
+                    Arc::clone(&self.meters),
+                    prev_config.sample_rate.max(1),
+                    prev_config.buffer_frames.max(1),
+                    Box::new(SilentProcessor::pure_silence()),
+                    initial_transport,
+                );
+                if let Ok(restored) = start_output_stream(&prev_config, restore_core) {
+                    if let Ok(mut sender_guard) = self.rt_sender.lock() {
+                        *sender_guard = restore_tx;
+                    }
+                    if let Ok(mut stream_guard) = self.stream.lock() {
+                        *stream_guard = Some(restored);
+                    }
+                }
+                return Err(err);
+            }
+        };
 
         // Step 4: Publish the new sender, stream handle, and active config.
         if let Ok(mut sender_guard) = self.rt_sender.lock() {
@@ -451,11 +479,19 @@ impl AudioEngine {
     /// [`RecordingResult`].
     pub fn stop_recording(&self) -> EngineResult<RecordingResult> {
         let _ = self.send_command(RtCommand::StopRecording);
+        if let Ok(midi) = self.midi.lock() {
+            let _ = midi.stop_recording();
+        }
         let mut recorder = self
             .recorder
             .lock()
             .map_err(|_| EngineError::LockPoisoned("recorder".to_string()))?;
         recorder.stop_capture()
+    }
+
+    /// Play a brief studio reference chime directly through the active WASAPI/cpal output stream.
+    pub fn play_test_tone(&self) -> EngineResult<()> {
+        self.send_command(RtCommand::PlayTestTone)
     }
 
     /// Stop MIDI capture and return all latency-compensated recorded MIDI events.

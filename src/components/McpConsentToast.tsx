@@ -8,9 +8,9 @@ export const McpConsentToast: React.FC = () => {
   const problems = useDawStore((s) => s.projectProblems);
 
   return (
-    <div className="fixed bottom-4 right-4 z-[90] flex flex-col gap-2 max-w-sm">
+    <div className="fixed bottom-12 right-4 z-[90] flex flex-col gap-2 max-w-sm">
       {pending && (
-        <div className="rounded-xl border border-amber-400/50 bg-[#171326]/95 backdrop-blur-md p-3.5 shadow-2xl text-slate-100 space-y-2.5">
+        <div className="rounded-xl border border-amber-400/50 virgo-panel backdrop-blur-md p-3.5 shadow-2xl text-[var(--v-text)] space-y-2.5 virgo-toast-enter">
           <div className="flex items-start gap-2.5">
             <ShieldAlert className="w-4 h-4 text-amber-400 mt-0.5 shrink-0" />
             <div className="text-xs space-y-1">

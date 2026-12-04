@@ -55,7 +55,7 @@ export const TRANSLATIONS = {
     update_btn: 'Update',
 
     // Loading & Tabs
-    loading_dsp: 'Warming up Python DSP & Audio Lab engine…',
+    loading_dsp: 'Starting Pure-Rust WASAPI & Studio DSP Engine…',
     tab_piano_roll: 'Piano Roll (MIDI)',
     tab_step_seq: 'Step Sequencer',
     tab_mixer: 'Console Mixer & FX',
@@ -178,7 +178,7 @@ export const TRANSLATIONS = {
     update_btn: 'Güncelle',
 
     // Loading & Tabs
-    loading_dsp: 'Python DSP ve Ses Motoru başlatılıyor…',
+    loading_dsp: 'Saf Rust WASAPI ve Stüdyo DSP Motoru başlatılıyor…',
     tab_piano_roll: 'Piano Roll (MIDI)',
     tab_step_seq: 'Adım Sıralayıcı (Davul)',
     tab_mixer: 'Mikser & Efektler',

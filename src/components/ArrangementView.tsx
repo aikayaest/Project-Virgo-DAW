@@ -256,6 +256,19 @@ export const ArrangementView: React.FC = () => {
   const [autoTarget, setAutoTarget] = useState<'volume' | 'pan' | 'filter_cutoff' | 'reverb_send' | 'delay_send'>('volume');
   const [dragTrackId, setDragTrackId] = useState<string | null>(null);
   const [dropTargetTrackId, setDropTargetTrackId] = useState<string | null>(null);
+  const [showAddTrackMenu, setShowAddTrackMenu] = useState(false);
+  const addTrackMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!showAddTrackMenu) return;
+    const onDown = (e: MouseEvent) => {
+      if (addTrackMenuRef.current && !addTrackMenuRef.current.contains(e.target as Node)) {
+        setShowAddTrackMenu(false);
+      }
+    };
+    window.addEventListener('mousedown', onDown);
+    return () => window.removeEventListener('mousedown', onDown);
+  }, [showAddTrackMenu]);
 
   const reorderTracks = (fromIdx: number, toIdx: number) => {
     if (!project || fromIdx === toIdx || fromIdx < 0 || toIdx < 0 || fromIdx >= project.tracks.length || toIdx >= project.tracks.length) return;
@@ -516,6 +529,8 @@ export const ArrangementView: React.FC = () => {
     e.stopPropagation();
     setCtxMenu(null);
     selectTrack(track.id, clip.id);
+    const origOffset = clip.offset_beats || 0;
+    const origNotes = clip.type === 'midi' ? structuredClone(clip.notes) : [];
     dragRef.current = {
       mode,
       trackId: track.id,
@@ -547,13 +562,32 @@ export const ArrangementView: React.FC = () => {
       } else if (dragRef.current.mode === 'fade-out') {
         cl.fade_out_beats = Math.max(0, Math.min(cl.duration_beats * 0.48, Number((dragRef.current.origFadeOut - dxBeats).toFixed(2))));
       } else {
-        const newStart = Math.min(
-          dragRef.current.origStart + dragRef.current.origDur - 0.5,
-          snapBeat(dragRef.current.origStart + dxBeats)
+        const minStart = cl.type === 'audio' ? Math.max(0, dragRef.current.origStart - origOffset) : 0;
+        const newStart = Math.max(
+          minStart,
+          Math.min(
+            dragRef.current.origStart + dragRef.current.origDur - 0.5,
+            snapBeat(dragRef.current.origStart + dxBeats)
+          )
         );
         const delta = newStart - dragRef.current.origStart;
-        cl.start_beat = Math.max(0, newStart);
+        cl.start_beat = newStart;
         cl.duration_beats = Math.max(0.5, dragRef.current.origDur - delta);
+        if (cl.type === 'audio') {
+          cl.offset_beats = Math.max(0, Number((origOffset + delta).toFixed(4)));
+        } else if (cl.type === 'midi') {
+          cl.notes = origNotes
+            .map((n) => ({
+              ...n,
+              start_beat: Number((n.start_beat - delta).toFixed(4)),
+            }))
+            .filter((n) => n.start_beat + n.duration_beat > 0.01)
+            .map((n) =>
+              n.start_beat < 0
+                ? { ...n, duration_beat: Math.max(0.06, n.duration_beat + n.start_beat), start_beat: 0 }
+                : n
+            );
+        }
       }
       useDawStore.setState({ project: next });
     };
@@ -661,7 +695,7 @@ export const ArrangementView: React.FC = () => {
       autotune: { enabled: false, mode: 'transparent', key: null, scale: null, custom_notes: [], retune_speed_ms: 35, humanize: 0.35, formant_shift_st: 0, mix: 1 },
       vocal_chain: { enabled: false, preset_name: 'Pop Glossy Present', noise_gate_db: -48, de_esser_amount: 0.35, eq_hpf_hz: 85, eq_warmth_db: 1.5, eq_presence_db: 3, eq_air_db: 2, comp_threshold_db: -18, comp_ratio: 4, warmth_drive: 0.15, reverb_send: 0.22, delay_send: 0.12, harmony_enabled: false, harmony_mode: 'unison_double', harmony_mix: 0.3, harmony_spread: 0.8 },
       voice_changer: { enabled: false, mode: 'off', pitch_shift_st: 0, formant_shift_st: 0, robot_mix: 0, drive: 0 },
-      vocaloid_backend: 'hybrid_vocaloid',
+      vocaloid_backend: 'diffsinger_onnx',
     });
     selectTrack(track.id, cid);
     commitProject(next, `Added MIDI clip on '${track.name}'`);
@@ -773,7 +807,7 @@ export const ArrangementView: React.FC = () => {
             autotune: { enabled: false, mode: 'transparent', key: null, scale: null, custom_notes: [], retune_speed_ms: 35, humanize: 0.35, formant_shift_st: 0, mix: 1 },
             vocal_chain: { enabled: false, preset_name: 'Pop Glossy Present', noise_gate_db: -48, de_esser_amount: 0.35, eq_hpf_hz: 85, eq_warmth_db: 1.5, eq_presence_db: 3, eq_air_db: 2, comp_threshold_db: -18, comp_ratio: 4, warmth_drive: 0.15, reverb_send: 0.22, delay_send: 0.12, harmony_enabled: false, harmony_mode: 'unison_double', harmony_mix: 0.3, harmony_spread: 0.8 },
             voice_changer: { enabled: false, mode: 'off', pitch_shift_st: 0, formant_shift_st: 0, robot_mix: 0, drive: 0 },
-            vocaloid_backend: 'hybrid_vocaloid',
+            vocaloid_backend: 'diffsinger_onnx',
           };
 
       trk.clips.push(newClip);
@@ -900,43 +934,124 @@ export const ArrangementView: React.FC = () => {
         </div>
       )}
 
-      {/* Pro Arrangement Toolbar */}
-      <div className="h-10 virgo-panel border-b border-[var(--v-border)] px-3 flex items-center justify-between gap-2 shrink-0 overflow-x-auto">
+      {/* Pro Arrangement Toolbar (Modular, Decluttered) */}
+      <div className="h-10 virgo-panel border-b border-[var(--v-border)] px-3 flex items-center justify-between gap-2 shrink-0 relative z-30">
         <div className="flex items-center gap-1.5 shrink-0">
-          <div className="flex items-center gap-1.5 mr-2">
+          <div className="flex items-center gap-1.5 mr-1.5">
             <AudioLines className="w-3.5 h-3.5 text-[var(--v-primary-yellow)]" />
             <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--v-primary-yellow)]">
               {tr ? 'Düzenleme' : 'Arrangement'}
             </span>
           </div>
-          <button onClick={() => addTrack('Synth Track', 'midi')} className="studio-btn">
-            <Plus className="w-3 h-3 text-[var(--v-primary-green)]" /> Synth
-          </button>
-          <button onClick={() => addTrack('Acoustic SF2', 'sf2')} className="studio-btn">
-            <Music className="w-3 h-3 text-[var(--v-primary-yellow)]" /> {tr ? 'Gerçek Enstr.' : 'Real Inst'}
-          </button>
-          <button onClick={() => addTrack('Drums', 'drums')} className="studio-btn">
-            <Disc3 className="w-3 h-3 text-[var(--v-support-purple)]" /> {tr ? 'Davul' : 'Drums'}
-          </button>
-          <button onClick={() => addTrack('Vocal Track', 'audio')} className="studio-btn">
-            <Mic className="w-3 h-3 text-[var(--v-support-pink)]" /> {tr ? 'Vokal' : 'Vocal'}
-          </button>
+
+          {/* Unified + Add Track Popover */}
+          <div ref={addTrackMenuRef} className="relative">
+            <button
+              onClick={() => setShowAddTrackMenu((v) => !v)}
+              className={`studio-btn-primary text-[11px] py-1 px-2.5 virgo-press ${
+                showAddTrackMenu ? 'ring-1 ring-[var(--v-primary-green)]' : ''
+              }`}
+              title={tr ? 'Yeni kanal ekle (Synth, Enstrüman, Davul, Vokal)' : 'Add a new track (Synth, Real Instrument, Drums, Vocal)'}
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>{tr ? 'Kanal Ekle' : 'Add Track'}</span>
+              <ChevronDown className="w-3 h-3 opacity-80" />
+            </button>
+            {showAddTrackMenu && (
+              <div className="absolute left-0 top-full mt-1.5 w-60 rounded-xl virgo-panel border border-[var(--v-border)] shadow-2xl p-1.5 z-50 virgo-modal-enter">
+                <div className="text-[9.5px] font-mono uppercase tracking-wider text-[var(--v-muted)] px-2.5 py-1">
+                  {tr ? 'Kanal Türü Seç' : 'Choose Track Type'}
+                </div>
+                <button
+                  onClick={() => {
+                    addTrack('Synth Track', 'midi');
+                    setShowAddTrackMenu(false);
+                  }}
+                  className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-[var(--v-elevated)] transition-colors flex items-center gap-2.5"
+                >
+                  <span className="w-7 h-7 rounded-md bg-emerald-500/15 border border-emerald-500/35 flex items-center justify-center shrink-0">
+                    <Sparkles className="w-3.5 h-3.5 text-[var(--v-primary-green)]" />
+                  </span>
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-[var(--v-text)]">Synth / MIDI</div>
+                    <div className="text-[10px] text-[var(--v-muted)] truncate">
+                      {tr ? 'Polifonik sentezleyici ve akorlar' : 'Polyphonic synth, bass, leads & pads'}
+                    </div>
+                  </div>
+                </button>
+                <button
+                  onClick={() => {
+                    addTrack('Acoustic SF2', 'sf2');
+                    setShowAddTrackMenu(false);
+                  }}
+                  className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-[var(--v-elevated)] transition-colors flex items-center gap-2.5"
+                >
+                  <span className="w-7 h-7 rounded-md bg-amber-500/15 border border-amber-500/35 flex items-center justify-center shrink-0">
+                    <Music className="w-3.5 h-3.5 text-[var(--v-primary-yellow)]" />
+                  </span>
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-[var(--v-text)]">
+                      {tr ? 'Gerçek Enstrüman (SF2)' : 'Real Instrument (SF2)'}
+                    </div>
+                    <div className="text-[10px] text-[var(--v-muted)] truncate">
+                      {tr ? 'Piyano, gitar, yaylılar ve SoundFont' : 'Pianos, guitars, strings & SoundFonts'}
+                    </div>
+                  </div>
+                </button>
+                <button
+                  onClick={() => {
+                    addTrack('Drums', 'drums');
+                    setShowAddTrackMenu(false);
+                  }}
+                  className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-[var(--v-elevated)] transition-colors flex items-center gap-2.5"
+                >
+                  <span className="w-7 h-7 rounded-md bg-purple-500/15 border border-purple-500/35 flex items-center justify-center shrink-0">
+                    <Disc3 className="w-3.5 h-3.5 text-[var(--v-support-purple)]" />
+                  </span>
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-[var(--v-text)]">{tr ? 'Davul Kiti' : 'Drum Kit'}</div>
+                    <div className="text-[10px] text-[var(--v-muted)] truncate">
+                      {tr ? '16 adımlı ritim & davul örnekleri' : '16-step sequencer & sample kits'}
+                    </div>
+                  </div>
+                </button>
+                <button
+                  onClick={() => {
+                    addTrack('Vocal Track', 'audio');
+                    setShowAddTrackMenu(false);
+                  }}
+                  className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-[var(--v-elevated)] transition-colors flex items-center gap-2.5"
+                >
+                  <span className="w-7 h-7 rounded-md bg-pink-500/15 border border-pink-500/35 flex items-center justify-center shrink-0">
+                    <Mic className="w-3.5 h-3.5 text-[var(--v-support-pink)]" />
+                  </span>
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-[var(--v-text)]">{tr ? 'Vokal / Ses' : 'Vocal / Audio'}</div>
+                    <div className="text-[10px] text-[var(--v-muted)] truncate">
+                      {tr ? 'Mikrofon kaydı, şarkı söyleme ve AI vokal' : 'Mic recording, audio clips & AI vocals'}
+                    </div>
+                  </div>
+                </button>
+              </div>
+            )}
+          </div>
+
           <button
             onClick={() => audioFileInputRef.current?.click()}
-            className="studio-btn border-sky-400/50 text-sky-200"
+            className="studio-btn border-sky-400/40 text-sky-300"
             title={tr ? 'MP3, WAV, M4A (telefon kayıtları), OGG veya FLAC dosyasını içe aktar' : 'Import MP3, WAV, M4A (phone recordings), OGG or FLAC onto timeline (or drag & drop files directly)'}
           >
-            <Upload className="w-3 h-3 text-sky-300" /> {tr ? 'Ses İçe Aktar' : 'Import Audio'}
+            <Upload className="w-3 h-3 text-sky-400" /> {tr ? 'İçe Aktar' : 'Import'}
           </button>
           <button
             onClick={() => {
               setPendingGroupTrackId(selectedTrackId);
               setCreatingGroup(true);
             }}
-            className="studio-btn border-amber-400/45 text-amber-200"
+            className="studio-btn border-amber-400/40 text-amber-300"
             title={tr ? 'Yeni Kanal Grubu Oluştur (toplu susturma/solo için)' : 'Create Track Group (for 1-click group Mute / Solo A/B testing)'}
           >
-            <FolderPlus className="w-3 h-3 text-amber-300" /> {tr ? 'Grup' : 'Group'}
+            <FolderPlus className="w-3 h-3 text-amber-400" /> {tr ? 'Grup' : 'Group'}
           </button>
         </div>
 
@@ -1039,7 +1154,8 @@ export const ArrangementView: React.FC = () => {
             value={Math.max(1, Math.round(project.transport.loop_end_beat / beatsPerBar))}
             onChange={(e) => {
               const bars = Math.max(1, Math.min(64, Number(e.target.value) || 4));
-              updateTransport({ loop_end_beat: bars * beatsPerBar });
+              const minEnd = (project.transport.loop_start_beat || 0) + beatsPerBar;
+              updateTransport({ loop_end_beat: Math.max(minEnd, bars * beatsPerBar) });
             }}
             className="studio-input w-12 text-center font-mono text-[11px]"
             title={tr ? 'Ölçü Cinsinden Döngü Uzunluğu' : 'Loop Length in Bars'}
@@ -1233,6 +1349,11 @@ export const ArrangementView: React.FC = () => {
                 key={track.id}
                 draggable
                 onDragStart={(e) => {
+                  const target = e.target as HTMLElement | null;
+                  if (target && target.closest('input, select, button')) {
+                    e.preventDefault();
+                    return;
+                  }
                   setDragTrackId(track.id);
                   e.dataTransfer.effectAllowed = 'move';
                   e.dataTransfer.setData('text/plain', track.id);
@@ -1413,13 +1534,15 @@ export const ArrangementView: React.FC = () => {
                       <div className="flex items-center gap-1.5 flex-1 min-w-0">
                         <input
                           type="range"
+                          draggable={false}
                           min={0}
-                          max={1.45}
+                          max={1.5}
                           step={0.02}
                           value={track.volume}
+                          onMouseDown={(e) => e.stopPropagation()}
                           onClick={(e) => e.stopPropagation()}
                           onChange={(e) => updateTrackMixer(track.id, { volume: Number(e.target.value) })}
-                          className="w-24 h-1 accent-[var(--v-primary-green)]"
+                          className="studio-fader w-24"
                           title={`Track Volume (${gainToDbLabel(track.volume)})`}
                         />
                         <span className="text-[9px] font-mono text-slate-400 tabular-nums w-12 shrink-0">

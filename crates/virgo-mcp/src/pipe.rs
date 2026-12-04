@@ -7,7 +7,7 @@ use interprocess::local_socket::{
     traits::Stream as _,
 };
 use serde::{Deserialize, Serialize};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use thiserror::Error;
 use virgo_project::sha256_hex;
@@ -103,7 +103,8 @@ pub fn send_pipe_command(
 
     let mut reader = BufReader::new(stream);
     let mut resp_line = String::new();
-    let n = reader
+    let n = (&mut reader)
+        .take((MAX_PIPE_LINE_BYTES + 1) as u64)
         .read_line(&mut resp_line)
         .map_err(|e| CommandError::new(ErrorCode::IoError, e.to_string()))?;
     if n == 0 {
@@ -138,7 +139,9 @@ where
 {
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
-    let n = reader.read_line(&mut line)?;
+    let n = (&mut reader)
+        .take((MAX_PIPE_LINE_BYTES + 1) as u64)
+        .read_line(&mut line)?;
     if n == 0 {
         return Ok(());
     }

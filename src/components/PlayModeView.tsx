@@ -9,12 +9,16 @@ import {
   Drum,
   Flame,
   GraduationCap,
+  Grid2x2,
+  Layers,
   Music2,
   Pause,
   Piano,
   Play,
   Plus,
   Redo2,
+  Replace,
+  RotateCcw,
   Send,
   Trash2,
   Undo2,
@@ -43,10 +47,14 @@ import {
   SCALE_LABELS,
 } from '../audio/musicTheory';
 import { useDawStore } from '../store/useDawStore';
-import { Track } from '../types/daw';
+import { useWorkspaceStore } from '../store/useWorkspaceStore';
+import { SynthParams, Track } from '../types/daw';
 import { useI18n } from '../data/i18n';
 import { virgoBridge } from '../ipc/virgoBridge';
+import { virgoLog } from '../utils/logger';
 import { HelpTip } from './HelpTip';
+
+const PLAY_SANDBOX_STORAGE_KEY = 'virgo_play_sandbox_v2';
 
 const PIANO_KEY_OFFSETS: Record<string, number> = {
   z: 0, s: 1, x: 2, d: 3, c: 4, v: 5, g: 6, b: 7, h: 8, n: 9, j: 10, m: 11,
@@ -59,53 +67,189 @@ const OFFSET_TO_KEY_LABEL: Record<number, string> = Object.fromEntries(
 
 const EXTRA_TRACK_COLORS = ['#f472b6', '#fb923c', '#2dd4bf', '#a78bfa', '#f87171'];
 
+const DRUM_PADS: Array<{
+  id: string;
+  key: string;
+  label: string;
+  labelTr: string;
+  drumKey: string;
+  laneIdx: number | null;
+  color: string;
+}> = [
+  { id: 'kick', key: '1', label: 'Kick', labelTr: 'Kick', drumKey: 'kick', laneIdx: 0, color: '#4ade80' },
+  { id: 'snare', key: '2', label: 'Snare', labelTr: 'Trampet', drumKey: 'snare', laneIdx: 1, color: '#facc15' },
+  { id: 'chh', key: '3', label: 'Closed Hat', labelTr: 'Kapalı Hat', drumKey: 'chh', laneIdx: 2, color: '#38bdf8' },
+  { id: 'clap', key: '4', label: 'Clap', labelTr: 'Alkış', drumKey: 'clap', laneIdx: 3, color: '#f472b6' },
+  { id: 'ohh', key: '5', label: 'Open Hat', labelTr: 'Açık Hat', drumKey: 'ohh', laneIdx: 2, color: '#60a5fa' },
+  { id: 'tom', key: '6', label: 'Low Tom', labelTr: 'Tom', drumKey: 'tom', laneIdx: 0, color: '#fb923c' },
+  { id: 'rim', key: '7', label: 'Rim / Perc', labelTr: 'Perküsyon', drumKey: 'rim', laneIdx: 1, color: '#a78bfa' },
+  { id: 'crash', key: '8', label: 'Crash', labelTr: 'Zil', drumKey: 'crash', laneIdx: 3, color: '#2dd4bf' },
+];
+
+function loadSavedSandbox(): SandboxProject {
+  try {
+    const raw = localStorage.getItem(PLAY_SANDBOX_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as SandboxProject;
+      if (
+        parsed &&
+        typeof parsed.bpm === 'number' &&
+        Array.isArray(parsed.tracks) &&
+        parsed.tracks.length > 0 &&
+        [1, 2, 4, 8].includes(parsed.bars)
+      ) {
+        return parsed;
+      }
+    }
+  } catch {
+    // fall back to fresh default sketch
+  }
+  return createDefaultSandboxProject();
+}
+
+function buildValidSynthParams(role: 'bass' | 'lead' | 'chords' | 'drums'): SynthParams {
+  const isBass = role === 'bass';
+  const isDrums = role === 'drums';
+  return {
+    mode: 'subtractive',
+    osc1_wave: isDrums ? 'sine' : isBass ? 'sawtooth' : 'warm_saw',
+    osc2_wave: isBass ? 'square' : 'triangle',
+    osc2_mix: isBass ? 0.3 : 0.25,
+    osc2_semitones: isBass ? -12 : 0,
+    osc2_detune_cents: isBass ? 4 : 7,
+    unison_voices: isBass ? 1 : 2,
+    unison_detune_cents: isBass ? 0 : 10,
+    fm_ratio: 2.0,
+    fm_index: 0.0,
+    wavetable_pos: 0.25,
+    sub_osc_level: isBass ? 0.35 : 0.0,
+    noise_level: 0.0,
+    attack: isDrums ? 0.005 : isBass ? 0.01 : 0.018,
+    decay: isDrums ? 0.18 : 0.24,
+    sustain: isDrums ? 0.35 : isBass ? 0.72 : 0.65,
+    release: isDrums ? 0.12 : isBass ? 0.18 : 0.32,
+    filter_type: 'lowpass',
+    filter_cutoff: isBass ? 780 : isDrums ? 4800 : 3200,
+    filter_resonance: isBass ? 1.8 : 1.2,
+    filter_env_amount: isBass ? 0.35 : 0.25,
+    filter_attack: 0.01,
+    filter_decay: 0.25,
+    filter_sustain: 0.4,
+    filter_release: 0.25,
+    lfo_rate: 3.5,
+    lfo_depth: 0.0,
+    lfo_shape: 'sine',
+    lfo_target: 'none',
+    gain: 0.85,
+  };
+}
+
 export const PlayModeView: React.FC = () => {
-  const { project, commitProject, setUiMode, notify, pause: pauseMainTransport, startTour } = useDawStore();
+  const project = useDawStore((s) => s.project);
+  const commitProject = useDawStore((s) => s.commitProject);
+  const setUiMode = useDawStore((s) => s.setUiMode);
+  const notify = useDawStore((s) => s.notify);
+  const pauseMainTransport = useDawStore((s) => s.pause);
+  const startTour = useDawStore((s) => s.startTour);
+  const activeTour = useDawStore((s) => s.activeTour);
+  const updateTransport = useDawStore((s) => s.updateTransport);
+
   const { lang } = useI18n();
   const tr = lang === 'tr';
 
-  const [sandbox, setSandbox] = useState<SandboxProject>(() => createDefaultSandboxProject());
+  const [sandbox, setSandbox] = useState<SandboxProject>(loadSavedSandbox);
+  const sandboxRef = useRef<SandboxProject>(sandbox);
+  sandboxRef.current = sandbox;
+
   const undoStackRef = useRef<SandboxProject[]>([]);
   const redoStackRef = useRef<SandboxProject[]>([]);
   const [historyCounts, setHistoryCounts] = useState({ undo: 0, redo: 0 });
-  const [selectedTrackId, setSelectedTrackId] = useState<string>('sb_melody');
+  const [selectedTrackId, setSelectedTrackId] = useState<string>(() => sandbox.tracks[3]?.id || sandbox.tracks[0]?.id || 'sb_melody');
   const [playing, setPlaying] = useState(false);
   const [recording, setRecording] = useState(false);
   const [globalStep, setGlobalStep] = useState(-1);
   const [tutorialOpen, setTutorialOpen] = useState(false);
+  const [masterVol, setMasterVol] = useState<number>(() => project?.transport.master_volume ?? 0.9);
+  const [showSendMenu, setShowSendMenu] = useState(false);
+  const sendMenuRef = useRef<HTMLDivElement>(null);
 
-  // History-tracked sandbox mutation so Ctrl+Z / Ctrl+Y undo & redo EVERY edit cleanly in Play Mode
-  const mutateSandbox = (updater: (prev: SandboxProject) => SandboxProject, recordHistory = true) => {
-    setSandbox((prev) => {
-      const next = updater(prev);
-      if (next === prev) return prev;
-      if (recordHistory) {
-        undoStackRef.current = [...undoStackRef.current.slice(-49), structuredClone(prev)];
-        redoStackRef.current = [];
-        setHistoryCounts({ undo: undoStackRef.current.length, redo: 0 });
+  // Auto-persist Play Mode sketch across mode switches & reloads
+  useEffect(() => {
+    try {
+      localStorage.setItem(PLAY_SANDBOX_STORAGE_KEY, JSON.stringify(sandbox));
+    } catch {
+      // ignore quota errors
+    }
+  }, [sandbox]);
+
+  // Sync JamEngine master volume
+  useEffect(() => {
+    jamEngine.setMasterVolume(masterVol);
+  }, [masterVol]);
+
+  // Close Send menu on outside click
+  useEffect(() => {
+    if (!showSendMenu) return;
+    const onDown = (e: MouseEvent) => {
+      if (sendMenuRef.current && !sendMenuRef.current.contains(e.target as Node)) {
+        setShowSendMenu(false);
       }
-      return next;
-    });
+    };
+    window.addEventListener('mousedown', onDown);
+    return () => window.removeEventListener('mousedown', onDown);
+  }, [showSendMenu]);
+
+  // StrictMode-safe history mutation (computes & updates stacks outside setState updater)
+  const mutateSandbox = (updater: (prev: SandboxProject) => SandboxProject, recordHistory = true) => {
+    const prev = sandboxRef.current;
+    const next = updater(prev);
+    if (next === prev) return;
+    if (recordHistory) {
+      undoStackRef.current = [...undoStackRef.current.slice(-49), structuredClone(prev)];
+      redoStackRef.current = [];
+      setHistoryCounts({ undo: undoStackRef.current.length, redo: 0 });
+    }
+    sandboxRef.current = next;
+    setSandbox(next);
   };
 
   const handleUndo = () => {
     if (undoStackRef.current.length === 0) return;
-    setSandbox((cur) => {
-      const previous = undoStackRef.current.pop()!;
-      redoStackRef.current = [...redoStackRef.current.slice(-49), structuredClone(cur)];
-      setHistoryCounts({ undo: undoStackRef.current.length, redo: redoStackRef.current.length });
-      return previous;
-    });
+    const cur = sandboxRef.current;
+    const nextUndo = [...undoStackRef.current];
+    const previous = nextUndo.pop();
+    if (!previous) return;
+    undoStackRef.current = nextUndo;
+    redoStackRef.current = [...redoStackRef.current.slice(-49), structuredClone(cur)];
+    setHistoryCounts({ undo: undoStackRef.current.length, redo: redoStackRef.current.length });
+    sandboxRef.current = previous;
+    setSandbox(previous);
+    if (!previous.tracks.some((t) => t.id === selectedTrackId) && previous.tracks[0]) {
+      setSelectedTrackId(previous.tracks[0].id);
+    }
   };
 
   const handleRedo = () => {
     if (redoStackRef.current.length === 0) return;
-    setSandbox((cur) => {
-      const restored = redoStackRef.current.pop()!;
-      undoStackRef.current = [...undoStackRef.current.slice(-49), structuredClone(cur)];
-      setHistoryCounts({ undo: undoStackRef.current.length, redo: redoStackRef.current.length });
-      return restored;
-    });
+    const cur = sandboxRef.current;
+    const nextRedo = [...redoStackRef.current];
+    const restored = nextRedo.pop();
+    if (!restored) return;
+    redoStackRef.current = nextRedo;
+    undoStackRef.current = [...undoStackRef.current.slice(-49), structuredClone(cur)];
+    setHistoryCounts({ undo: undoStackRef.current.length, redo: redoStackRef.current.length });
+    sandboxRef.current = restored;
+    setSandbox(restored);
+    if (!restored.tracks.some((t) => t.id === selectedTrackId) && restored.tracks[0]) {
+      setSelectedTrackId(restored.tracks[0].id);
+    }
+  };
+
+  const resetSketch = () => {
+    mutateSandbox(() => createDefaultSandboxProject(), true);
+    setSelectedTrackId('sb_melody');
+    setChordTargetBar(0);
+    notify(tr ? 'Yeni Play Mode taslağı oluşturuldu (Ctrl+Z ile geri alabilirsin).' : 'Started a fresh Play Mode sketch (Ctrl+Z to undo).', 'ui');
   };
 
   useEffect(() => {
@@ -120,21 +264,30 @@ export const PlayModeView: React.FC = () => {
   // MIDI Roll settings & Surprise Me Vibe/Energy slider (0 = Chill, 1 = Hype)
   const [scaleNotesOnly, setScaleNotesOnly] = useState<boolean>(true);
   const [snapSteps, setSnapSteps] = useState<1 | 2 | 4>(2); // 1=1/16, 2=1/8, 4=1/4
-  const [stepWidthPx, setStepWidthPx] = useState<number>(18);
+  const [stepWidthPx, setStepWidthPx] = useState<number>(20);
   const [rollViewportW, setRollViewportW] = useState<number>(960);
   const [energy, setEnergy] = useState<number>(0.6);
   const [chordTargetBar, setChordTargetBar] = useState<number>(0);
 
-  // Collapsible Bottom Dock (Piano Keyboard | 7-Chord Picker)
+  // Collapsible Bottom Performance Dock (Live Piano | 7-Chord Picker | Drum Pads)
   const [dockOpen, setDockOpen] = useState<boolean>(true);
-  const [dockTab, setDockTab] = useState<'keyboard' | 'chords'>('keyboard');
+  const [dockTab, setDockTab] = useState<'keyboard' | 'chords' | 'pads'>('keyboard');
   const [pianoOctave, setPianoOctave] = useState<number>(4);
   const [activePitch, setActivePitch] = useState<number | null>(null);
+  const [activePadId, setActivePadId] = useState<string | null>(null);
 
   const globalStepRef = useRef<number>(0);
+  const justResizedRef = useRef<boolean>(false);
   const rollScrollRef = useRef<HTMLDivElement | null>(null);
 
-  // Keep MIDI Roll & Drum Roll responsive across every resolution (1280px laptops up to 5120px ultrawides)
+  // Ensure the Performance Dock is open when Play Mode tour starts
+  useEffect(() => {
+    if (activeTour === 'play') {
+      setDockOpen(true);
+    }
+  }, [activeTour]);
+
+  // Keep MIDI Roll & Drum Roll responsive across every resolution
   useEffect(() => {
     const el = rollScrollRef.current;
     if (!el) return;
@@ -154,8 +307,11 @@ export const PlayModeView: React.FC = () => {
   useEffect(() => {
     const onJump = (e: Event) => {
       const target = (e as CustomEvent<string>).detail;
-      if (target === 'drums') setSelectedTrackId('sb_drums');
-      else if (target === 'chords') {
+      if (target === 'drums') {
+        setSelectedTrackId('sb_drums');
+        setDockOpen(true);
+        setDockTab('pads');
+      } else if (target === 'chords') {
         setSelectedTrackId('sb_chords');
         setDockOpen(true);
         setDockTab('chords');
@@ -191,10 +347,13 @@ export const PlayModeView: React.FC = () => {
   const totalSteps = sandbox.bars * 16;
   const diatonicChords = useMemo(() => getDiatonicChords(sandbox.key, sandbox.scale), [sandbox.key, sandbox.scale]);
 
-  // Build visible pitch rows for the MIDI Roll (high pitch at top -> low pitch at bottom)
-  const isBassTrack = selectedTrack.instrument === 'electric_bass' || selectedTrack.instrument === 'analog_bass' || selectedTrack.instrument === 'sub_808';
+  const isBassTrack =
+    selectedTrack.instrument === 'electric_bass' ||
+    selectedTrack.instrument === 'analog_bass' ||
+    selectedTrack.instrument === 'sub_808';
+
   const pitchRows = useMemo(() => {
-    const minP = isBassTrack ? 28 : 48; // E1..C4 for bass, C3..C6 for melodic
+    const minP = isBassTrack ? 28 : 48;
     const maxP = isBassTrack ? 60 : 84;
     const rows: number[] = [];
     for (let p = maxP; p >= minP; p--) {
@@ -205,8 +364,7 @@ export const PlayModeView: React.FC = () => {
     return rows;
   }, [scaleNotesOnly, sandbox.key, sandbox.scale, isBassTrack]);
 
-  const ROW_H = scaleNotesOnly ? 22 : 17;
-  // Auto-fill viewport width on any monitor (1280px–5120px) while still allowing horizontal zoom-in
+  const ROW_H = scaleNotesOnly ? 23 : 18;
   const rollChromeOffset = selectedTrack.kind === 'drums' ? 112 : 68;
   const effectiveStepW = Math.max(
     stepWidthPx,
@@ -216,7 +374,7 @@ export const PlayModeView: React.FC = () => {
   const effectiveStepWRef = useRef(effectiveStepW);
   effectiveStepWRef.current = effectiveStepW;
 
-  // Ctrl + Mouse Wheel horizontal zoom anchored around cursor in Play Mode MIDI / Drum Roll
+  // Ctrl + Mouse Wheel horizontal zoom anchored around cursor
   useEffect(() => {
     const el = rollScrollRef.current;
     if (!el) return;
@@ -258,7 +416,10 @@ export const PlayModeView: React.FC = () => {
       window.setTimeout(() => void jamEngine.fireDrum(trk.drumKit, 'snare', 110), 140);
       window.setTimeout(() => void jamEngine.fireDrum(trk.drumKit, 'chh', 95), 260);
     } else {
-      const isBass = trk.instrument === 'electric_bass' || trk.instrument === 'analog_bass' || trk.instrument === 'sub_808';
+      const isBass =
+        trk.instrument === 'electric_bass' ||
+        trk.instrument === 'analog_bass' ||
+        trk.instrument === 'sub_808';
       const basePitch = isBass ? 45 : 60;
       void jamEngine.playInstrumentNote(trk.instrument, basePitch, undefined, 0.55, 0.34);
       if (!isBass) {
@@ -274,7 +435,7 @@ export const PlayModeView: React.FC = () => {
       setPlaying(false);
       setRecording(false);
     } else {
-      await jamEngine.start(sandbox, 0);
+      await jamEngine.start(sandboxRef.current, 0);
       setPlaying(true);
     }
   };
@@ -284,12 +445,8 @@ export const PlayModeView: React.FC = () => {
       setRecording(false);
       return;
     }
-    if (selectedTrack.kind === 'drums') {
-      const firstMidi = sandbox.tracks.find((t) => t.kind === 'midi');
-      if (firstMidi) setSelectedTrackId(firstMidi.id);
-    }
     if (!playing) {
-      await jamEngine.start(sandbox, 0);
+      await jamEngine.start(sandboxRef.current, 0);
       setPlaying(true);
     }
     setRecording(true);
@@ -301,7 +458,6 @@ export const PlayModeView: React.FC = () => {
     setChordTargetBar((b) => Math.min(b, newBars - 1));
   };
 
-  // Surprise Me! — generates a fresh musical multi-bar progression, bassline, drums & melody shaped by the Vibe/Energy slider!
   const surpriseMe = () => {
     const kits = DRUM_KIT_OPTIONS.map((d) => d.id);
     const chillInsts: SandboxInstrumentId[] = ['rhodes', 'piano', 'nylon_guitar', 'choir', 'glass_bell'];
@@ -326,12 +482,11 @@ export const PlayModeView: React.FC = () => {
     const pickedMelInst = melodicPool[Math.floor(Math.random() * melodicPool.length)];
     const pickedBassInst = bassPool[Math.floor(Math.random() * bassPool.length)];
 
-    // Build drum grid and scale density by energy
     const rawDrums = createDrumGrid(sandbox.bars, pickedDrumTpl);
     const shapedDrums = rawDrums.map((row, lane) =>
       row.map((hit, step) => {
-        if (energy < 0.32 && lane === 2 && step % 4 !== 0) return false; // sparser hats when chill
-        if (energy > 0.78 && lane === 2 && step % 2 === 0) return true; // driving 8th hats when hype
+        if (energy < 0.32 && lane === 2 && step % 4 !== 0) return false;
+        if (energy > 0.78 && lane === 2 && step % 2 === 0) return true;
         return hit;
       })
     );
@@ -344,7 +499,7 @@ export const PlayModeView: React.FC = () => {
 
     const bassOffsets =
       energy < 0.38 ? [0, 8] : energy > 0.72 ? [0, 2, 4, 6, 8, 10, 12, 14] : [0, 6, 8, 14];
-    const bassDur = energy < 0.38 ? 6 : energy > 0.72 ? 2 : 2;
+    const bassDur = energy < 0.38 ? 6 : 2;
     const melSlots =
       energy < 0.38 ? [0, 4, 8, 12] : energy > 0.72 ? [0, 2, 4, 6, 8, 10, 12, 14] : [0, 3, 6, 8, 10, 12, 14];
     const melProb = 0.42 + energy * 0.42;
@@ -354,7 +509,6 @@ export const PlayModeView: React.FC = () => {
       const ch = diatonicChords[pickedProg[bar % pickedProg.length] % diatonicChords.length];
       if (!ch) continue;
       if (energy > 0.75) {
-        // Energetic rhythmic chord stabs on beats 1 & 3
         [0, 8].forEach((off) => {
           ch.pitches.forEach((p) => {
             chordNotes.push({
@@ -417,17 +571,17 @@ export const PlayModeView: React.FC = () => {
         return t;
       }),
     }));
-    const vibeWord = energy < 0.38 ? (tr ? 'Sakin' : 'Chill') : energy > 0.72 ? (tr ? 'Enerjik' : 'Hype') : (tr ? 'Dengeli' : 'Balanced');
+    const vibeWord = energy < 0.38 ? (tr ? 'Sakin' : 'Chill') : energy > 0.72 ? (tr ? 'Enerjik' : 'Hype') : tr ? 'Dengeli' : 'Balanced';
     notify(
       tr
-        ? `${vibeWord} havasında yeni ritim, akorlar ve melodi MIDI Roll içine oluşturuldu!`
-        : `Generated a fresh ${vibeWord} beat, chords, bass & melody into your MIDI Rolls!`,
+        ? `${vibeWord} havasında yeni ritim, akorlar ve melodi oluşturuldu!`
+        : `Generated a fresh ${vibeWord} beat, chords, bass & melody!`,
       'ui'
     );
   };
 
   const addSandboxTrack = () => {
-    const idx = sandbox.tracks.length;
+    const idx = sandboxRef.current.tracks.length;
     const id = `sb_trk_${Math.random().toString(16).slice(2, 7)}`;
     const newTrk: SandboxTrack = {
       id,
@@ -447,25 +601,28 @@ export const PlayModeView: React.FC = () => {
   };
 
   const deleteSandboxTrack = (id: string) => {
-    if (sandbox.tracks.length <= 1) return;
-    mutateSandbox((prev) => {
-      const remaining = prev.tracks.filter((t) => t.id !== id);
-      if (selectedTrackId === id && remaining[0]) setSelectedTrackId(remaining[0].id);
-      return { ...prev, tracks: remaining };
-    });
+    const cur = sandboxRef.current;
+    if (cur.tracks.length <= 1) return;
+    const remaining = cur.tracks.filter((t) => t.id !== id);
+    mutateSandbox((prev) => ({ ...prev, tracks: prev.tracks.filter((t) => t.id !== id) }));
+    if (selectedTrackId === id && remaining[0]) {
+      setSelectedTrackId(remaining[0].id);
+    }
   };
 
-  // Play a note on the active MIDI track & record into its MIDI Roll if recording is ON
   const playOrRecordNote = (pitch: number, velocity = 112) => {
-    const target = selectedTrack.kind === 'midi' ? selectedTrack : sandbox.tracks.find((t) => t.kind === 'midi');
+    const cur = sandboxRef.current;
+    const sel = cur.tracks.find((t) => t.id === selectedTrackId) || cur.tracks[0];
+    const target = sel.kind === 'midi' ? sel : cur.tracks.find((t) => t.kind === 'midi');
     if (!target) return;
     setActivePitch(pitch);
     void jamEngine.playInstrumentNote(target.instrument, pitch, undefined, 0.5, 0.32 * (velocity / 127));
     window.setTimeout(() => setActivePitch((p) => (p === pitch ? null : p)), 160);
 
     if (recording) {
+      const stepsTotal = cur.bars * 16;
       const rawStep = globalStepRef.current >= 0 ? globalStepRef.current : 0;
-      const snapped = (Math.round(rawStep / snapSteps) * snapSteps) % totalSteps;
+      const snapped = (Math.round(rawStep / snapSteps) * snapSteps) % stepsTotal;
       updateTrack(target.id, (t) => {
         if (t.notes.some((n) => n.step === snapped && n.pitch === pitch)) return t;
         return {
@@ -473,17 +630,49 @@ export const PlayModeView: React.FC = () => {
           mute: false,
           notes: [
             ...t.notes,
-            { id: `n_${Math.random().toString(16).slice(2, 8)}`, step: snapped, durationSteps: Math.max(2, snapSteps), pitch, velocity },
+            {
+              id: `n_${Math.random().toString(16).slice(2, 8)}`,
+              step: snapped,
+              durationSteps: Math.max(2, snapSteps),
+              pitch,
+              velocity,
+            },
           ],
         };
       });
     }
   };
 
-  // Drop a diatonic chord's real stacked MIDI notes onto the selected bar in the active MIDI track!
+  const hitDrumPad = (pad: (typeof DRUM_PADS)[number]) => {
+    const cur = sandboxRef.current;
+    const drumTrack = cur.tracks.find((t) => t.kind === 'drums');
+    const kit = drumTrack?.drumKit || 'pop_modern';
+    setActivePadId(pad.id);
+    void jamEngine.fireDrum(kit, pad.drumKey, 118);
+    window.setTimeout(() => setActivePadId((id) => (id === pad.id ? null : id)), 150);
+
+    if (recording && drumTrack && pad.laneIdx !== null) {
+      const stepsTotal = cur.bars * 16;
+      const rawStep = globalStepRef.current >= 0 ? globalStepRef.current : 0;
+      const step = rawStep % stepsTotal;
+      const laneIdx = pad.laneIdx;
+      updateTrack(drumTrack.id, (t) => ({
+        ...t,
+        mute: false,
+        drumGrid: t.drumGrid.map((row, r) => (r === laneIdx ? row.map((v, s) => (s === step ? true : v)) : row)),
+      }));
+    }
+  };
+
+  const playOrRecordNoteRef = useRef(playOrRecordNote);
+  playOrRecordNoteRef.current = playOrRecordNote;
+
   const dropChordIntoRoll = (degIdx: number) => {
     const ch = diatonicChords[degIdx];
-    const target = selectedTrack.kind === 'midi' ? selectedTrack : sandbox.tracks.find((t) => t.id === 'sb_chords') || sandbox.tracks.find((t) => t.kind === 'midi');
+    const target =
+      selectedTrack.kind === 'midi'
+        ? selectedTrack
+        : sandbox.tracks.find((t) => t.id === 'sb_chords') || sandbox.tracks.find((t) => t.kind === 'midi');
     if (!ch || !target) return;
 
     ch.pitches.forEach((p, idx) => {
@@ -506,11 +695,9 @@ export const PlayModeView: React.FC = () => {
       return { ...t, mute: false, notes: [...kept, ...added] };
     });
     setSelectedTrackId(target.id);
-    // Advance target bar automatically for rapid 4-bar progression building!
     setChordTargetBar((b) => (b + 1) % sandbox.bars);
   };
 
-  // Click MIDI Roll grid to add a note
   const handleRollClick = (e: React.MouseEvent<HTMLDivElement>) => {
     if (selectedTrack.kind !== 'midi') return;
     const rect = e.currentTarget.getBoundingClientRect();
@@ -538,29 +725,38 @@ export const PlayModeView: React.FC = () => {
     });
   };
 
-  // Drag right edge of a MIDI note to resize duration
   const handleNoteResize = (e: React.MouseEvent, note: SandboxMidiNote) => {
     e.stopPropagation();
     const startX = e.clientX;
     const origDur = note.durationSteps;
     let pushedUndo = false;
+    let didDrag = false;
     const onMove = (me: MouseEvent) => {
-      const deltaSteps = Math.round((me.clientX - startX) / effectiveStepW);
+      const deltaSteps = Math.round((me.clientX - startX) / effectiveStepWRef.current);
+      if (Math.abs(me.clientX - startX) > 3) didDrag = true;
       const nextDur = Math.max(1, Math.min(totalSteps - note.step, origDur + deltaSteps));
       if (!pushedUndo && nextDur !== origDur) {
         pushedUndo = true;
-        updateTrack(selectedTrack.id, (t) => ({
-          ...t,
-          notes: t.notes.map((n) => (n.id === note.id ? { ...n, durationSteps: nextDur } : n)),
-        }), true);
-      } else {
-        updateTrack(selectedTrack.id, (t) => ({
-          ...t,
-          notes: t.notes.map((n) => (n.id === note.id ? { ...n, durationSteps: nextDur } : n)),
-        }), false);
+        updateTrack(
+          selectedTrack.id,
+          (t) => ({ ...t, notes: t.notes.map((n) => (n.id === note.id ? { ...n, durationSteps: nextDur } : n)) }),
+          true
+        );
+      } else if (nextDur !== origDur) {
+        updateTrack(
+          selectedTrack.id,
+          (t) => ({ ...t, notes: t.notes.map((n) => (n.id === note.id ? { ...n, durationSteps: nextDur } : n)) }),
+          false
+        );
       }
     };
     const onUp = () => {
+      if (didDrag) {
+        justResizedRef.current = true;
+        window.setTimeout(() => {
+          justResizedRef.current = false;
+        }, 80);
+      }
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
     };
@@ -568,7 +764,6 @@ export const PlayModeView: React.FC = () => {
     window.addEventListener('mouseup', onUp);
   };
 
-  // Toggle drum cell on multi-bar drum roll
   const toggleDrumCell = (laneIdx: number, stepIdx: number) => {
     if (selectedTrack.kind !== 'drums') return;
     const willBeOn = !selectedTrack.drumGrid[laneIdx]?.[stepIdx];
@@ -580,11 +775,50 @@ export const PlayModeView: React.FC = () => {
     }));
   };
 
-  // Computer keyboard shortcuts (Ctrl+Z, Ctrl+Y, Space, Ctrl+R, Ctrl+M) + Typing Piano + USB MIDI live play
+  // Mount Web MIDI once (browser mode only — desktop uses Rust WinMM MIDI)
+  useEffect(() => {
+    if (virgoBridge.isDesktop()) return;
+    if (typeof navigator === 'undefined' || typeof (navigator as any).requestMIDIAccess !== 'function') return;
+    let midiAccess: any = null;
+    const onMidi = (ev: any) => {
+      const [status, note, velocity] = ev.data || [];
+      if ((status & 0xf0) === 0x90 && velocity > 0) playOrRecordNoteRef.current(note, velocity);
+    };
+    (navigator as any)
+      .requestMIDIAccess()
+      .then((access: any) => {
+        midiAccess = access;
+        for (const input of access.inputs.values()) input.onmidimessage = onMidi;
+      })
+      .catch(() => {});
+    return () => {
+      if (midiAccess) {
+        for (const input of midiAccess.inputs.values()) input.onmidimessage = null;
+      }
+    };
+  }, []);
+
+  // Modal-aware keyboard shortcuts, typing piano & drum pad keys (1-8)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+
+      const daw = useDawStore.getState();
+      const ws = useWorkspaceStore.getState();
+      if (
+        daw.showSettingsModal ||
+        daw.showGuideModal ||
+        daw.showAnalyzerModal ||
+        daw.showProjectModal ||
+        ws.showCommandPalette ||
+        ws.showChangelogModal ||
+        ws.showAiProducer ||
+        ws.showFirstSongMission ||
+        ws.showCompTempoModal
+      ) {
+        return;
+      }
 
       const k = e.key.toLowerCase();
       if (e.ctrlKey || e.metaKey) {
@@ -621,8 +855,22 @@ export const PlayModeView: React.FC = () => {
         void togglePlay();
         return;
       }
-      if (k === '-') { setPianoOctave((o) => Math.max(2, o - 1)); return; }
-      if (k === '=' || k === '+') { setPianoOctave((o) => Math.min(6, o + 1)); return; }
+      if (dockOpen && dockTab === 'pads') {
+        const matchedPad = DRUM_PADS.find((p) => p.key === k);
+        if (matchedPad) {
+          e.preventDefault();
+          hitDrumPad(matchedPad);
+          return;
+        }
+      }
+      if (k === '-') {
+        setPianoOctave((o) => Math.max(2, o - 1));
+        return;
+      }
+      if (k === '=' || k === '+') {
+        setPianoOctave((o) => Math.min(6, o + 1));
+        return;
+      }
       const off = PIANO_KEY_OFFSETS[k];
       if (off !== undefined) {
         e.preventDefault();
@@ -630,169 +878,229 @@ export const PlayModeView: React.FC = () => {
       }
     };
 
-    let midiAccess: any = null;
-    const onMidi = (ev: any) => {
-      const [status, note, velocity] = ev.data || [];
-      if ((status & 0xf0) === 0x90 && velocity > 0) playOrRecordNote(note, velocity);
-    };
-    if (!virgoBridge.isDesktop() && typeof navigator !== 'undefined' && typeof (navigator as any).requestMIDIAccess === 'function') {
-      (navigator as any).requestMIDIAccess().then((access: any) => {
-        midiAccess = access;
-        for (const input of access.inputs.values()) input.onmidimessage = onMidi;
-      }).catch(() => {});
-    }
-
     window.addEventListener('keydown', onKeyDown);
-    return () => {
-      window.removeEventListener('keydown', onKeyDown);
-      if (midiAccess) for (const input of midiAccess.inputs.values()) input.onmidimessage = null;
-    };
-  }, [playing, recording, pianoOctave, snapSteps, totalSteps, selectedTrack, sandbox]);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [playing, recording, pianoOctave, snapSteps, totalSteps, selectedTrack.id, dockOpen, dockTab]);
 
-  // Export sandbox tracks into Pro Studio
-  const sendToProStudio = async () => {
+  // Export sandbox tracks into Pro Studio with safe Append vs Replace modes
+  const sendToProStudio = async (mode: 'append' | 'replace') => {
     if (!project) return;
-    const next = structuredClone(project);
-    const totalBeats = sandbox.bars * 4;
-    next.name = `${sandbox.key} ${sandbox.scale} Play Sketch (${sandbox.bars} Bars)`;
-    next.transport.bpm = sandbox.bpm;
-    next.transport.key = sandbox.key;
-    next.transport.scale = sandbox.scale;
-    next.transport.song_length_bars = Math.max(sandbox.bars, 8);
-    next.transport.loop_start_beat = 0;
-    next.transport.loop_end_beat = totalBeats;
-    next.transport.loop_enabled = true;
+    setShowSendMenu(false);
+    try {
+      const next = structuredClone(project);
+      const totalBeats = sandbox.bars * 4;
+      if (mode === 'replace') {
+        next.name = `${sandbox.key} ${sandbox.scale} Play Sketch (${sandbox.bars} Bars)`;
+      }
+      next.transport.bpm = sandbox.bpm;
+      next.transport.key = sandbox.key;
+      next.transport.scale = sandbox.scale;
+      next.transport.song_length_bars = Math.max(next.transport.song_length_bars || 8, sandbox.bars, 8);
+      next.transport.loop_start_beat = 0;
+      next.transport.loop_end_beat = totalBeats;
+      next.transport.loop_enabled = true;
 
-    const mkClipBase = (name: string) => ({
-      id: `clip_${Math.random().toString(16).slice(2, 10)}`,
-      name,
-      type: 'midi' as const,
-      start_beat: 0,
-      duration_beats: totalBeats,
-      offset_beats: 0,
-      fade_in_beats: 0,
-      fade_out_beats: 0,
-      gain: 1,
-      use_processed: true,
-      waveform_peaks: [],
-      pitch_curve: [],
-      autotune: { enabled: false, mode: 'transparent' as const, key: null, scale: null, custom_notes: [], retune_speed_ms: 35, humanize: 0.35, formant_shift_st: 0, mix: 1 },
-      vocal_chain: { enabled: false, preset_name: 'Pop Glossy Present', noise_gate_db: -48, de_esser_amount: 0.35, eq_hpf_hz: 85, eq_warmth_db: 1.5, eq_presence_db: 3, eq_air_db: 2, comp_threshold_db: -18, comp_ratio: 4, warmth_drive: 0.15, reverb_send: 0.22, delay_send: 0.12, harmony_enabled: false, harmony_mode: 'unison_double' as const, harmony_mix: 0.3, harmony_spread: 0.8 },
-      voice_changer: { enabled: false, mode: 'off', pitch_shift_st: 0, formant_shift_st: 0, robot_mix: 0, drive: 0 },
-      vocaloid_backend: 'hybrid_vocaloid' as const,
-    });
+      const mkClipBase = (name: string) => ({
+        id: `clip_${Math.random().toString(16).slice(2, 10)}`,
+        name,
+        type: 'midi' as const,
+        start_beat: 0,
+        duration_beats: totalBeats,
+        offset_beats: 0,
+        fade_in_beats: 0,
+        fade_out_beats: 0,
+        gain: 1,
+        use_processed: true,
+        waveform_peaks: [],
+        pitch_curve: [],
+        autotune: {
+          enabled: false,
+          mode: 'transparent' as const,
+          key: null,
+          scale: null,
+          custom_notes: [],
+          retune_speed_ms: 35,
+          humanize: 0.35,
+          formant_shift_st: 0,
+          mix: 1,
+        },
+        vocal_chain: {
+          enabled: false,
+          preset_name: 'Pop Glossy Present',
+          noise_gate_db: -48,
+          de_esser_amount: 0.35,
+          eq_hpf_hz: 85,
+          eq_warmth_db: 1.5,
+          eq_presence_db: 3,
+          eq_air_db: 2,
+          comp_threshold_db: -18,
+          comp_ratio: 4,
+          warmth_drive: 0.15,
+          reverb_send: 0.22,
+          delay_send: 0.12,
+          harmony_enabled: false,
+          harmony_mode: 'unison_double' as const,
+          harmony_mix: 0.3,
+          harmony_spread: 0.8,
+        },
+        voice_changer: { enabled: false, mode: 'off', pitch_shift_st: 0, formant_shift_st: 0, robot_mix: 0, drive: 0 },
+        vocaloid_backend: 'diffsinger_onnx' as const,
+      });
 
-    const exportedTracks: Track[] = [];
-    for (const st of sandbox.tracks) {
-      if (st.mute) continue;
-      if (st.kind === 'drums') {
-        const laneMidi = [36, 38, 42, 39];
-        const notes: any[] = [];
-        for (let l = 0; l < 4; l++) {
-          for (let s = 0; s < totalSteps; s++) {
-            if (st.drumGrid[l]?.[s]) {
-              notes.push({ id: `dn_${Math.random().toString(16).slice(2, 8)}`, pitch: laneMidi[l], start_beat: s * 0.25, duration_beat: 0.25, velocity: l === 2 ? 84 : 112 });
+      const exportedTracks: Track[] = [];
+      for (const st of sandbox.tracks) {
+        if (st.mute) continue;
+        if (st.kind === 'drums') {
+          const laneMidi = [36, 38, 42, 39];
+          const notes: Array<{ id: string; pitch: number; start_beat: number; duration_beat: number; velocity: number }> = [];
+          for (let l = 0; l < 4; l++) {
+            for (let s = 0; s < totalSteps; s++) {
+              if (st.drumGrid[l]?.[s]) {
+                notes.push({
+                  id: `dn_${Math.random().toString(16).slice(2, 8)}`,
+                  pitch: laneMidi[l],
+                  start_beat: s * 0.25,
+                  duration_beat: 0.25,
+                  velocity: l === 2 ? 84 : 112,
+                });
+              }
             }
           }
-        }
-        if (notes.length === 0) continue;
-        exportedTracks.push({
-          id: `trk_${Math.random().toString(16).slice(2, 10)}`,
-          name: st.name,
-          type: 'drums',
-          bus: 'drums',
-          color: st.color,
-          volume: st.volume,
-          pan: 0,
-          mute: false,
-          solo: false,
-          armed: false,
-          send_reverb: 0.1,
-          send_delay: 0,
-          instrument: {
-            engine: 'drums',
-            preset_name: st.drumKit,
-            drum_kit: st.drumKit,
-            sf2_path: null,
-            sf2_bank: 0,
-            sf2_program: 0,
-            sample_path: null,
-            sample_root_note: 60,
-            synth: { mode: 'subtractive', waveform: 'sine', cutoff_hz: 4000, resonance: 1, attack: 0.01, decay: 0.2, sustain: 0.5, release: 0.2 } as any,
-          },
-          fx: [],
-          automation: [],
-          clips: [{ ...mkClipBase(st.name), notes }],
-        });
-      } else {
-        if (st.notes.length === 0) continue;
-        const meta = SANDBOX_INSTRUMENTS.find((i) => i.id === st.instrument);
-        const isSf2 = meta && meta.sf2Prog !== null;
-        exportedTracks.push({
-          id: `trk_${Math.random().toString(16).slice(2, 10)}`,
-          name: st.name,
-          type: isSf2 ? 'sf2' : 'midi',
-          bus: meta?.role === 'bass' ? 'bass' : 'instruments',
-          color: st.color,
-          volume: st.volume,
-          pan: 0,
-          mute: false,
-          solo: false,
-          armed: false,
-          send_reverb: meta?.role === 'bass' ? 0.04 : 0.22,
-          send_delay: meta?.role === 'bass' ? 0 : 0.12,
-          instrument: {
-            engine: isSf2 ? 'sf2' : 'synth',
-            preset_name: meta?.label || st.name,
-            drum_kit: st.drumKit,
-            sf2_path: isSf2 ? 'assets/soundfonts/AetherStudio_GM_Starter.sf2' : null,
-            sf2_bank: 0,
-            sf2_program: meta?.sf2Prog ?? 0,
-            sample_path: null,
-            sample_root_note: 60,
-            synth: { mode: 'subtractive', waveform: 'sawtooth', cutoff_hz: meta?.role === 'bass' ? 760 : 3000, resonance: 1.5, attack: 0.015, decay: 0.24, sustain: 0.65, release: 0.3 } as any,
-          },
-          fx: [],
-          automation: [],
-          clips: [
-            {
-              ...mkClipBase(st.name),
-              notes: st.notes.map((n) => ({
-                id: n.id,
-                pitch: n.pitch,
-                start_beat: n.step * 0.25,
-                duration_beat: Math.max(0.25, n.durationSteps * 0.25),
-                velocity: n.velocity,
-              })),
+          if (notes.length === 0) continue;
+          exportedTracks.push({
+            id: `trk_${Math.random().toString(16).slice(2, 10)}`,
+            name: st.name,
+            type: 'drums',
+            bus: 'drums',
+            color: st.color,
+            volume: st.volume,
+            pan: 0,
+            mute: false,
+            solo: false,
+            armed: false,
+            send_reverb: 0.1,
+            send_delay: 0,
+            instrument: {
+              engine: 'drums',
+              preset_name: st.drumKit,
+              drum_kit: st.drumKit,
+              sf2_path: null,
+              sf2_bank: 0,
+              sf2_program: 0,
+              sample_path: null,
+              sample_root_note: 60,
+              synth: buildValidSynthParams('drums'),
             },
-          ],
-        });
+            fx: [],
+            automation: [],
+            clips: [{ ...mkClipBase(st.name), notes }],
+          });
+        } else {
+          if (st.notes.length === 0) continue;
+          const meta = SANDBOX_INSTRUMENTS.find((i) => i.id === st.instrument);
+          const isSf2 = Boolean(meta && meta.sf2Prog !== null);
+          exportedTracks.push({
+            id: `trk_${Math.random().toString(16).slice(2, 10)}`,
+            name: st.name,
+            type: isSf2 ? 'sf2' : 'midi',
+            bus: meta?.role === 'bass' ? 'bass' : 'instruments',
+            color: st.color,
+            volume: st.volume,
+            pan: 0,
+            mute: false,
+            solo: false,
+            armed: false,
+            send_reverb: meta?.role === 'bass' ? 0.04 : 0.22,
+            send_delay: meta?.role === 'bass' ? 0 : 0.12,
+            instrument: {
+              engine: isSf2 ? 'sf2' : 'synth',
+              preset_name: meta?.label || st.name,
+              drum_kit: st.drumKit,
+              sf2_path: isSf2 ? 'assets/soundfonts/AetherStudio_GM_Starter.sf2' : null,
+              sf2_bank: 0,
+              sf2_program: meta?.sf2Prog ?? 0,
+              sample_path: null,
+              sample_root_note: 60,
+              synth: buildValidSynthParams(meta?.role === 'bass' ? 'bass' : 'lead'),
+            },
+            fx: [],
+            automation: [],
+            clips: [
+              {
+                ...mkClipBase(st.name),
+                notes: st.notes.map((n) => ({
+                  id: n.id,
+                  pitch: n.pitch,
+                  start_beat: n.step * 0.25,
+                  duration_beat: Math.max(0.25, n.durationSteps * 0.25),
+                  velocity: n.velocity,
+                })),
+              },
+            ],
+          });
+        }
       }
-    }
 
-    next.tracks = [...exportedTracks, ...next.tracks.filter((t) => t.type === 'audio')];
-    jamEngine.stop();
-    setPlaying(false);
-    setRecording(false);
-    await commitProject(next, `Sent ${sandbox.bars}-bar Play Mode sandbox to Pro Studio`, true);
-    notify(tr ? 'Play Mode kanalların Pro Stüdyoya aktarıldı!' : 'Sent your Play Mode tracks to Pro Studio!', 'ui');
-    setUiMode('pro');
+      if (exportedTracks.length === 0) {
+        notify(tr ? 'Gönderilecek aktif (sessize alınmamış) nota veya davul bulunamadı.' : 'No active unmuted notes or drums to send.', 'error');
+        return;
+      }
+
+      if (mode === 'append') {
+        next.tracks = [...next.tracks, ...exportedTracks];
+      } else {
+        next.tracks = [...exportedTracks, ...next.tracks.filter((t) => t.type === 'audio')];
+      }
+
+      jamEngine.stop();
+      setPlaying(false);
+      setRecording(false);
+      await commitProject(
+        next,
+        `${mode === 'append' ? 'Appended' : 'Sent'} ${sandbox.bars}-bar Play Mode sketch to Pro Studio`,
+        true
+      );
+      notify(
+        mode === 'append'
+          ? tr
+            ? `${exportedTracks.length} Play Mode kanalı mevcut Pro Stüdyo projesine eklendi!`
+            : `Appended ${exportedTracks.length} Play Mode tracks to your Pro Studio project!`
+          : tr
+          ? 'Play Mode kanalların Pro Stüdyoya aktarıldı!'
+          : 'Sent your Play Mode sketch to Pro Studio!',
+        'ui'
+      );
+      setUiMode('pro');
+    } catch (err) {
+      virgoLog.error('play-mode', 'Failed to send Play Mode sketch to Pro Studio', err);
+      notify(tr ? 'Pro Stüdyoya aktarım başarısız oldu.' : 'Failed to send sketch to Pro Studio.', 'error');
+    }
+  };
+
+  const hasExistingProMidiTracks = Boolean(project?.tracks.some((t) => t.type !== 'audio'));
+
+  const handleSendClick = () => {
+    if (hasExistingProMidiTracks) {
+      setShowSendMenu((v) => !v);
+    } else {
+      void sendToProStudio('replace');
+    }
   };
 
   const pianoPitches = useMemo(() => Array.from({ length: 24 }, (_, i) => pianoOctave * 12 + i), [pianoOctave]);
   const whitePitches = pianoPitches.filter((p) => !isBlackKey(p));
 
   return (
-    <div className="flex-1 flex flex-col virgo-bg overflow-hidden">
-      {/* 1. Mini-DAW Top Transport Bar */}
-      <div className="virgo-panel border-b border-[var(--v-border)] px-4 py-2 flex flex-wrap items-center justify-between gap-2.5 shrink-0">
-        <div className="flex items-center gap-2.5 flex-wrap" data-tour="jam-play">
+    <div className="flex-1 flex flex-col virgo-bg overflow-hidden select-none">
+      {/* 1. Sleek Guided Groovebox Header */}
+      <div className="virgo-panel border-b border-[var(--v-border)] px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 shrink-0 relative z-30">
+        <div className="flex items-center gap-2 flex-wrap" data-tour="jam-play">
           <button
             onClick={() => void togglePlay()}
-            className={`px-3.5 py-1.5 rounded-md font-semibold text-xs flex items-center gap-1.5 transition-all ${
+            className={`px-3.5 py-1.5 rounded-lg font-semibold text-xs flex items-center gap-1.5 transition-all virgo-press shadow-sm ${
               playing
-                ? 'bg-[var(--v-primary-yellow)] text-black'
-                : 'bg-[var(--v-primary-green)] text-black hover:brightness-110'
+                ? 'bg-[var(--v-primary-yellow)] text-black shadow-[0_0_14px_rgba(250,204,21,0.3)]'
+                : 'bg-[var(--v-primary-green)] text-black hover:brightness-110 shadow-[0_0_12px_rgba(74,222,128,0.22)]'
             }`}
           >
             {playing ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
@@ -802,65 +1110,110 @@ export const PlayModeView: React.FC = () => {
           <button
             data-tour="jam-rec"
             onClick={() => void toggleRecord()}
-            className={`px-3 py-1.5 rounded-md font-semibold text-xs flex items-center gap-1.5 border transition-all ${
+            className={`px-3 py-1.5 rounded-lg font-semibold text-xs flex items-center gap-1.5 border transition-all virgo-press ${
               recording
-                ? 'bg-rose-600 text-white border-rose-400 animate-pulse'
-                : 'virgo-bg text-rose-300 border-rose-500/40 hover:bg-rose-500/15'
+                ? 'bg-rose-600 text-white border-rose-400 animate-pulse shadow-[0_0_14px_rgba(244,63,94,0.4)]'
+                : 'bg-[var(--v-surface)] text-rose-400 border-rose-500/35 hover:bg-rose-500/15'
             }`}
-            title={tr ? 'Seçili MIDI kanalına canlı kaydet' : 'Record live notes into the selected MIDI track'}
+            title={tr ? 'Seçili kanala canlı kaydet (Ctrl+R)' : 'Record live piano or drum pads into active track (Ctrl+R)'}
           >
             <Circle className={`w-3 h-3 ${recording ? 'fill-white' : 'fill-rose-400'}`} />
             <span>{recording ? (tr ? 'Kayıtta' : 'Recording') : tr ? 'Kaydet' : 'Record'}</span>
           </button>
 
-          <div className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-black/25 border border-[var(--v-border)] text-xs">
-            <span className="text-[var(--v-muted)] inline-flex items-center">BPM <HelpTip topicId="bpm-tempo" /></span>
+          {/* BPM Pill */}
+          <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[var(--v-surface)] border border-[var(--v-border)] text-xs">
+            <span className="text-[var(--v-muted)] text-[10.5px] font-mono inline-flex items-center">
+              BPM <HelpTip topicId="bpm-tempo" />
+            </span>
             <input
               type="number"
               min={50}
               max={200}
               value={sandbox.bpm}
-              onChange={(e) => setSandbox((p) => ({ ...p, bpm: Math.max(50, Math.min(200, Number(e.target.value) || 112)) }))}
+              onChange={(e) => {
+                const bpm = Math.max(50, Math.min(200, Number(e.target.value) || 112));
+                mutateSandbox((p) => ({ ...p, bpm }));
+              }}
               className="w-11 bg-transparent font-mono font-bold text-[var(--v-primary-yellow)] text-center focus:outline-none"
             />
           </div>
 
-          <div className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-black/25 border border-[var(--v-border)] text-xs" data-tour="jam-controls">
-            <span className="text-[var(--v-muted)] inline-flex items-center">{tr ? 'Ton' : 'Key'} <HelpTip topicId="key-and-scale" /></span>
+          {/* Key & Scale Pill */}
+          <div
+            className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[var(--v-surface)] border border-[var(--v-border)] text-xs"
+            data-tour="jam-controls"
+          >
+            <span className="text-[var(--v-muted)] text-[10.5px] font-mono inline-flex items-center">
+              {tr ? 'Ton' : 'Key'} <HelpTip topicId="key-and-scale" />
+            </span>
             <select
               value={sandbox.key}
-              onChange={(e) => setSandbox((p) => ({ ...p, key: e.target.value }))}
+              onChange={(e) => mutateSandbox((p) => ({ ...p, key: e.target.value }))}
               className="bg-transparent text-[var(--v-primary-green)] font-mono font-bold focus:outline-none cursor-pointer"
             >
-              {NOTE_NAMES.map((k) => <option key={k} value={k} style={{ background: '#111622' }}>{k}</option>)}
+              {NOTE_NAMES.map((k) => (
+                <option key={k} value={k} style={{ background: 'var(--v-panel)', color: 'var(--v-text)' }}>
+                  {k}
+                </option>
+              ))}
             </select>
             <select
               value={sandbox.scale}
-              onChange={(e) => setSandbox((p) => ({ ...p, scale: e.target.value }))}
-              className="bg-transparent text-slate-200 focus:outline-none cursor-pointer max-w-[130px]"
+              onChange={(e) => mutateSandbox((p) => ({ ...p, scale: e.target.value }))}
+              className="bg-transparent text-[var(--v-text)] focus:outline-none cursor-pointer max-w-[124px]"
             >
-              {Object.entries(SCALE_LABELS).map(([k, lbl]) => <option key={k} value={k} style={{ background: '#111622' }}>{lbl}</option>)}
+              {Object.entries(SCALE_LABELS).map(([k, lbl]) => (
+                <option key={k} value={k} style={{ background: 'var(--v-panel)', color: 'var(--v-text)' }}>
+                  {lbl}
+                </option>
+              ))}
             </select>
           </div>
 
-          <div className="flex items-center gap-0.5 bg-black/25 p-0.5 rounded border border-[var(--v-border)] text-xs">
+          {/* Bar Length Pill */}
+          <div className="flex items-center gap-0.5 bg-[var(--v-surface)] p-0.5 rounded-lg border border-[var(--v-border)] text-xs">
             {([1, 2, 4, 8] as const).map((b) => (
               <button
                 key={b}
                 onClick={() => changeBars(b)}
-                className={`px-2 py-0.5 rounded font-mono text-[11px] ${
-                  sandbox.bars === b ? 'bg-[var(--v-elevated)] text-[var(--v-primary-yellow)] font-semibold' : 'text-[var(--v-muted)] hover:text-white'
+                className={`px-2 py-0.5 rounded-md font-mono text-[11px] transition-all virgo-press ${
+                  sandbox.bars === b
+                    ? 'bg-[var(--v-elevated)] text-[var(--v-primary-yellow)] font-semibold shadow-sm'
+                    : 'text-[var(--v-muted)] hover:text-[var(--v-text)]'
                 }`}
               >
                 {b} {tr ? 'Ölçü' : b === 1 ? 'Bar' : 'Bars'}
               </button>
             ))}
           </div>
+
+          {/* Master Volume (since Pro TransportBar is hidden in Play Mode) */}
+          <div
+            className="hidden md:flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[var(--v-surface)] border border-[var(--v-border)]"
+            title={`${tr ? 'Ana Ses Seviyesi' : 'Master Output Volume'}: ${Math.round(masterVol * 100)}%`}
+          >
+            <Volume2 className="w-3.5 h-3.5 text-[var(--v-primary-green)] shrink-0" />
+            <input
+              type="range"
+              min={0}
+              max={1.25}
+              step={0.02}
+              value={masterVol}
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                setMasterVol(v);
+                void updateTransport({ master_volume: v });
+              }}
+              className="studio-fader w-16"
+            />
+          </div>
         </div>
 
         <div className="flex items-center gap-1.5 flex-wrap">
+          {/* Vibe / Energy Slider + Surprise Me */}
           <div
-            className="flex items-center gap-1.5 px-2 py-1 rounded bg-black/25 border border-[var(--v-border)] text-[11px]"
+            className="flex items-center gap-1.5 px-2 py-1 rounded-lg bg-[var(--v-surface)] border border-[var(--v-border)] text-[11px]"
             title={tr ? 'Sürpriz Yap! için enerji / hava ayarı (Sakin → Enerjik)' : 'Vibe / Energy level for Surprise Me! (Chill → Hype)'}
           >
             <Flame className="w-3.5 h-3.5 text-[var(--v-support-pink)] shrink-0" />
@@ -872,52 +1225,107 @@ export const PlayModeView: React.FC = () => {
               step={0.05}
               value={energy}
               onChange={(e) => setEnergy(Number(e.target.value))}
-              className="w-16 sm:w-20 h-1.5 accent-[var(--v-support-pink)]"
+              className="studio-fader w-16"
             />
-            <span className="text-[10px] text-[var(--v-primary-yellow)] font-semibold hidden xl:inline">{tr ? 'Enerjik' : 'Hype'}</span>
+            <span className="text-[10px] text-[var(--v-primary-yellow)] font-semibold hidden xl:inline">
+              {tr ? 'Enerjik' : 'Hype'}
+            </span>
           </div>
+
           <button
             onClick={surpriseMe}
-            className="studio-btn py-1 px-2.5 border-[var(--v-support-pink)]/60 text-[var(--v-primary-yellow)]"
-            title={tr ? 'Seçtiğin enerjiye göre tüm kanallara rastgele ritim, akor ve melodi üret' : 'Generate a fresh beat, chords, bass & melody matching your Vibe slider'}
+            className="studio-btn py-1 px-2.5 border-[var(--v-support-pink)]/50 text-[var(--v-primary-yellow)]"
+            title={tr ? 'Seçtiğin enerjiye göre taze ritim, akor ve melodi üret' : 'Generate a fresh beat, chords, bass & melody matching your Vibe slider'}
           >
             <Dices className="w-3.5 h-3.5 text-[var(--v-support-pink)]" />
-            <span>{tr ? 'Sürpriz Yap!' : 'Surprise Me!'}</span>
+            <span>{tr ? 'Sürpriz Yap!' : 'Surprise Me'}</span>
           </button>
+
           <button
             onClick={() => startTour('play')}
-            className="studio-btn py-1 px-2.5 border-[var(--v-primary-yellow)]/50 text-[var(--v-primary-yellow)]"
+            className="studio-btn py-1 px-2"
+            title={tr ? 'Play Mode rehber turunu başlat' : 'Start Play Mode interactive walkthrough'}
           >
             <Compass className="w-3.5 h-3.5 text-[var(--v-primary-green)]" />
-            <span>{tr ? 'Walkthrough' : 'Walkthrough'}</span>
+            <span className="hidden lg:inline">{tr ? 'Tur' : 'Tour'}</span>
           </button>
+
           <button
             onClick={() => setTutorialOpen((v) => !v)}
-            className={`studio-btn py-1 px-2.5 ${tutorialOpen ? 'studio-btn-active' : ''}`}
+            className={`studio-btn py-1 px-2 ${tutorialOpen ? 'studio-btn-active' : ''}`}
+            title={tr ? '5 Adımda İlk Şarkı Dersi' : '5-Step Build Your First Track Tutorial'}
           >
             <GraduationCap className="w-3.5 h-3.5 text-[var(--v-primary-green)]" />
-            <span>{tr ? 'İlk Şarkı Dersi' : 'First Track Tutorial'}</span>
+            <span className="hidden lg:inline">{tr ? 'Ders' : 'Guide'}</span>
           </button>
+
           <button
-            data-tour="jam-save"
-            onClick={() => void sendToProStudio()}
-            className="px-3 py-1.5 rounded-md text-xs font-semibold bg-[var(--v-elevated)] border border-[var(--v-primary-green)]/70 text-[var(--v-primary-yellow)] hover:brightness-110 flex items-center gap-1.5"
+            onClick={resetSketch}
+            className="studio-btn py-1 px-2"
+            title={tr ? 'Taslağı sıfırla (Ctrl+Z ile geri alınabilir)' : 'Reset Play Mode to a fresh sketch (Ctrl+Z undoable)'}
           >
-            <Send className="w-3.5 h-3.5" />
-            <span>{tr ? 'Pro Stüdyoya Gönder' : 'Send to Pro Studio'}</span>
+            <RotateCcw className="w-3.5 h-3.5" />
           </button>
+
+          {/* Safe Send to Pro Studio Button + Append/Replace Popover */}
+          <div ref={sendMenuRef} className="relative">
+            <button
+              data-tour="jam-save"
+              onClick={handleSendClick}
+              className="studio-btn-primary py-1.5 px-3 text-xs font-semibold flex items-center gap-1.5 virgo-press"
+            >
+              <Send className="w-3.5 h-3.5" />
+              <span>{tr ? 'Pro Stüdyoya Gönder' : 'Send to Pro Studio'}</span>
+              {hasExistingProMidiTracks && <ChevronDown className="w-3 h-3 opacity-80" />}
+            </button>
+            {showSendMenu && (
+              <div className="absolute right-0 top-full mt-1.5 w-64 rounded-xl virgo-panel border border-[var(--v-border)] shadow-2xl p-1.5 z-50 virgo-modal-enter">
+                <div className="text-[10px] font-mono uppercase tracking-wider text-[var(--v-muted)] px-2.5 py-1">
+                  {tr ? 'Pro Stüdyo Aktarım Modu' : 'Send to Pro Studio'}
+                </div>
+                <button
+                  onClick={() => void sendToProStudio('append')}
+                  className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-[var(--v-elevated)] transition-colors flex items-start gap-2.5"
+                >
+                  <Layers className="w-4 h-4 text-[var(--v-primary-green)] shrink-0 mt-0.5" />
+                  <div>
+                    <div className="text-xs font-semibold text-[var(--v-text)]">
+                      {tr ? 'Mevcut Kanallara Ekle (Güvenli)' : 'Append to Project (Safe)'}
+                    </div>
+                    <div className="text-[10px] text-[var(--v-muted)]">
+                      {tr ? 'Pro Stüdyodaki mevcut kanalları koruyarak yenilerini ekler' : 'Keeps existing Pro Studio tracks and adds this sketch'}
+                    </div>
+                  </div>
+                </button>
+                <button
+                  onClick={() => void sendToProStudio('replace')}
+                  className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-[var(--v-elevated)] transition-colors flex items-start gap-2.5"
+                >
+                  <Replace className="w-4 h-4 text-[var(--v-primary-yellow)] shrink-0 mt-0.5" />
+                  <div>
+                    <div className="text-xs font-semibold text-[var(--v-text)]">
+                      {tr ? 'MIDI/Davul Kanallarını Değiştir' : 'Replace MIDI & Drum Tracks'}
+                    </div>
+                    <div className="text-[10px] text-[var(--v-muted)]">
+                      {tr ? 'Vokal/ses kanallarını korur, enstrümanları taslakla değiştirir' : 'Keeps recorded audio vocals, replaces synth/drum tracks'}
+                    </div>
+                  </div>
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
       {/* Optional Interactive 5-Step "Build Your First Track" Tutorial Bar */}
       {tutorialOpen && (
-        <div className="px-4 py-2.5 bg-gradient-to-r from-emerald-950/60 via-[#110f22] to-violet-950/60 border-b border-[var(--v-primary-green)]/60 shrink-0 space-y-2">
+        <div className="px-4 py-2.5 virgo-card border-b border-[var(--v-primary-green)]/50 shrink-0 space-y-2 virgo-modal-enter">
           <div className="flex items-center justify-between text-xs">
             <span className="font-bold text-[var(--v-primary-yellow)] flex items-center gap-1.5">
               <GraduationCap className="w-4 h-4 text-[var(--v-primary-green)]" />
               {tr ? 'Etkileşimli Ders: Mini-DAW ile İlk Parçanı Yap (5 Adım)' : 'Interactive Tutorial: Build Your First Track (5 Steps)'}
             </span>
-            <button onClick={() => setTutorialOpen(false)} className="text-slate-400 hover:text-white">
+            <button onClick={() => setTutorialOpen(false)} className="text-[var(--v-muted)] hover:text-[var(--v-text)]">
               <X className="w-4 h-4" />
             </button>
           </div>
@@ -927,62 +1335,80 @@ export const PlayModeView: React.FC = () => {
                 done: playing,
                 title: tr ? '1. Oynat' : '1. Press Play',
                 desc: tr ? 'Oynat (Space) bas ve döngüyü dinle.' : 'Press Play (Space) to hear the loop.',
-                action: () => { if (!playing) void togglePlay(); },
+                action: () => {
+                  if (!playing) void togglePlay();
+                },
               },
               {
-                done: (sandbox.tracks.find((t) => t.kind === 'drums')?.drumGrid[0]?.filter(Boolean).length || 0) > 0 && selectedTrack.kind === 'drums',
+                done:
+                  (sandbox.tracks.find((t) => t.kind === 'drums')?.drumGrid[0]?.filter(Boolean).length || 0) > 0 &&
+                  selectedTrack.kind === 'drums',
                 title: tr ? '2. Davul Kanalı' : '2. Edit Drums',
-                desc: tr ? 'Drums kanalına tıkla ve vuruş ekle.' : 'Click Drums track & toggle hits.',
-                action: () => setSelectedTrackId('sb_drums'),
+                desc: tr ? 'Davulları aç, adım veya pad ile vuruş ekle.' : 'Click Drums track & toggle hits or tap Drum Pads.',
+                action: () => {
+                  setSelectedTrackId('sb_drums');
+                  setDockOpen(true);
+                  setDockTab('pads');
+                },
               },
               {
                 done: (sandbox.tracks.find((t) => t.id === 'sb_chords')?.notes.length || 0) > 0 && dockTab === 'chords',
                 title: tr ? '3. Akor Ekle' : '3. Drop Chords',
-                desc: tr ? 'Chords kanalını seç, alttan akor ekle.' : 'Open 7-Chord Picker & drop chords.',
-                action: () => { setSelectedTrackId('sb_chords'); setDockOpen(true); setDockTab('chords'); },
+                desc: tr ? '7 Akor Seçici ile ölçülere akor bırak.' : 'Open 7-Chord Picker & drop chords onto bars.',
+                action: () => {
+                  setSelectedTrackId('sb_chords');
+                  setDockOpen(true);
+                  setDockTab('chords');
+                },
               },
               {
                 done: (sandbox.tracks.find((t) => t.id === 'sb_melody')?.notes.length || 0) > 0,
                 title: tr ? '4. Melodi Çiz / Kaydet' : '4. Draw / Record Melody',
-                desc: tr ? 'Melody kanalında notalar çiz veya Kaydet.' : 'Click MIDI Roll or Record with Piano.',
-                action: () => { setSelectedTrackId('sb_melody'); setDockOpen(true); setDockTab('keyboard'); },
+                desc: tr ? 'MIDI Roll üzerinde tıkla veya Piyano ile kaydet.' : 'Click MIDI Roll or Record live with Piano.',
+                action: () => {
+                  setSelectedTrackId('sb_melody');
+                  setDockOpen(true);
+                  setDockTab('keyboard');
+                },
               },
               {
                 done: false,
                 title: tr ? '5. Pro Stüdyoya Gönder' : '5. Send to Pro Studio',
-                desc: tr ? 'Miks ve dışa aktarım için gönder!' : 'Export into full Pro Studio tracks!',
-                action: () => void sendToProStudio(),
+                desc: tr ? 'Miks, vokal ve mastering için aktar!' : 'Export into full Pro Studio tracks!',
+                action: () => handleSendClick(),
               },
             ].map((s, idx) => (
               <button
                 key={idx}
                 onClick={s.action}
-                className={`p-2 rounded-md border text-left transition-all ${
+                className={`p-2 rounded-lg border text-left transition-all virgo-press ${
                   s.done
-                    ? 'bg-emerald-500/20 border-emerald-400/80 text-emerald-100'
-                    : 'bg-black/30 border-white/10 text-slate-200 hover:border-[var(--v-primary-yellow)]/60'
+                    ? 'bg-emerald-500/15 border-emerald-400/70 text-[var(--v-text)]'
+                    : 'bg-[var(--v-surface)] border-[var(--v-border)] text-[var(--v-text)] hover:border-[var(--v-primary-yellow)]/60'
                 }`}
               >
                 <div className="font-semibold flex items-center gap-1">
-                  <CheckCircle2 className={`w-3.5 h-3.5 shrink-0 ${s.done ? 'text-emerald-400' : 'text-slate-600'}`} />
+                  <CheckCircle2 className={`w-3.5 h-3.5 shrink-0 ${s.done ? 'text-emerald-400' : 'text-[var(--v-muted)]'}`} />
                   <span>{s.title}</span>
                 </div>
-                <div className="text-[10px] text-slate-400 mt-0.5">{s.desc}</div>
+                <div className="text-[10px] text-[var(--v-muted)] mt-0.5">{s.desc}</div>
               </button>
             ))}
           </div>
         </div>
       )}
 
-      {/* 2. Upper Mini-DAW Tracks Area (Click any track to open its MIDI / Drum Roll below!) */}
-      <div data-tour="jam-timeline" className="h-[28%] min-h-[145px] max-h-[260px] border-b border-[var(--v-border)] flex flex-col overflow-hidden shrink-0">
-        {/* Track Header Ruler */}
-        <div className="flex bg-black/30 border-b border-[var(--v-border)] text-[10px] font-mono text-[var(--v-muted)] shrink-0">
-          <div className="w-48 sm:w-56 lg:w-64 shrink-0 px-2.5 lg:px-3 py-1 border-r border-[var(--v-border)] flex items-center justify-between">
-            <span>{tr ? 'KANALLAR (Düzenlemek için tıkla)' : 'TRACKS (Click to open Roll)'}</span>
+      {/* 2. Upper Mini-DAW Track Lanes */}
+      <div
+        data-tour="jam-timeline"
+        className="h-[26%] min-h-[140px] max-h-[240px] border-b border-[var(--v-border)] flex flex-col overflow-hidden shrink-0"
+      >
+        <div className="flex bg-[var(--v-surface)] border-b border-[var(--v-border)] text-[10px] font-mono text-[var(--v-muted)] shrink-0">
+          <div className="w-52 sm:w-56 lg:w-64 shrink-0 px-3 py-1 border-r border-[var(--v-border)] flex items-center justify-between">
+            <span>{tr ? 'KANALLAR (Açmak için tıkla)' : 'TRACKS (Click to edit)'}</span>
             <button
               onClick={addSandboxTrack}
-              className="text-[var(--v-primary-green)] hover:text-white flex items-center gap-0.5 font-semibold"
+              className="text-[var(--v-primary-green)] hover:brightness-125 flex items-center gap-0.5 font-semibold"
               title={tr ? 'Yeni MIDI kanalı ekle' : 'Add a new MIDI track'}
             >
               <Plus className="w-3 h-3" /> {tr ? 'Ekle' : 'Add'}
@@ -990,15 +1416,20 @@ export const PlayModeView: React.FC = () => {
           </div>
           <div className="flex-1 grid" style={{ gridTemplateColumns: `repeat(${sandbox.bars}, minmax(0, 1fr))` }}>
             {Array.from({ length: sandbox.bars }).map((_, b) => (
-              <div key={b} className="px-2 py-1 border-r border-[var(--v-border)]/50 last:border-r-0">
+              <button
+                key={b}
+                onClick={() => setChordTargetBar(b)}
+                className={`px-2 py-1 text-left border-r border-[var(--v-border)]/50 last:border-r-0 transition-colors ${
+                  chordTargetBar === b ? 'text-[var(--v-primary-yellow)] font-bold bg-[var(--v-elevated)]/40' : 'hover:text-[var(--v-text)]'
+                }`}
+              >
                 {tr ? `Ölçü ${b + 1}` : `Bar ${b + 1}`}
-              </div>
+              </button>
             ))}
           </div>
         </div>
 
-        {/* Scrollable Track Rows */}
-        <div className="flex-1 overflow-y-auto divide-y divide-[var(--v-border)]/50">
+        <div className="flex-1 overflow-y-auto divide-y divide-[var(--v-border)]/45">
           {sandbox.tracks.map((trk) => {
             const isSel = trk.id === selectedTrack.id;
             return (
@@ -1006,15 +1437,24 @@ export const PlayModeView: React.FC = () => {
                 key={trk.id}
                 onClick={() => setSelectedTrackId(trk.id)}
                 className={`flex items-stretch cursor-pointer transition-colors ${
-                  isSel ? 'bg-[var(--v-elevated)]/80' : 'hover:bg-white/[0.03]'
+                  isSel ? 'bg-[var(--v-elevated)]/85' : 'hover:bg-[var(--v-surface)]/70'
                 }`}
               >
-                {/* Track Controls */}
-                <div className="w-48 sm:w-56 lg:w-64 shrink-0 px-2.5 py-1.5 border-r border-[var(--v-border)] flex items-center justify-between gap-1.5 relative">
-                  <div className="absolute left-0 top-0 bottom-0 w-1" style={{ backgroundColor: trk.color }} />
+                <div className="w-52 sm:w-56 lg:w-64 shrink-0 px-2.5 py-1.5 border-r border-[var(--v-border)] flex items-center justify-between gap-1.5 relative">
+                  <div
+                    className="absolute left-0 top-0 bottom-0 w-[3px]"
+                    style={{
+                      backgroundColor: trk.color,
+                      boxShadow: isSel ? `0 0 8px ${trk.color}` : 'none',
+                    }}
+                  />
                   <div className="min-w-0 pl-1.5 flex-1">
-                    <div className="text-xs font-semibold text-white truncate flex items-center gap-1.5">
-                      {trk.kind === 'drums' ? <Drum className="w-3 h-3 text-emerald-400 shrink-0" /> : <Music2 className="w-3 h-3 shrink-0" style={{ color: trk.color }} />}
+                    <div className="text-xs font-semibold text-[var(--v-text)] truncate flex items-center gap-1.5">
+                      {trk.kind === 'drums' ? (
+                        <Drum className="w-3 h-3 text-emerald-400 shrink-0" />
+                      ) : (
+                        <Music2 className="w-3 h-3 shrink-0" style={{ color: trk.color }} />
+                      )}
                       <span className="truncate">{trk.name}</span>
                     </div>
                     <select
@@ -1023,36 +1463,48 @@ export const PlayModeView: React.FC = () => {
                       onChange={(e) => {
                         const val = e.target.value;
                         updateTrack(trk.id, (t) =>
-                          t.kind === 'drums'
-                            ? { ...t, drumKit: val }
-                            : { ...t, instrument: val as SandboxInstrumentId }
+                          t.kind === 'drums' ? { ...t, drumKit: val } : { ...t, instrument: val as SandboxInstrumentId }
                         );
                         previewTrackSound(
-                          trk.kind === 'drums'
-                            ? { ...trk, drumKit: val }
-                            : { ...trk, instrument: val as SandboxInstrumentId }
+                          trk.kind === 'drums' ? { ...trk, drumKit: val } : { ...trk, instrument: val as SandboxInstrumentId }
                         );
                       }}
-                      title={tr ? 'Bu kanalın enstrümanını / davul setini değiştir' : 'Change instrument or drum kit for this track'}
-                      className="mt-0.5 text-[10px] text-slate-200 bg-black/35 border border-white/10 hover:border-[var(--v-primary-yellow)]/60 rounded px-1.5 py-0.5 focus:outline-none cursor-pointer max-w-[140px] truncate"
+                      title={tr ? 'Enstrüman veya davul setini değiştir' : 'Change instrument or drum kit'}
+                      className="mt-0.5 text-[10px] text-[var(--v-text)] bg-[var(--v-surface)] border border-[var(--v-border)] hover:border-[var(--v-primary-yellow)]/60 rounded px-1.5 py-0.5 focus:outline-none cursor-pointer max-w-[144px] truncate"
                     >
                       {trk.kind === 'drums'
-                        ? DRUM_KIT_OPTIONS.map((d) => <option key={d.id} value={d.id} style={{ background: '#111622' }}>{d.label}</option>)
-                        : SANDBOX_INSTRUMENTS.map((i) => <option key={i.id} value={i.id} style={{ background: '#111622' }}>{i.label}</option>)}
+                        ? DRUM_KIT_OPTIONS.map((d) => (
+                            <option key={d.id} value={d.id} style={{ background: 'var(--v-panel)', color: 'var(--v-text)' }}>
+                              {d.label}
+                            </option>
+                          ))
+                        : SANDBOX_INSTRUMENTS.map((i) => (
+                            <option key={i.id} value={i.id} style={{ background: 'var(--v-panel)', color: 'var(--v-text)' }}>
+                              {i.label}
+                            </option>
+                          ))}
                     </select>
                   </div>
 
                   <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
                     <button
                       onClick={() => updateTrack(trk.id, (t) => ({ ...t, mute: !t.mute }))}
-                      className={`w-5 h-5 rounded text-[9px] font-bold border ${trk.mute ? 'bg-amber-400 text-black border-amber-300' : 'border-[var(--v-border)] text-slate-400 hover:text-white'}`}
+                      className={`w-5 h-5 rounded text-[9px] font-bold border transition-all ${
+                        trk.mute
+                          ? 'bg-amber-400 text-black border-amber-300 shadow-[0_0_6px_rgba(251,191,36,0.4)]'
+                          : 'bg-[var(--v-surface)] border-[var(--v-border)] text-[var(--v-muted)] hover:text-[var(--v-text)]'
+                      }`}
                       title="Mute"
                     >
                       M
                     </button>
                     <button
                       onClick={() => updateTrack(trk.id, (t) => ({ ...t, solo: !t.solo }))}
-                      className={`w-5 h-5 rounded text-[9px] font-bold border ${trk.solo ? 'bg-sky-400 text-black border-sky-300' : 'border-[var(--v-border)] text-slate-400 hover:text-white'}`}
+                      className={`w-5 h-5 rounded text-[9px] font-bold border transition-all ${
+                        trk.solo
+                          ? 'bg-sky-400 text-black border-sky-300 shadow-[0_0_6px_rgba(56,189,248,0.4)]'
+                          : 'bg-[var(--v-surface)] border-[var(--v-border)] text-[var(--v-muted)] hover:text-[var(--v-text)]'
+                      }`}
                       title="Solo"
                     >
                       S
@@ -1060,7 +1512,7 @@ export const PlayModeView: React.FC = () => {
                     {sandbox.tracks.length > 1 && (
                       <button
                         onClick={() => deleteSandboxTrack(trk.id)}
-                        className="p-0.5 text-slate-500 hover:text-rose-400"
+                        className="p-0.5 text-[var(--v-muted)] hover:text-rose-400 transition-colors"
                         title={tr ? 'Kanalı sil' : 'Delete track'}
                       >
                         <Trash2 className="w-3 h-3" />
@@ -1069,32 +1521,31 @@ export const PlayModeView: React.FC = () => {
                   </div>
                 </div>
 
-                {/* Visual Multi-Bar Clip Preview */}
+                {/* Multi-Bar Clip Overview */}
                 <div className={`flex-1 relative h-11 overflow-hidden ${trk.mute ? 'opacity-35' : ''}`}>
-                  {/* Bar dividers */}
-                  <div className="absolute inset-0 grid pointer-events-none" style={{ gridTemplateColumns: `repeat(${sandbox.bars}, minmax(0, 1fr))` }}>
+                  <div
+                    className="absolute inset-0 grid pointer-events-none"
+                    style={{ gridTemplateColumns: `repeat(${sandbox.bars}, minmax(0, 1fr))` }}
+                  >
                     {Array.from({ length: sandbox.bars }).map((_, b) => (
-                      <div key={b} className="border-r border-white/5 last:border-r-0" />
+                      <div key={b} className="border-r border-[var(--v-border)]/35 last:border-r-0" />
                     ))}
                   </div>
 
-                  {/* Mini MIDI note bars or drum ticks */}
                   {trk.kind === 'drums' ? (
                     <div className="absolute inset-x-1 inset-y-1.5 flex items-center gap-[1px]">
                       {Array.from({ length: totalSteps }).map((_, s) => {
-                        const hit = trk.drumGrid[0]?.[s] || trk.drumGrid[1]?.[s] || trk.drumGrid[2]?.[s] || trk.drumGrid[3]?.[s];
+                        const hit =
+                          trk.drumGrid[0]?.[s] || trk.drumGrid[1]?.[s] || trk.drumGrid[2]?.[s] || trk.drumGrid[3]?.[s];
                         return (
-                          <div
-                            key={s}
-                            className="flex-1 h-full flex items-center"
-                          >
+                          <div key={s} className="flex-1 h-full flex items-center">
                             {hit && <div className="w-full h-3 rounded-[1px]" style={{ backgroundColor: trk.color }} />}
                           </div>
                         );
                       })}
                     </div>
                   ) : (
-                    <div className="absolute inset-1 rounded bg-white/[0.03] border border-white/5 overflow-hidden">
+                    <div className="absolute inset-1 rounded bg-[var(--v-surface)]/55 border border-[var(--v-border)]/45 overflow-hidden">
                       {trk.notes.map((n) => {
                         const leftPct = (n.step / totalSteps) * 100;
                         const widthPct = Math.max(1.2, (n.durationSteps / totalSteps) * 100);
@@ -1115,10 +1566,9 @@ export const PlayModeView: React.FC = () => {
                     </div>
                   )}
 
-                  {/* Live Playhead */}
                   {playing && globalStep >= 0 && (
                     <div
-                      className="absolute top-0 bottom-0 w-0.5 bg-[var(--v-primary-yellow)] pointer-events-none z-10"
+                      className="absolute top-0 bottom-0 w-0.5 bg-[var(--v-primary-yellow)] pointer-events-none z-10 shadow-[0_0_8px_var(--v-primary-yellow)]"
                       style={{ left: `${(globalStep / totalSteps) * 100}%` }}
                     />
                   )}
@@ -1131,27 +1581,23 @@ export const PlayModeView: React.FC = () => {
 
       {/* 3. Center Active Track MIDI Roll / Drum Roll */}
       <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
-        {/* Roll Toolbar */}
-        <div className="virgo-panel border-b border-[var(--v-border)] px-4 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
+        <div className="virgo-panel border-b border-[var(--v-border)] px-3.5 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
           <div className="flex items-center gap-2 flex-wrap">
             <span className="font-bold flex items-center gap-1.5" style={{ color: selectedTrack.color }}>
               {selectedTrack.kind === 'drums' ? <Drum className="w-3.5 h-3.5" /> : <Music2 className="w-3.5 h-3.5" />}
               {selectedTrack.name}
             </span>
 
-            {/* Prominent Instrument / Drum Kit Picker + Sound Test + Volume */}
-            <div className="flex items-center gap-1.5 bg-black/30 px-2 py-0.5 rounded border border-[var(--v-border)]">
+            <div className="flex items-center gap-1.5 bg-[var(--v-surface)] px-2 py-0.5 rounded-lg border border-[var(--v-border)]">
               <span className="text-[10px] font-semibold uppercase tracking-wide text-[var(--v-primary-yellow)]">
-                {selectedTrack.kind === 'drums' ? (tr ? 'Davul Seti:' : 'Drum Kit:') : tr ? 'Enstrüman:' : 'Instrument:'}
+                {selectedTrack.kind === 'drums' ? (tr ? 'Davul:' : 'Kit:') : tr ? 'Ses:' : 'Sound:'}
               </span>
               <select
                 value={selectedTrack.kind === 'drums' ? selectedTrack.drumKit : selectedTrack.instrument}
                 onChange={(e) => {
                   const val = e.target.value;
                   updateTrack(selectedTrack.id, (t) =>
-                    t.kind === 'drums'
-                      ? { ...t, drumKit: val }
-                      : { ...t, instrument: val as SandboxInstrumentId }
+                    t.kind === 'drums' ? { ...t, drumKit: val } : { ...t, instrument: val as SandboxInstrumentId }
                   );
                   previewTrackSound(
                     selectedTrack.kind === 'drums'
@@ -1159,16 +1605,24 @@ export const PlayModeView: React.FC = () => {
                       : { ...selectedTrack, instrument: val as SandboxInstrumentId }
                   );
                 }}
-                className="bg-transparent text-white font-semibold text-[11px] focus:outline-none cursor-pointer max-w-[165px]"
+                className="bg-transparent text-[var(--v-text)] font-semibold text-[11px] focus:outline-none cursor-pointer max-w-[165px]"
               >
                 {selectedTrack.kind === 'drums'
-                  ? DRUM_KIT_OPTIONS.map((d) => <option key={d.id} value={d.id} style={{ background: '#111622' }}>{d.label}</option>)
-                  : SANDBOX_INSTRUMENTS.map((i) => <option key={i.id} value={i.id} style={{ background: '#111622' }}>{i.label}</option>)}
+                  ? DRUM_KIT_OPTIONS.map((d) => (
+                      <option key={d.id} value={d.id} style={{ background: 'var(--v-panel)', color: 'var(--v-text)' }}>
+                        {d.label}
+                      </option>
+                    ))
+                  : SANDBOX_INSTRUMENTS.map((i) => (
+                      <option key={i.id} value={i.id} style={{ background: 'var(--v-panel)', color: 'var(--v-text)' }}>
+                        {i.label}
+                      </option>
+                    ))}
               </select>
               <button
                 onClick={() => previewTrackSound(selectedTrack)}
-                className="px-1.5 py-0.5 rounded bg-[var(--v-elevated)] hover:brightness-125 text-[var(--v-primary-green)] text-[10px] font-semibold flex items-center gap-0.5"
-                title={tr ? 'Seçili enstrümanın sesini dinle' : 'Preview this instrument sound'}
+                className="px-1.5 py-0.5 rounded bg-[var(--v-elevated)] hover:brightness-110 text-[var(--v-primary-green)] text-[10px] font-semibold flex items-center gap-0.5 virgo-press"
+                title={tr ? 'Seçili enstrümanın sesini dinle' : 'Preview this sound'}
               >
                 <Volume2 className="w-3 h-3" /> {tr ? 'Dinle' : 'Test'}
               </button>
@@ -1179,30 +1633,40 @@ export const PlayModeView: React.FC = () => {
                 step={0.02}
                 value={selectedTrack.volume}
                 onChange={(e) => updateTrack(selectedTrack.id, (t) => ({ ...t, volume: Number(e.target.value) }), false)}
-                className="w-14 h-1 hidden sm:block"
+                className="studio-fader w-14 hidden sm:block"
                 title={`${tr ? 'Kanal Sesi' : 'Track Volume'}: ${Math.round(selectedTrack.volume * 100)}%`}
               />
             </div>
 
             {selectedTrack.kind === 'midi' && (
               <>
-                <div className="flex items-center gap-0.5 bg-black/25 p-0.5 rounded border border-[var(--v-border)]">
+                <div className="flex items-center gap-0.5 bg-[var(--v-surface)] p-0.5 rounded-lg border border-[var(--v-border)]">
                   <button
                     onClick={() => setScaleNotesOnly(true)}
-                    className={`px-2 py-0.5 rounded text-[11px] ${scaleNotesOnly ? 'bg-[var(--v-elevated)] text-[var(--v-primary-green)] font-semibold' : 'text-[var(--v-muted)] hover:text-white'}`}
+                    className={`px-2 py-0.5 rounded text-[11px] transition-colors ${
+                      scaleNotesOnly
+                        ? 'bg-[var(--v-elevated)] text-[var(--v-primary-green)] font-semibold'
+                        : 'text-[var(--v-muted)] hover:text-[var(--v-text)]'
+                    }`}
                   >
-                    {tr ? 'Sadece Gam Notaları' : 'Scale Notes Only'}
+                    {tr ? 'Gam Notaları' : 'Scale Lock'}
                   </button>
                   <button
                     onClick={() => setScaleNotesOnly(false)}
-                    className={`px-2 py-0.5 rounded text-[11px] ${!scaleNotesOnly ? 'bg-[var(--v-elevated)] text-[var(--v-primary-yellow)] font-semibold' : 'text-[var(--v-muted)] hover:text-white'}`}
+                    className={`px-2 py-0.5 rounded text-[11px] transition-colors ${
+                      !scaleNotesOnly
+                        ? 'bg-[var(--v-elevated)] text-[var(--v-primary-yellow)] font-semibold'
+                        : 'text-[var(--v-muted)] hover:text-[var(--v-text)]'
+                    }`}
                   >
-                    {tr ? 'Tüm 12 Nota' : 'All 12 Notes'}
+                    {tr ? '12 Nota' : 'Chromatic'}
                   </button>
                 </div>
 
                 <div className="flex items-center gap-1">
-                  <span className="text-[11px] text-[var(--v-muted)] inline-flex items-center">Snap <HelpTip topicId="piano-roll-snap" /></span>
+                  <span className="text-[11px] text-[var(--v-muted)] inline-flex items-center">
+                    Snap <HelpTip topicId="piano-roll-snap" />
+                  </span>
                   {([4, 2, 1] as const).map((q) => (
                     <button
                       key={q}
@@ -1238,23 +1702,14 @@ export const PlayModeView: React.FC = () => {
             )}
           </div>
 
-          <div className="flex items-center gap-2">
-            <span className="text-[10.5px] text-[var(--v-muted)] hidden md:inline">
-              {selectedTrack.kind === 'midi'
-                ? tr
-                  ? 'Tıkla: Nota çiz/sil · Sağ kenardan çek: Uzat'
-                  : 'Click: Draw / Erase note · Drag right edge: Resize'
-                : tr
-                ? 'Tıkla: Davul vuruşu ekle/kaldır'
-                : 'Click cells to toggle drum hits across all bars'}
-            </span>
+          <div className="flex items-center gap-1.5">
             <button
               onClick={handleUndo}
               disabled={historyCounts.undo === 0}
               className="studio-btn py-0.5 text-[11px] disabled:opacity-35"
               title={tr ? 'Geri Al (Ctrl+Z)' : 'Undo (Ctrl+Z)'}
             >
-              <Undo2 className="w-3 h-3" /> {tr ? 'Geri Al' : 'Undo'}
+              <Undo2 className="w-3 h-3" /> {tr ? 'Geri' : 'Undo'}
             </button>
             <button
               onClick={handleRedo}
@@ -1279,19 +1734,19 @@ export const PlayModeView: React.FC = () => {
               max={72}
               value={Math.min(72, effectiveStepW)}
               onChange={(e) => setStepWidthPx(Number(e.target.value))}
-              className="w-16"
+              className="studio-fader w-16"
               title={tr ? 'Yatay Yakınlaştırma (Ctrl + Tekerlek)' : 'Horizontal Zoom (Ctrl + Scroll)'}
             />
           </div>
         </div>
 
         {/* Scrollable Roll Canvas */}
-        <div ref={rollScrollRef} className="flex-1 overflow-auto relative bg-[#0a0d14]">
+        <div ref={rollScrollRef} className="flex-1 overflow-auto relative virgo-canvas">
           {selectedTrack.kind === 'midi' ? (
             <div className="flex min-w-max">
               {/* Left Sticky Piano Keys */}
-              <div className="w-16 shrink-0 sticky left-0 z-20 bg-[#10141e] border-r border-[var(--v-border)]">
-                <div className="h-6 border-b border-[var(--v-border)] bg-[#0d1018]" />
+              <div className="w-16 shrink-0 sticky left-0 z-20 virgo-panel border-r border-[var(--v-border)]">
+                <div className="h-6 border-b border-[var(--v-border)] bg-[var(--v-surface)]" />
                 {pitchRows.map((p) => {
                   const black = isBlackKey(p);
                   const root = isRootPitch(p, sandbox.key);
@@ -1301,16 +1756,16 @@ export const PlayModeView: React.FC = () => {
                       key={p}
                       onMouseDown={() => void jamEngine.playInstrumentNote(selectedTrack.instrument, p, undefined, 0.4, 0.3)}
                       style={{ height: ROW_H }}
-                      className={`w-full px-2 flex items-center justify-between text-[10px] font-mono border-b border-[#1c2333] active:bg-[var(--v-primary-yellow)] active:text-black ${
+                      className={`w-full px-2 flex items-center justify-between text-[10px] font-mono border-b border-[var(--v-border-soft)] active:bg-[var(--v-primary-yellow)] active:text-black transition-colors ${
                         root
-                          ? 'bg-emerald-950/80 text-[var(--v-primary-green)] font-bold'
+                          ? 'bg-emerald-500/20 text-[var(--v-primary-green)] font-bold'
                           : black
-                          ? 'bg-[#0b0d13] text-slate-500'
-                          : 'bg-[#171d2c] text-slate-200'
+                          ? 'bg-[var(--v-bg)] text-[var(--v-muted)]'
+                          : 'bg-[var(--v-surface)] text-[var(--v-text)]'
                       }`}
                     >
                       <span>{midiToNoteName(p)}</span>
-                      {inScale && <span className={`w-1.5 h-1.5 rounded-full ${root ? 'bg-emerald-400' : 'bg-sky-400/60'}`} />}
+                      {inScale && <span className={`w-1.5 h-1.5 rounded-full ${root ? 'bg-emerald-400' : 'bg-sky-400/65'}`} />}
                     </button>
                   );
                 })}
@@ -1318,13 +1773,12 @@ export const PlayModeView: React.FC = () => {
 
               {/* Right Multi-Bar MIDI Grid */}
               <div className="flex flex-col" style={{ width: gridWidth }}>
-                {/* Bar Ruler */}
-                <div className="h-6 sticky top-0 z-10 bg-[#0d1018] border-b border-[var(--v-border)] relative flex">
+                <div className="h-6 sticky top-0 z-10 virgo-panel border-b border-[var(--v-border)] relative flex">
                   {Array.from({ length: sandbox.bars }).map((_, b) => (
                     <div
                       key={b}
                       style={{ width: 16 * effectiveStepW }}
-                      className="h-full border-r border-slate-600/60 px-2 flex items-center text-[10px] font-mono text-slate-300"
+                      className="h-full border-r border-[var(--v-border)] px-2 flex items-center text-[10px] font-mono text-[var(--v-muted)]"
                     >
                       {tr ? `Ölçü ${b + 1}` : `Bar ${b + 1}`}
                     </div>
@@ -1337,27 +1791,25 @@ export const PlayModeView: React.FC = () => {
                   )}
                 </div>
 
-                {/* Clickable Note Grid */}
                 <div
                   onClick={handleRollClick}
                   className="relative cursor-crosshair select-none"
                   style={{ width: gridWidth, height: pitchRows.length * ROW_H }}
                 >
-                  {/* Row Backgrounds */}
                   {pitchRows.map((p, idx) => {
                     const root = isRootPitch(p, sandbox.key);
                     const inScale = isPitchInScale(p, sandbox.key, sandbox.scale);
-                    const bg = root ? '#112624' : inScale ? '#121826' : '#0a0c12';
                     return (
                       <div
                         key={p}
-                        className="absolute left-0 right-0 border-b border-[#1b2232]"
-                        style={{ top: idx * ROW_H, height: ROW_H, backgroundColor: bg }}
+                        className={`absolute left-0 right-0 border-b border-[var(--v-border-soft)] ${
+                          root ? 'bg-emerald-500/[0.08]' : inScale ? 'bg-[var(--v-surface)]/30' : 'bg-transparent'
+                        }`}
+                        style={{ top: idx * ROW_H, height: ROW_H }}
                       />
                     );
                   })}
 
-                  {/* Vertical Grid Lines */}
                   {Array.from({ length: totalSteps }).map((_, s) => {
                     const isBar = s % 16 === 0;
                     const isBeat = s % 4 === 0;
@@ -1368,16 +1820,15 @@ export const PlayModeView: React.FC = () => {
                         style={{
                           left: s * effectiveStepW,
                           borderLeft: isBar
-                            ? '1px solid rgba(148,163,184,0.45)'
+                            ? '1px solid rgba(148,163,184,0.38)'
                             : isBeat
-                            ? '1px solid rgba(71,85,105,0.3)'
-                            : '1px solid rgba(51,65,85,0.14)',
+                            ? '1px solid rgba(100,116,139,0.24)'
+                            : '1px solid rgba(100,116,139,0.1)',
                         }}
                       />
                     );
                   })}
 
-                  {/* Rendered MIDI Notes */}
                   {selectedTrack.notes.map((n) => {
                     const rowIdx = pitchRows.indexOf(n.pitch);
                     if (rowIdx < 0) return null;
@@ -1386,6 +1837,7 @@ export const PlayModeView: React.FC = () => {
                         key={n.id}
                         onClick={(e) => {
                           e.stopPropagation();
+                          if (justResizedRef.current) return;
                           updateTrack(selectedTrack.id, (t) => ({ ...t, notes: t.notes.filter((x) => x.id !== n.id) }));
                         }}
                         onContextMenu={(e) => {
@@ -1393,7 +1845,7 @@ export const PlayModeView: React.FC = () => {
                           e.stopPropagation();
                           updateTrack(selectedTrack.id, (t) => ({ ...t, notes: t.notes.filter((x) => x.id !== n.id) }));
                         }}
-                        className="absolute rounded-sm border border-white/50 flex items-center justify-between px-1 text-[9.5px] font-mono text-black font-bold group cursor-pointer"
+                        className="absolute rounded-[4px] border border-white/55 flex items-center justify-between px-1 text-[9.5px] font-mono text-black font-bold group cursor-pointer shadow-sm hover:brightness-110 transition-all"
                         style={{
                           left: n.step * effectiveStepW + 1,
                           top: rowIdx * ROW_H + 1,
@@ -1407,16 +1859,15 @@ export const PlayModeView: React.FC = () => {
                         <div
                           onMouseDown={(e) => handleNoteResize(e, n)}
                           onClick={(e) => e.stopPropagation()}
-                          className="w-2 h-full cursor-ew-resize bg-black/25 opacity-0 group-hover:opacity-100 rounded-r-sm shrink-0"
+                          className="w-2.5 h-full cursor-ew-resize bg-black/25 opacity-0 group-hover:opacity-100 rounded-r-[3px] shrink-0"
                         />
                       </div>
                     );
                   })}
 
-                  {/* Live Playhead */}
                   {playing && globalStep >= 0 && (
                     <div
-                      className="absolute top-0 bottom-0 w-0.5 bg-[var(--v-primary-yellow)] pointer-events-none z-10"
+                      className="absolute top-0 bottom-0 w-0.5 bg-[var(--v-primary-yellow)] pointer-events-none z-10 shadow-[0_0_8px_var(--v-primary-yellow)]"
                       style={{ left: globalStep * effectiveStepW }}
                     />
                   )}
@@ -1425,7 +1876,7 @@ export const PlayModeView: React.FC = () => {
             </div>
           ) : (
             /* Multi-Bar Drum Roll */
-            <div className="p-4 min-w-max space-y-2">
+            <div className="p-4 min-w-max space-y-2.5">
               <div className="flex items-center gap-2">
                 <span className="w-16 shrink-0" />
                 <div className="flex" style={{ width: gridWidth }}>
@@ -1433,23 +1884,23 @@ export const PlayModeView: React.FC = () => {
                     <div
                       key={b}
                       style={{ width: 16 * effectiveStepW }}
-                      className="text-[10px] font-mono text-[var(--v-primary-yellow)] font-bold pl-1 border-l border-slate-600/60"
+                      className="text-[10px] font-mono text-[var(--v-primary-yellow)] font-bold pl-1 border-l border-[var(--v-border)]"
                     >
                       {tr ? `Ölçü ${b + 1}` : `Bar ${b + 1}`}
                     </div>
                   ))}
                 </div>
               </div>
-              {(
-                [
-                  { label: 'Kick', color: '#4ade80' },
-                  { label: 'Snare', color: '#facc15' },
-                  { label: 'Hi-Hat', color: '#38bdf8' },
-                  { label: 'Clap', color: '#f472b6' },
-                ]
-              ).map((row, laneIdx) => (
+              {[
+                { label: 'Kick', color: '#4ade80' },
+                { label: 'Snare', color: '#facc15' },
+                { label: 'Hi-Hat', color: '#38bdf8' },
+                { label: 'Clap', color: '#f472b6' },
+              ].map((row, laneIdx) => (
                 <div key={row.label} className="flex items-center gap-2">
-                  <span className="w-16 text-xs font-mono text-slate-300 text-right shrink-0">{row.label}</span>
+                  <span className="w-16 text-xs font-mono text-[var(--v-text)] text-right shrink-0 font-semibold">
+                    {row.label}
+                  </span>
                   <div className="flex gap-[2px]" style={{ width: gridWidth }}>
                     {Array.from({ length: totalSteps }).map((_, s) => {
                       const on = Boolean(selectedTrack.drumGrid[laneIdx]?.[s]);
@@ -1462,10 +1913,22 @@ export const PlayModeView: React.FC = () => {
                           onClick={() => toggleDrumCell(laneIdx, s)}
                           style={{
                             width: Math.max(12, effectiveStepW - 2),
-                            backgroundColor: on ? row.color : isBeat ? 'rgba(255,255,255,0.05)' : 'rgba(14,18,28,0.9)',
-                            borderColor: isNow ? '#ffffff' : on ? '#ffffff88' : isBar ? '#64748b' : '#1e293b',
+                            backgroundColor: on
+                              ? row.color
+                              : isBeat
+                              ? 'var(--v-elevated)'
+                              : 'var(--v-surface)',
+                            borderColor: isNow
+                              ? '#ffffff'
+                              : on
+                              ? '#ffffff88'
+                              : isBar
+                              ? 'var(--v-primary-yellow)'
+                              : 'var(--v-border)',
                           }}
-                          className="h-9 rounded-sm border transition-all shrink-0"
+                          className={`h-9 rounded-[4px] border transition-all shrink-0 virgo-press ${
+                            isNow && on ? 'scale-y-105 shadow-[0_0_10px_rgba(255,255,255,0.45)]' : ''
+                          }`}
                         />
                       );
                     })}
@@ -1477,25 +1940,48 @@ export const PlayModeView: React.FC = () => {
         </div>
       </div>
 
-      {/* 4. Collapsible Bottom Dock: Live Piano Keyboard & 7-Chord Picker */}
-      <div className="virgo-panel border-t border-[var(--v-border)] shrink-0">
-        <div className="px-4 py-1.5 flex items-center justify-between gap-2 bg-black/25 border-b border-[var(--v-border)]/70 text-xs">
-          <div className="flex items-center gap-1.5">
+      {/* 4. Collapsible 3-Tab Groovebox Performance Dock (Piano | 7-Chord Picker | Live Drum Pads) */}
+      <div className="virgo-panel border-t border-[var(--v-border)] shrink-0" data-tour="jam-pads">
+        <div className="px-3.5 py-1.5 flex items-center justify-between gap-2 bg-[var(--v-surface)] border-b border-[var(--v-border)]/70 text-xs">
+          <div className="flex items-center gap-1">
             <button
-              onClick={() => { setDockTab('keyboard'); setDockOpen(true); }}
-              className={`px-2.5 py-1 rounded text-xs font-semibold flex items-center gap-1.5 ${
-                dockOpen && dockTab === 'keyboard' ? 'bg-[var(--v-elevated)] text-[var(--v-primary-yellow)]' : 'text-[var(--v-muted)] hover:text-white'
+              onClick={() => {
+                setDockTab('keyboard');
+                setDockOpen(true);
+              }}
+              className={`px-2.5 py-1 rounded-md text-xs font-semibold flex items-center gap-1.5 transition-all virgo-press ${
+                dockOpen && dockTab === 'keyboard'
+                  ? 'bg-[var(--v-elevated)] text-[var(--v-primary-yellow)] shadow-sm'
+                  : 'text-[var(--v-muted)] hover:text-[var(--v-text)]'
               }`}
             >
-              <Piano className="w-3.5 h-3.5" /> {tr ? 'Canlı Piyano Klavyesi' : 'Live Piano Keyboard'}
+              <Piano className="w-3.5 h-3.5" /> {tr ? 'Canlı Piyano' : 'Live Piano'}
             </button>
             <button
-              onClick={() => { setDockTab('chords'); setDockOpen(true); }}
-              className={`px-2.5 py-1 rounded text-xs font-semibold flex items-center gap-1.5 ${
-                dockOpen && dockTab === 'chords' ? 'bg-[var(--v-elevated)] text-[var(--v-primary-yellow)]' : 'text-[var(--v-muted)] hover:text-white'
+              onClick={() => {
+                setDockTab('chords');
+                setDockOpen(true);
+              }}
+              className={`px-2.5 py-1 rounded-md text-xs font-semibold flex items-center gap-1.5 transition-all virgo-press ${
+                dockOpen && dockTab === 'chords'
+                  ? 'bg-[var(--v-elevated)] text-[var(--v-primary-yellow)] shadow-sm'
+                  : 'text-[var(--v-muted)] hover:text-[var(--v-text)]'
               }`}
             >
-              <Music2 className="w-3.5 h-3.5" /> {tr ? '7 Akor Seçici (Roll\'a Ekle)' : '7-Chord Picker (Drop into Roll)'}
+              <Music2 className="w-3.5 h-3.5" /> {tr ? '7 Akor Seçici' : '7-Chord Picker'}
+            </button>
+            <button
+              onClick={() => {
+                setDockTab('pads');
+                setDockOpen(true);
+              }}
+              className={`px-2.5 py-1 rounded-md text-xs font-semibold flex items-center gap-1.5 transition-all virgo-press ${
+                dockOpen && dockTab === 'pads'
+                  ? 'bg-[var(--v-elevated)] text-[var(--v-primary-green)] shadow-sm'
+                  : 'text-[var(--v-muted)] hover:text-[var(--v-text)]'
+              }`}
+            >
+              <Grid2x2 className="w-3.5 h-3.5" /> {tr ? 'Davul Pedleri (1–8)' : 'Drum Pads (1–8)'}
             </button>
           </div>
 
@@ -1503,9 +1989,13 @@ export const PlayModeView: React.FC = () => {
             {dockOpen && dockTab === 'keyboard' && (
               <div className="flex items-center gap-1 text-[11px]">
                 <span className="text-[var(--v-muted)]">{tr ? 'Oktav' : 'Oct'}:</span>
-                <button onClick={() => setPianoOctave((o) => Math.max(2, o - 1))} className="studio-btn py-0 px-1.5">-</button>
-                <span className="font-mono text-[var(--v-primary-yellow)]">C{pianoOctave}</span>
-                <button onClick={() => setPianoOctave((o) => Math.min(6, o + 1))} className="studio-btn py-0 px-1.5">+</button>
+                <button onClick={() => setPianoOctave((o) => Math.max(2, o - 1))} className="studio-btn py-0 px-1.5">
+                  -
+                </button>
+                <span className="font-mono text-[var(--v-primary-yellow)] font-bold">C{pianoOctave}</span>
+                <button onClick={() => setPianoOctave((o) => Math.min(6, o + 1))} className="studio-btn py-0 px-1.5">
+                  +
+                </button>
               </div>
             )}
             {dockOpen && dockTab === 'chords' && (
@@ -1515,14 +2005,27 @@ export const PlayModeView: React.FC = () => {
                   <button
                     key={b}
                     onClick={() => setChordTargetBar(b)}
-                    className={`px-1.5 py-0.5 rounded font-mono text-[10px] ${
-                      chordTargetBar === b ? 'bg-[var(--v-elevated)] text-[var(--v-primary-yellow)] font-bold' : 'text-slate-400 hover:text-white'
+                    className={`px-1.5 py-0.5 rounded font-mono text-[10px] transition-colors ${
+                      chordTargetBar === b
+                        ? 'bg-[var(--v-elevated)] text-[var(--v-primary-yellow)] font-bold'
+                        : 'text-[var(--v-muted)] hover:text-[var(--v-text)]'
                     }`}
                   >
                     {b + 1}
                   </button>
                 ))}
               </div>
+            )}
+            {dockOpen && dockTab === 'pads' && (
+              <span className="text-[10.5px] font-mono text-[var(--v-muted)] hidden sm:inline">
+                {recording
+                  ? tr
+                    ? 'KAYIT AÇIK: Pedlere basarak canlı ritim yaz!'
+                    : 'REC ON: Tap pads or keys 1–8 to record hits live!'
+                  : tr
+                  ? 'Klavye 1–8 tuşlarıyla veya tıklayarak çal'
+                  : 'Tap pads or press keys 1–8 to jam'}
+              </span>
             )}
             <button
               onClick={() => setDockOpen((v) => !v)}
@@ -1536,7 +2039,7 @@ export const PlayModeView: React.FC = () => {
 
         {dockOpen && dockTab === 'keyboard' && (
           <div className="p-2.5">
-            <div className="relative h-28 select-none flex rounded-md overflow-hidden border border-[var(--v-border)] bg-[#090c12]">
+            <div className="relative h-28 select-none flex rounded-lg overflow-hidden border border-[var(--v-border)] bg-[#090c12]">
               {whitePitches.map((p) => {
                 const inScale = isPitchInScale(p, sandbox.key, sandbox.scale);
                 const root = isRootPitch(p, sandbox.key);
@@ -1552,9 +2055,9 @@ export const PlayModeView: React.FC = () => {
                   <div key={p} className="relative flex-1 h-full">
                     <button
                       onMouseDown={() => playOrRecordNote(p, 112)}
-                      className={`w-full h-full border-r border-slate-700/60 flex flex-col justify-end items-center pb-1.5 gap-0.5 transition-colors ${
+                      className={`w-full h-full border-r border-slate-700/60 flex flex-col justify-end items-center pb-1.5 gap-0.5 transition-all ${
                         lit
-                          ? 'bg-[var(--v-primary-yellow)] text-black'
+                          ? 'bg-[var(--v-primary-yellow)] text-black scale-y-[0.98]'
                           : root
                           ? 'bg-emerald-200 text-black hover:bg-emerald-100'
                           : inScale
@@ -1573,15 +2076,16 @@ export const PlayModeView: React.FC = () => {
                           e.stopPropagation();
                           playOrRecordNote(bp, 112);
                         }}
-                        className={`absolute top-0 -right-[32%] w-[64%] h-[58%] z-20 rounded-b border border-black flex flex-col justify-end items-center pb-1 shadow-lg ${
+                        className={`absolute top-0 right-[-30%] w-[60%] h-[62%] z-20 rounded-b-[4px] border border-black/80 flex flex-col justify-end items-center pb-1 transition-all shadow-md ${
                           bLit
-                            ? 'bg-[var(--v-primary-green)] text-black'
+                            ? 'bg-[var(--v-primary-yellow)] text-black'
                             : bInScale
-                            ? 'bg-slate-900 text-sky-300 border-sky-400/60'
-                            : 'bg-[#090b10] text-slate-600'
+                            ? 'bg-slate-800 text-white hover:bg-slate-700'
+                            : 'bg-slate-950 text-slate-500 hover:bg-slate-900'
                         }`}
                       >
-                        {bKeyLbl && <span className="text-[8px] font-mono">{bKeyLbl}</span>}
+                        {bInScale && <span className="w-1 h-1 rounded-full bg-sky-400 mb-0.5" />}
+                        {bKeyLbl && <span className="text-[8px] font-mono opacity-80">{bKeyLbl}</span>}
                       </button>
                     )}
                   </div>
@@ -1592,23 +2096,63 @@ export const PlayModeView: React.FC = () => {
         )}
 
         {dockOpen && dockTab === 'chords' && (
-          <div data-tour="jam-pads" className="p-2.5 grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
-            {diatonicChords.map((ch) => (
+          <div className="p-2.5 grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
+            {diatonicChords.map((ch, idx) => (
               <button
-                key={ch.degreeIndex}
-                onClick={() => dropChordIntoRoll(ch.degreeIndex)}
-                className="p-2.5 rounded-lg virgo-bg border border-[var(--v-border)] hover:border-[var(--v-primary-yellow)] text-left transition-all"
+                key={ch.roman}
+                onClick={() => dropChordIntoRoll(idx)}
+                className="p-2.5 rounded-xl bg-[var(--v-surface)] border border-[var(--v-border)] hover:border-[var(--v-primary-green)] hover:bg-[var(--v-elevated)] transition-all text-left flex flex-col justify-between gap-1.5 virgo-press group"
               >
-                <div className="flex items-center justify-between text-[10px] font-mono">
-                  <span className="text-[var(--v-primary-green)] font-bold">{ch.roman}</span>
-                  <span className="text-[var(--v-muted)]">
-                    {ch.pitches.map((p) => midiToNoteName(p).replace(/\d/, '')).join('-')}
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-mono font-bold text-[var(--v-primary-yellow)]">{ch.roman}</span>
+                  <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-[var(--v-elevated)] text-[var(--v-muted)] group-hover:text-[var(--v-primary-green)]">
+                    {tr ? `Ölçü ${chordTargetBar + 1}` : `→ Bar ${chordTargetBar + 1}`}
                   </span>
                 </div>
-                <div className="text-sm font-bold text-white mt-0.5">{ch.name}</div>
-                <div className="text-[10px] text-[var(--v-muted)] truncate">{tr ? ch.feelTr : ch.feelEn}</div>
+                <div className="text-sm font-bold text-[var(--v-text)]">{ch.name}</div>
+                <div className="text-[10px] font-mono text-[var(--v-muted)] truncate">
+                  {ch.pitches.map((p) => midiToNoteName(p)).join(' · ')}
+                </div>
               </button>
             ))}
+          </div>
+        )}
+
+        {dockOpen && dockTab === 'pads' && (
+          <div className="p-2.5 grid grid-cols-4 lg:grid-cols-8 gap-2">
+            {DRUM_PADS.map((pad) => {
+              const isLit = activePadId === pad.id;
+              return (
+                <button
+                  key={pad.id}
+                  onMouseDown={() => hitDrumPad(pad)}
+                  style={{
+                    borderColor: isLit ? pad.color : undefined,
+                    boxShadow: isLit ? `0 0 18px ${pad.color}66` : undefined,
+                  }}
+                  className={`h-24 rounded-xl border border-[var(--v-border)] bg-[var(--v-surface)] hover:bg-[var(--v-elevated)] p-2.5 flex flex-col justify-between items-start transition-all virgo-press ${
+                    isLit ? 'virgo-pad-lit' : ''
+                  }`}
+                >
+                  <div className="w-full flex items-center justify-between">
+                    <span
+                      className="w-2.5 h-2.5 rounded-full"
+                      style={{
+                        backgroundColor: pad.color,
+                        boxShadow: `0 0 8px ${pad.color}99`,
+                      }}
+                    />
+                    <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[var(--v-elevated)] text-[var(--v-muted)]">
+                      {pad.key}
+                    </span>
+                  </div>
+                  <div className="text-left">
+                    <div className="text-xs font-bold text-[var(--v-text)]">{tr ? pad.labelTr : pad.label}</div>
+                    <div className="text-[9.5px] font-mono text-[var(--v-muted)] uppercase">{pad.drumKey}</div>
+                  </div>
+                </button>
+              );
+            })}
           </div>
         )}
       </div>

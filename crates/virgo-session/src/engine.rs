@@ -908,6 +908,12 @@ impl Session {
                 Ok(self.make_response("Listed version history", json!({ "entries": entries })))
             }
             "history.restore" => {
+                if self.active_tx.is_some() {
+                    return Err(CommandError::new(
+                        ErrorCode::TransactionActive,
+                        "Cannot restore history snapshot while a transaction is open",
+                    ));
+                }
                 let entry_id = req
                     .params
                     .get("entry_id")

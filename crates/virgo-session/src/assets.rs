@@ -495,8 +495,9 @@ pub fn import_voicebank_zip_bytes(
     }
     fs::create_dir_all(&dst_dir).map_err(|e| e.to_string())?;
 
+    let mut total_written: u64 = 0;
     for i in 0..zip.len() {
-        let mut entry = zip.by_index(i).map_err(|e| e.to_string())?;
+        let entry = zip.by_index(i).map_err(|e| e.to_string())?;
         let Some(enclosed) = entry.enclosed_name() else {
             continue;
         };
@@ -510,8 +511,18 @@ pub fn import_voicebank_zip_bytes(
         if entry.is_dir() {
             fs::create_dir_all(&target).map_err(|e| e.to_string())?;
         } else {
+            let remaining = MAX_VOICEBANK_UNCOMPRESSED_BYTES.saturating_sub(total_written);
+            let cap = remaining.saturating_add(1);
             let mut buf = Vec::with_capacity(entry.size().min(16 * 1024 * 1024) as usize);
-            entry.read_to_end(&mut buf).map_err(|e| e.to_string())?;
+            entry
+                .take(cap)
+                .read_to_end(&mut buf)
+                .map_err(|e| e.to_string())?;
+            total_written = total_written.saturating_add(buf.len() as u64);
+            if total_written > MAX_VOICEBANK_UNCOMPRESSED_BYTES {
+                let _ = fs::remove_dir_all(&dst_dir);
+                return Err("Voicebank archive exceeded 2 GiB decompressed safety cap".into());
+            }
             write_atomic(&target, &buf).map_err(|e| e.to_string())?;
         }
     }

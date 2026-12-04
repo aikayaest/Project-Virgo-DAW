@@ -5101,7 +5101,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "virgo-cli"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "clap",
  "serde_json",
@@ -5121,7 +5121,7 @@ dependencies = [
 
 [[package]]
 name = "virgo-desktop"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "chrono",
  "interprocess",
@@ -5148,7 +5148,7 @@ dependencies = [
 
 [[package]]
 name = "virgo-dsp"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "realfft",
  "rustfft",
@@ -5161,7 +5161,7 @@ dependencies = [
 
 [[package]]
 name = "virgo-engine"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "cpal",
  "hound",
@@ -5177,7 +5177,7 @@ dependencies = [
 
 [[package]]
 name = "virgo-interop"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "flate2",
  "midly",
@@ -5193,7 +5193,7 @@ dependencies = [
 
 [[package]]
 name = "virgo-ipc"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "interprocess",
  "memmap2",
@@ -5207,7 +5207,7 @@ dependencies = [
 
 [[package]]
 name = "virgo-mcp"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "interprocess",
  "serde",
@@ -5221,7 +5221,7 @@ dependencies = [
 
 [[package]]
 name = "virgo-media"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -5245,7 +5245,7 @@ dependencies = [
 
 [[package]]
 name = "virgo-model"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "chrono",
  "serde",
@@ -5256,7 +5256,7 @@ dependencies = [
 
 [[package]]
 name = "virgo-plugin-host"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "clack-extensions",
  "clack-host",
@@ -5272,7 +5272,7 @@ dependencies = [
 
 [[package]]
 name = "virgo-plugins"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "chrono",
  "serde",
@@ -5287,7 +5287,7 @@ dependencies = [
 
 [[package]]
 name = "virgo-project"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "chrono",
  "flate2",
@@ -5306,7 +5306,7 @@ dependencies = [
 
 [[package]]
 name = "virgo-session"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "chrono",
  "hex",
@@ -5322,7 +5322,7 @@ dependencies = [
 
 [[package]]
 name = "virgo-vocals"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "hex",
  "hound",

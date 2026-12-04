@@ -102,38 +102,10 @@ export const PianoRoll: React.FC = () => {
     return track.clips.find((c) => c.id === selectedClipId && c.type === 'midi') || track.clips.find((c) => c.type === 'midi') || null;
   }, [track, selectedClipId]);
 
-  if (!project || !track) {
-    return (
-      <div className="p-6 text-xs text-slate-400">
-        {tr
-          ? 'Piano Roll ekranını açmak için bir MIDI / SoundFont kanalı seçin veya ekleyin.'
-          : 'Select or add a MIDI / SoundFont track to open the Piano Roll.'}
-      </div>
-    );
-  }
-
-  const pitches = Array.from({ length: PITCH_MAX - PITCH_MIN + 1 }, (_, i) => PITCH_MAX - i);
-  const beatsPerBar = Math.max(1, project.transport.time_signature_num || 4);
+  const beatsPerBar = Math.max(1, project?.transport.time_signature_num || 4);
   const minViewportBeats =
     Math.ceil(Math.max(0, viewportWidth - 56 + 64) / Math.max(16, pxPerBeat) / beatsPerBar) * beatsPerBar;
   const totalBeats = Math.max(16, clip ? clip.duration_beats : 16, minViewportBeats);
-  const gridWidth = totalBeats * pxPerBeat;
-
-  const snap = (b: number) => Math.max(0, Math.round(b / snapBeats) * snapBeats);
-
-  const syncLinkedPatternClips = (proj: ProjectState, sourceClipId: string, patternId: string | null | undefined, updatedNotes: MidiNote[]) => {
-    if (!patternId) return;
-    for (const t of proj.tracks) {
-      for (const c of t.clips) {
-        if (c.id !== sourceClipId && c.pattern_id === patternId && c.type === 'midi') {
-          c.notes = updatedNotes.map((n) => ({
-            ...n,
-            id: `note_${Math.random().toString(16).slice(2, 10)}`,
-          }));
-        }
-      }
-    }
-  };
 
   const linkedCount = useMemo(() => {
     if (!project || !clip?.pattern_id) return 0;
@@ -148,7 +120,7 @@ export const PianoRoll: React.FC = () => {
 
   // Ghost Notes: dimmed MIDI notes from other tracks overlapping this clip's bar range
   const ghostNotes = useMemo(() => {
-    if (!showGhostNotes || !project) return [];
+    if (!showGhostNotes || !project || !track) return [];
     const clipStart = clip?.start_beat ?? 0;
     const clipEnd = clipStart + totalBeats;
     const result: Array<{ id: string; pitch: number; start_beat: number; duration_beat: number; color: string; trackName: string }> = [];
@@ -176,7 +148,36 @@ export const PianoRoll: React.FC = () => {
       }
     }
     return result;
-  }, [showGhostNotes, project, track.id, clip?.start_beat, totalBeats]);
+  }, [showGhostNotes, project, track?.id, clip?.start_beat, totalBeats]);
+
+  if (!project || !track) {
+    return (
+      <div className="p-6 text-xs text-[var(--v-muted)]">
+        {tr
+          ? 'Piano Roll ekranını açmak için bir MIDI / SoundFont kanalı seçin veya ekleyin.'
+          : 'Select or add a MIDI / SoundFont track to open the Piano Roll.'}
+      </div>
+    );
+  }
+
+  const pitches = Array.from({ length: PITCH_MAX - PITCH_MIN + 1 }, (_, i) => PITCH_MAX - i);
+  const gridWidth = totalBeats * pxPerBeat;
+
+  const snap = (b: number) => Math.max(0, Math.round(b / snapBeats) * snapBeats);
+
+  const syncLinkedPatternClips = (proj: ProjectState, sourceClipId: string, patternId: string | null | undefined, updatedNotes: MidiNote[]) => {
+    if (!patternId) return;
+    for (const t of proj.tracks) {
+      for (const c of t.clips) {
+        if (c.id !== sourceClipId && c.pattern_id === patternId && c.type === 'midi') {
+          c.notes = updatedNotes.map((n) => ({
+            ...n,
+            id: `note_${Math.random().toString(16).slice(2, 10)}`,
+          }));
+        }
+      }
+    }
+  };
 
   const ensureClipAndMutate = (fn: (notes: MidiNote[]) => MidiNote[], summary: string) => {
     const next = structuredClone(project);
