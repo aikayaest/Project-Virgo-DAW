@@ -162,7 +162,23 @@ export const VirgoTitleBar: React.FC = () => {
   }, []);
 
   const handleRunUpdate = async () => {
-    if (!updateInfo?.releaseUrl) return;
+    if (!updateInfo) return;
+    if (updateInfo.signedUpdaterAvailable && virgoBridge.isDesktop()) {
+      setUpdating(true);
+      setUpdateError(null);
+      try {
+        const res = await virgoBridge.installSignedUpdate();
+        if (res && !res.installed && res.message) {
+          notify(res.message, 'ui');
+        }
+      } catch (err: any) {
+        setUpdateError(err?.message || String(err));
+      } finally {
+        setUpdating(false);
+      }
+      return;
+    }
+    if (!updateInfo.releaseUrl) return;
     window.open(updateInfo.releaseUrl, '_blank', 'noopener,noreferrer');
     setShowUpdatePopup(false);
   };

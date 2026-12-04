@@ -57,9 +57,10 @@ npm.cmd install
 # 2. Build Vite frontend + 100% Pure-Rust Tauri v2 binaries (Virgo Studio.exe, virgo-cli.exe & virgo-plugin-host.exe)
 powershell -ExecutionPolicy Bypass -File .\scripts\build-exe.ps1
 
-# 3. Optional: Package standalone NSIS (.exe) & MSI (.msi) Windows installers (bundles sidecars automatically)
+# 3. Optional: Package standalone NSIS (.exe) & MSI (.msi) Windows installers + Ed25519 updater signatures
 npm.cmd run build:installer
 ```
+*(If a local Ed25519 signing key exists at `%USERPROFILE%\.tauri\virgo-studio.key` or `TAURI_SIGNING_PRIVATE_KEY` is set, `build-installer.ps1` automatically signs the updater bundles and generates `.sig` files. Pushing a `v*.*.*` tag triggers `.github/workflows/release-windows.yml` to publish a signed GitHub Release with `latest.json`.)*
 
 ---
 

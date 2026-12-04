@@ -1,6 +1,7 @@
 param(
   [ValidateSet("all", "nsis", "msi")]
-  [string]$Target = "all"
+  [string]$Target = "all",
+  [string]$SigningKeyPath = (Join-Path $env:USERPROFILE ".tauri\virgo-studio.key")
 )
 
 $ErrorActionPreference = "Stop"
@@ -19,21 +20,38 @@ if ($LASTEXITCODE -ne 0) {
   throw "Sidecar release build failed with exit code $LASTEXITCODE"
 }
 
-$BundleArgs = @("--config", "apps/virgo-desktop/tauri.bundle.conf.json")
+# Automatically load local Ed25519 updater private key (stored outside Git repo) if not already in env
+$UsingSignedUpdater = $false
+if (-not [string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
+  $UsingSignedUpdater = $true
+  Write-Host "Using TAURI_SIGNING_PRIVATE_KEY from environment for Ed25519 updater signatures." -ForegroundColor Green
+} elseif (Test-Path $SigningKeyPath) {
+  $env:TAURI_SIGNING_PRIVATE_KEY = (Get-Content $SigningKeyPath -Raw).Trim()
+  $UsingSignedUpdater = $true
+  Write-Host "Loaded local Ed25519 signing key from $SigningKeyPath" -ForegroundColor Green
+} else {
+  Write-Host "No Ed25519 updater key found at $SigningKeyPath - building unsigned updater artifacts." -ForegroundColor Yellow
+}
+
+$BundleArgs = @("--ci", "--config", "apps/virgo-desktop/tauri.bundle.conf.json")
 if ($Target -ne "all") {
   $BundleArgs += @("--bundles", $Target)
 }
 
 Write-Host "[3/3] Packaging native Windows installer(s) via Tauri v2 bundler ($Target)..." -ForegroundColor Cyan
-& npx.cmd --yes @tauri-apps/cli@^2.9.0 build @BundleArgs
+& npx.cmd --yes @tauri-apps/cli@2 build @BundleArgs
 if ($LASTEXITCODE -ne 0) {
   throw "Tauri installer build failed with exit code $LASTEXITCODE"
 }
 
 $BundleDir = Join-Path $Root "target\release\bundle"
 Write-Host ""
-Write-Host "Built installers under: $BundleDir" -ForegroundColor Green
-Get-ChildItem $BundleDir -Recurse -Include "*.exe","*.msi" -ErrorAction SilentlyContinue | ForEach-Object {
+if ($UsingSignedUpdater) {
+  Write-Host "Built Ed25519-signed installers & updater signatures under: $BundleDir" -ForegroundColor Green
+} else {
+  Write-Host "Built installers under: $BundleDir" -ForegroundColor Green
+}
+Get-ChildItem $BundleDir -Recurse -Include "*.exe","*.msi","*.sig" -ErrorAction SilentlyContinue | ForEach-Object {
   $mb = [math]::Round(($_.Length / 1MB), 2)
   Write-Output ("  - {0} ({1} MB)" -f $_.FullName, $mb)
 }

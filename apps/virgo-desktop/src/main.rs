@@ -22,12 +22,13 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 use tauri::webview::{PermissionKind, PermissionResponse, WebviewWindowBuilder};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
+use tauri_plugin_updater::UpdaterExt;
 use virgo_dsp::{Sf2Cache, compute_and_apply_mix_fixes, process_vocal_audio};
 use virgo_engine::{
     AudioEngine, AudioEngineConfig, DriverMode, EngineStatus, LiveMidiEvent,
@@ -1426,11 +1427,41 @@ fn virgo_get_changelog(state: State<'_, DesktopState>) -> Value {
 }
 
 #[tauri::command]
-async fn virgo_check_update(state: State<'_, DesktopState>) -> Result<Value, String> {
+async fn virgo_check_update(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<Value, String> {
+    let current = env!("CARGO_PKG_VERSION").to_string();
     let ws = state.workspace_root.clone();
+    let local_changelog = read_local_changelog(&ws);
+
+    // 1. Prefer cryptographically verified Ed25519 Tauri Updater (`latest.json` on GitHub Releases).
+    if let Ok(updater) = app.updater()
+        && let Ok(Some(upd)) = updater.check().await
+    {
+        let latest = upd.version.trim_start_matches(['v', 'V']).to_string();
+        let body = upd.body.unwrap_or_default();
+        let combined_changelog = if body.trim().is_empty() {
+            local_changelog
+        } else if local_changelog.trim().is_empty() {
+            body.clone()
+        } else {
+            format!("## [v{latest}]\n\n{body}\n\n---\n\n{local_changelog}")
+        };
+        return Ok(json!({
+            "currentVersion": current,
+            "latestVersion": latest,
+            "updateAvailable": true,
+            "signedUpdaterAvailable": true,
+            "summary": body,
+            "changelog": combined_changelog,
+            "releaseUrl": "https://github.com/aikayaest/Project-Virgo-Studio/releases/latest",
+            "error": Value::Null
+        }));
+    }
+
+    // 2. Graceful fallback to GitHub tags API (e.g. before first signed v2 Release is published).
     tauri::async_runtime::spawn_blocking(move || {
-        let current = env!("CARGO_PKG_VERSION").to_string();
-        let changelog = read_local_changelog(&ws);
         let url = "https://api.github.com/repos/aikayaest/Project-Virgo-Studio/tags?per_page=20";
         let agent = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(5)))
@@ -1470,14 +1501,82 @@ async fn virgo_check_update(state: State<'_, DesktopState>) -> Result<Value, Str
             "currentVersion": current,
             "latestVersion": latest.unwrap_or(current),
             "updateAvailable": update_available,
+            "signedUpdaterAvailable": false,
             "summary": "",
-            "changelog": changelog,
-            "releaseUrl": "https://github.com/aikayaest/Project-Virgo-Studio/tags",
+            "changelog": local_changelog,
+            "releaseUrl": "https://github.com/aikayaest/Project-Virgo-Studio/releases/latest",
             "error": error
         })
     })
     .await
     .map_err(|e| e.to_string())
+}
+
+/// Download, Ed25519-verify, install, and relaunch into a signed GitHub Release update.
+#[tauri::command]
+async fn virgo_install_signed_update(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<Value, String> {
+    let updater = app
+        .updater()
+        .map_err(|e| format!("Updater unavailable: {e}"))?;
+    let Some(update) = updater
+        .check()
+        .await
+        .map_err(|e| format!("Signed update check failed: {e}"))?
+    else {
+        return Ok(json!({
+            "ok": true,
+            "installed": false,
+            "message": "Virgo Studio is already up to date (no newer signed release found)."
+        }));
+    };
+
+    let target_version = update.version.clone();
+
+    // Flush any dirty debounced edits and release audio/plugin handles cleanly before installing.
+    if let Ok(mut sess) = state.session.lock() {
+        let _ = sess.flush_to_disk();
+    }
+    if let Ok(mut mgr) = state.plugin_manager.lock() {
+        mgr.shutdown_all();
+    }
+    state.audio_engine.shutdown();
+
+    let app_prog = app.clone();
+    let app_done = app.clone();
+    let ver_prog = target_version.clone();
+    let ver_done = target_version;
+    let downloaded_acc = Arc::new(AtomicU64::new(0));
+    let downloaded_cb = Arc::clone(&downloaded_acc);
+
+    update
+        .download_and_install(
+            move |chunk_len, content_len| {
+                let total_dl = downloaded_cb.fetch_add(chunk_len as u64, Ordering::Relaxed)
+                    + chunk_len as u64;
+                let _ = app_prog.emit(
+                    "virgo:update-progress",
+                    json!({
+                        "stage": "downloading",
+                        "version": ver_prog,
+                        "downloaded": total_dl,
+                        "total": content_len
+                    }),
+                );
+            },
+            move || {
+                let _ = app_done.emit(
+                    "virgo:update-progress",
+                    json!({ "stage": "installing", "version": ver_done }),
+                );
+            },
+        )
+        .await
+        .map_err(|e| format!("Ed25519 signature verification or install failed: {e}"))?;
+
+    app.restart();
 }
 
 // ===========================================================================
@@ -3488,6 +3587,24 @@ fn spawn_background_services(ctx: BackgroundServicesCtx) {
     });
 }
 
+fn perform_clean_shutdown(
+    did_cleanup: &AtomicBool,
+    session: &Mutex<Session>,
+    plugin_manager: &Mutex<PluginHostManager>,
+    audio_engine: &AudioEngine,
+) {
+    if did_cleanup.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    if let Ok(mut sess) = session.lock() {
+        let _ = sess.flush_to_disk();
+    }
+    if let Ok(mut mgr) = plugin_manager.lock() {
+        mgr.shutdown_all();
+    }
+    audio_engine.shutdown();
+}
+
 fn main() {
     let workspace_root = resolve_workspace_root();
     let session = match Session::open(workspace_root.clone()) {
@@ -3545,8 +3662,33 @@ fn main() {
 
     let bg_state = state.clone();
     let bg_assets = Arc::clone(&asset_cache);
+    let did_cleanup = Arc::new(AtomicBool::new(false));
+    let win_cleanup = Arc::clone(&did_cleanup);
+    let win_sess = Arc::clone(&session);
+    let win_plugins = Arc::clone(&plugin_manager);
+    let win_audio = Arc::clone(&audio_engine);
+    let exit_cleanup = Arc::clone(&did_cleanup);
     let exit_sess = Arc::clone(&session);
-    let res = tauri::Builder::default()
+    let exit_plugins = Arc::clone(&plugin_manager);
+    let exit_audio = Arc::clone(&audio_engine);
+
+    let mut builder = tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init());
+
+    // Prevent WebView2 user-data lock crashes (`HRESULT 0x800700AA`) on accidental double-launch:
+    // focus the existing Virgo Studio window instead (unless opted out for isolated test sandboxes).
+    if std::env::var("VIRGO_ALLOW_MULTI_INSTANCE").as_deref() != Ok("1") {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.unminimize();
+                let _ = win.show();
+                let _ = win.set_focus();
+            }
+        }));
+    }
+
+    let app_res = builder
         .manage(state)
         .setup(move |app| {
             if let Some(win_cfg) = app.config().app.windows.first().cloned() {
@@ -3566,6 +3708,11 @@ fn main() {
                 asset_cache: Arc::clone(&bg_assets),
             });
             Ok(())
+        })
+        .on_window_event(move |win, event| {
+            if win.label() == "main" && matches!(event, WindowEvent::Destroyed) {
+                perform_clean_shutdown(&win_cleanup, &win_sess, &win_plugins, &win_audio);
+            }
         })
         .invoke_handler(tauri::generate_handler![
             virgo_get_state,
@@ -3588,6 +3735,7 @@ fn main() {
             virgo_get_app_version,
             virgo_get_changelog,
             virgo_check_update,
+            virgo_install_signed_update,
             virgo_dsp_bridge,
             virgo_audio_list_devices,
             virgo_audio_configure,
@@ -3619,17 +3767,26 @@ fn main() {
             virgo_plugins_close_editor,
             virgo_plugins_remove_slot,
         ])
-        .run(tauri::generate_context!());
+        .build(tauri::generate_context!());
 
-    // Flush any deferred debounced autosave cleanly before exiting so no slider tweak is lost.
-    if let Ok(mut sess) = exit_sess.lock() {
-        let _ = sess.flush_to_disk();
-    }
-    if let Ok(mut mgr) = plugin_manager.lock() {
-        mgr.shutdown_all();
-    }
-    audio_engine.shutdown();
-    if let Err(err) = res {
-        eprintln!("Error while running Virgo Studio: {err}");
+    match app_res {
+        Ok(app) => {
+            // `App::run` handles `RunEvent::Exit` deterministically before OS termination,
+            // guaranteeing deferred autosaves flush and plugin/WASAPI threads close cleanly.
+            app.run(move |_app_handle, event| {
+                if matches!(event, RunEvent::Exit) {
+                    perform_clean_shutdown(
+                        &exit_cleanup,
+                        &exit_sess,
+                        &exit_plugins,
+                        &exit_audio,
+                    );
+                }
+            });
+        }
+        Err(err) => {
+            perform_clean_shutdown(&exit_cleanup, &exit_sess, &exit_plugins, &exit_audio);
+            eprintln!("Error while initializing Virgo Studio: {err}");
+        }
     }
 }

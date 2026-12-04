@@ -331,6 +331,10 @@ export const virgoBridge = {
     return invoke('virgo_check_update');
   },
 
+  async installSignedUpdate(): Promise<{ ok: boolean; installed: boolean; message?: string }> {
+    return invoke('virgo_install_signed_update');
+  },
+
   async dspBridge(action: string, payload: Record<string, any> = {}): Promise<any> {
     return invoke('virgo_dsp_bridge', { action, payload });
   },
