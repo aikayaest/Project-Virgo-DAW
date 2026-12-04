@@ -254,7 +254,7 @@ export default function App() {
         daw.setActiveBottomTab('vocal_studio');
       } else if (matchesKeybind(e, keybinds.tab_sfx_library)) {
         e.preventDefault();
-        daw.setActiveBottomTab('sfx_library');
+        ws.openLeftRailTab('sfx');
       } else if (matchesKeybind(e, keybinds.toggle_inspector)) {
         e.preventDefault();
         daw.setShowInspector(!daw.showInspector);
@@ -282,14 +282,12 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [keybinds]);
 
-  // Sync Right Inspector & beginner ? hints whenever a workspace preset is applied
+  // Sync Right Inspector whenever a Pro Studio mode (Essential / Producer) is applied — never force-hide ? hints
   const preset = useWorkspaceStore((s) => s.preset);
   const presetAppliedTick = useWorkspaceStore((s) => s.presetAppliedTick);
   useEffect(() => {
     if (presetAppliedTick === 0) return;
-    const daw = useDawStore.getState();
-    daw.setShowInspector(preset !== 'beginner');
-    daw.setHelpTipsEnabled(preset !== 'producer');
+    useDawStore.getState().setShowInspector(preset === 'producer');
   }, [preset, presetAppliedTick]);
 
   // Windows System Media Transport Controls (SMTC)
@@ -364,7 +362,6 @@ export default function App() {
     { id: 'step_seq', label: t('tab_step_seq'), icon: <Grid3X3 className="w-3.5 h-3.5" /> },
     { id: 'mixer', label: t('tab_mixer'), icon: <Sliders className="w-3.5 h-3.5" /> },
     { id: 'vocal_studio', label: t('tab_vocal_studio'), icon: <Mic className="w-3.5 h-3.5" /> },
-    { id: 'sfx_library', label: t('tab_sfx_library'), icon: <Volume2 className="w-3.5 h-3.5" /> },
   ];
 
   return (

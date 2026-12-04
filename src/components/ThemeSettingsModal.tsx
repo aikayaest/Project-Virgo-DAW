@@ -168,6 +168,8 @@ export const ThemeSettingsModal: React.FC = () => {
   const setShowStatusBar = useWorkspaceStore((s) => s.setShowStatusBar);
   const transportCompact = useWorkspaceStore((s) => s.transportCompact);
   const setTransportCompact = useWorkspaceStore((s) => s.setTransportCompact);
+  const showToolbarLabels = useWorkspaceStore((s) => s.showToolbarLabels);
+  const setShowToolbarLabels = useWorkspaceStore((s) => s.setShowToolbarLabels);
   const reducedMotion = useWorkspaceStore((s) => s.reducedMotion);
   const setReducedMotion = useWorkspaceStore((s) => s.setReducedMotion);
   const resetWorkspaceLayout = useWorkspaceStore((s) => s.resetLayout);
@@ -1042,33 +1044,25 @@ export const ThemeSettingsModal: React.FC = () => {
                   </button>
                 </div>
 
-                {/* 1-Click Workspace Presets */}
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                {/* 2 Clear Pro Studio Modes: Essential vs Producer */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   {(
                     [
                       {
                         id: 'beginner' as WorkspacePresetId,
                         title: isTr ? 'Temel (Essential)' : 'Essential',
-                        tag: isTr ? 'Yeni Başlayan' : 'Beginner Friendly',
+                        tag: isTr ? 'Sade & Odaklı' : 'Clean & Focused',
                         desc: isTr
-                          ? 'Yan paneller kapalı, sade araç çubuğu (Dışa Aktar ve ? ipuçları açık).'
-                          : 'Side panels closed, clean transport (Export & ? hints always handy).',
-                      },
-                      {
-                        id: 'standard' as WorkspacePresetId,
-                        title: isTr ? 'Stüdyo (Studio)' : 'Studio',
-                        tag: isTr ? 'Önerilen' : 'Balanced',
-                        desc: isTr
-                          ? 'Sol Tarayıcı + Sağ Denetleyici + Mix Doktoru ve Klavye Piyanosu.'
-                          : 'Browser + Inspector open, Export, Mix Doctor & Typing Piano.',
+                          ? 'Yan paneller kapalı, sade araç çubuğu (Dışa Aktar ve ? ipuçları her zaman açık).'
+                          : 'Side panels tucked away, calm uncluttered transport with Export & ? hints always visible.',
                       },
                       {
                         id: 'producer' as WorkspacePresetId,
-                        title: isTr ? 'Üretici (Producer)' : 'Producer',
-                        tag: isTr ? 'Tam Güç' : 'Full Cockpit',
+                        title: isTr ? 'Prodüktör (Producer)' : 'Producer',
+                        tag: isTr ? 'Tam DAW' : 'Full DAW',
                         desc: isTr
-                          ? 'Kompakt çubuk, AI Producer, Comp/Tempo, MCP ve alt telemetri çubuğu açık.'
-                          : 'Compact bar, AI Producer, Comp/Tempo, MCP Live & bottom telemetry bar.',
+                          ? 'Sol Tarayıcı, Sağ Denetleyici, Mix Doktoru, AI Producer, Comp/Tempo, MCP ve alt telemetri çubuğu açık.'
+                          : 'Full studio layout: Browser, Inspector, Mix Doctor, Typing Piano, AI Producer, Comp/Tempo, MCP & Telemetry bar.',
                       },
                     ] as const
                   ).map((p) => {
@@ -1113,8 +1107,6 @@ export const ThemeSettingsModal: React.FC = () => {
                         ['masterMeters', isTr ? 'Ana Ses & Metre' : 'Master Volume & Meter'],
                         ['studioTools', isTr ? 'Mix Doktoru & Klavye Piyanosu' : 'Mix Doctor & Typing Piano'],
                         ['proTools', isTr ? 'AI Producer & Comp / Tempo Haritası' : 'AI Producer & Comp / Tempo Map'],
-                        ['mcpBadge', isTr ? 'MCP Canlı Göstergesi' : 'MCP Live Badge'],
-                        ['helpGuide', isTr ? 'Rehber & ? İpuçları' : 'Guidebook & ? Tips'],
                       ] as Array<[keyof ToolbarModules, string]>
                     ).map(([key, label]) => (
                       <label
@@ -1134,6 +1126,14 @@ export const ThemeSettingsModal: React.FC = () => {
 
                 {/* Panels, Zoom, Motion & Language */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-4 rounded-xl bg-[var(--v-surface)] border border-[var(--v-border)] text-xs">
+                  <label className="flex items-center justify-between gap-2 cursor-pointer">
+                    <span className="text-[var(--v-text)]">{isTr ? 'Araç Çubuğu Buton İsimlerini Göster' : 'Show Toolbar Button Labels'}</span>
+                    <input
+                      type="checkbox"
+                      checked={showToolbarLabels}
+                      onChange={(e) => setShowToolbarLabels(e.target.checked)}
+                    />
+                  </label>
                   <label className="flex items-center justify-between gap-2 cursor-pointer">
                     <span className="text-[var(--v-text)]">{isTr ? 'Sol Stüdyo Tarayıcı (Alt+B)' : 'Left Studio Browser Rail (Alt+B)'}</span>
                     <input type="checkbox" checked={leftRailOpen} onChange={(e) => setLeftRailOpen(e.target.checked)} />

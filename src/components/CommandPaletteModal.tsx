@@ -84,35 +84,24 @@ export const CommandPaletteModal: React.FC = () => {
       },
       {
         id: 'preset-beginner',
-        label: 'Workspace Preset: Essential (Calm & Beginner-Friendly)',
+        label: 'Pro Studio Mode: Essential (Clean & Beginner-Friendly)',
         category: 'Workspace',
         icon: <LayoutTemplate className="w-3.5 h-3.5 text-emerald-400" />,
         run: () => {
           applyPreset('beginner');
           setShowInspector(false);
-          notify('Switched to Essential workspace preset', 'ui');
-        },
-      },
-      {
-        id: 'preset-standard',
-        label: 'Workspace Preset: Studio (Balanced Ableton + FL)',
-        category: 'Workspace',
-        icon: <LayoutTemplate className="w-3.5 h-3.5 text-sky-400" />,
-        run: () => {
-          applyPreset('standard');
-          setShowInspector(true);
-          notify('Switched to Studio workspace preset', 'ui');
+          notify('Switched Pro Studio to Essential mode', 'ui');
         },
       },
       {
         id: 'preset-producer',
-        label: 'Workspace Preset: Producer (Full Pro Cockpit)',
+        label: 'Pro Studio Mode: Producer (Full DAW Cockpit)',
         category: 'Workspace',
         icon: <LayoutTemplate className="w-3.5 h-3.5 text-amber-400" />,
         run: () => {
           applyPreset('producer');
           setShowInspector(true);
-          notify('Switched to Producer workspace preset', 'ui');
+          notify('Switched Pro Studio to Producer mode', 'ui');
         },
       },
       {

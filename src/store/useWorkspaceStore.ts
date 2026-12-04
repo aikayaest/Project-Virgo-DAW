@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 
-export type WorkspacePresetId = 'beginner' | 'standard' | 'producer';
-export type LeftRailTab = 'instruments' | 'sfx' | 'plugins' | 'vault';
+export type WorkspacePresetId = 'beginner' | 'producer';
+export type LeftRailTab = 'instruments' | 'sfx' | 'vault';
 export type SettingsTabId =
   | 'audio'
   | 'workspace'
@@ -19,8 +19,6 @@ export interface ToolbarModules {
   masterMeters: boolean;
   studioTools: boolean;
   proTools: boolean;
-  mcpBadge: boolean;
-  helpGuide: boolean;
 }
 
 export const PRESET_MODULES: Record<WorkspacePresetId, ToolbarModules> = {
@@ -32,19 +30,6 @@ export const PRESET_MODULES: Record<WorkspacePresetId, ToolbarModules> = {
     masterMeters: true,
     studioTools: false,
     proTools: false,
-    mcpBadge: false,
-    helpGuide: true,
-  },
-  standard: {
-    sessionControls: true,
-    undoRedo: true,
-    tempoTap: true,
-    keyScale: true,
-    masterMeters: true,
-    studioTools: true,
-    proTools: false,
-    mcpBadge: false,
-    helpGuide: true,
   },
   producer: {
     sessionControls: true,
@@ -54,8 +39,6 @@ export const PRESET_MODULES: Record<WorkspacePresetId, ToolbarModules> = {
     masterMeters: true,
     studioTools: true,
     proTools: true,
-    mcpBadge: true,
-    helpGuide: false,
   },
 };
 
@@ -70,18 +53,20 @@ interface PersistedWorkspace {
   rightInspectorWidth: number;
   showStatusBar: boolean;
   transportCompact: boolean;
+  showToolbarLabels: boolean;
   reducedMotion: boolean;
 }
 
 const DEFAULT_PERSISTED: PersistedWorkspace = {
-  preset: 'standard',
-  modules: { ...PRESET_MODULES.standard },
+  preset: 'producer',
+  modules: { ...PRESET_MODULES.producer },
   leftRailOpen: true,
   leftRailTab: 'instruments',
   leftRailWidth: 264,
   rightInspectorWidth: 356,
-  showStatusBar: false,
+  showStatusBar: true,
   transportCompact: false,
+  showToolbarLabels: true,
   reducedMotion: false,
 };
 
@@ -90,14 +75,13 @@ function loadPersistedWorkspace(): PersistedWorkspace {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return DEFAULT_PERSISTED;
     const parsed = JSON.parse(raw);
-    const preset: WorkspacePresetId =
-      parsed.preset === 'beginner' || parsed.preset === 'producer' ? parsed.preset : 'standard';
+    const preset: WorkspacePresetId = parsed.preset === 'beginner' ? 'beginner' : 'producer';
     return {
       preset,
       modules: { ...PRESET_MODULES[preset], ...(parsed.modules || {}) },
       leftRailOpen: typeof parsed.leftRailOpen === 'boolean' ? parsed.leftRailOpen : true,
       leftRailTab:
-        parsed.leftRailTab === 'sfx' || parsed.leftRailTab === 'plugins' || parsed.leftRailTab === 'vault'
+        parsed.leftRailTab === 'sfx' || parsed.leftRailTab === 'vault'
           ? parsed.leftRailTab
           : 'instruments',
       leftRailWidth:
@@ -112,6 +96,7 @@ function loadPersistedWorkspace(): PersistedWorkspace {
           : 356,
       showStatusBar: typeof parsed.showStatusBar === 'boolean' ? parsed.showStatusBar : true,
       transportCompact: Boolean(parsed.transportCompact),
+      showToolbarLabels: typeof parsed.showToolbarLabels === 'boolean' ? parsed.showToolbarLabels : true,
       reducedMotion: Boolean(parsed.reducedMotion),
     };
   } catch {
@@ -147,6 +132,7 @@ interface WorkspaceStore extends PersistedWorkspace {
   setRightInspectorWidth: (w: number) => void;
   setShowStatusBar: (v: boolean) => void;
   setTransportCompact: (v: boolean) => void;
+  setShowToolbarLabels: (v: boolean) => void;
   setReducedMotion: (v: boolean) => void;
   resetLayout: () => void;
 
@@ -174,6 +160,7 @@ function persistSlice(s: WorkspaceStore): void {
     rightInspectorWidth: s.rightInspectorWidth,
     showStatusBar: s.showStatusBar,
     transportCompact: s.transportCompact,
+    showToolbarLabels: s.showToolbarLabels,
     reducedMotion: s.reducedMotion,
   });
 }
@@ -191,15 +178,13 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
 
   applyPreset: (preset) => {
     const nextModules = { ...PRESET_MODULES[preset] };
-    const leftRailOpen = preset !== 'beginner';
-    const showStatusBar = preset === 'producer';
-    const transportCompact = preset === 'producer';
+    const isProducer = preset === 'producer';
     set((s) => ({
       preset,
       modules: nextModules,
-      leftRailOpen,
-      showStatusBar,
-      transportCompact,
+      leftRailOpen: isProducer,
+      showStatusBar: isProducer,
+      transportCompact: false,
       presetAppliedTick: s.presetAppliedTick + 1,
     }));
     persistSlice(get());
@@ -251,6 +236,11 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
     persistSlice(get());
   },
 
+  setShowToolbarLabels: (showToolbarLabels) => {
+    set({ showToolbarLabels });
+    persistSlice(get());
+  },
+
   setReducedMotion: (reducedMotion) => {
     if (typeof document !== 'undefined') {
       document.documentElement.setAttribute('data-reduced-motion', reducedMotion ? '1' : '0');
@@ -265,7 +255,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
     }
     set((s) => ({
       ...DEFAULT_PERSISTED,
-      modules: { ...PRESET_MODULES.standard },
+      modules: { ...PRESET_MODULES.producer },
       presetAppliedTick: s.presetAppliedTick + 1,
     }));
     persistSlice(get());

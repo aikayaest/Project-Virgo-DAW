@@ -55,10 +55,9 @@ const PlayheadLcdLeaf: React.FC<{ beatsPerBar: number }> = ({ beatsPerBar }) => 
   );
 };
 
-/** Isolated 30 Hz stereo LED meter + LUFS/CPU readout. */
+/** Isolated 30 Hz stereo LED meter + LUFS readout (hardware CPU/XRuns live in StudioStatusBar). */
 const MasterMeterLeaf: React.FC<{ compact: boolean }> = ({ compact }) => {
   const meters = usePlaybackStore((s) => s.meters);
-  const underruns = usePlaybackStore((s) => s.underruns);
   const pkL = Math.min(100, Math.round(meters.masterPeakL * 100));
   const pkR = Math.min(100, Math.round(meters.masterPeakR * 100));
   const lufsText = meters.masterLufs <= -65 ? '-inf' : meters.masterLufs.toFixed(1);
@@ -88,11 +87,8 @@ const MasterMeterLeaf: React.FC<{ compact: boolean }> = ({ compact }) => {
         </div>
       </div>
       {!compact && (
-        <div className="hidden xl:block font-mono text-[9.5px] text-[var(--v-text)] w-14 text-right leading-tight tabular-nums">
-          <div className="text-[var(--v-primary-yellow)]">{lufsText}</div>
-          <div className={underruns > 0 ? 'text-amber-400' : 'text-[var(--v-muted)]'}>
-            {Math.round(meters.cpuLoadPct)}%{underruns > 0 ? `!` : ' CPU'}
-          </div>
+        <div className="hidden xl:block font-mono text-[9.5px] text-[var(--v-primary-yellow)] w-11 text-right tabular-nums">
+          {lufsText}
         </div>
       )}
     </>
@@ -107,8 +103,6 @@ const MODULE_LABELS: Array<{ key: keyof ToolbarModules; label: string }> = [
   { key: 'masterMeters', label: 'Master Volume & Meters' },
   { key: 'studioTools', label: 'Mix Doctor & Typing Piano' },
   { key: 'proTools', label: 'AI Producer & Comp / Tempo Map' },
-  { key: 'mcpBadge', label: 'MCP Live Badge' },
-  { key: 'helpGuide', label: 'Guidebook & ? Tips' },
 ];
 
 export const TransportBar: React.FC = () => {
@@ -139,6 +133,8 @@ export const TransportBar: React.FC = () => {
   const toggleToolbarModule = useWorkspaceStore((s) => s.toggleToolbarModule);
   const transportCompact = useWorkspaceStore((s) => s.transportCompact);
   const setTransportCompact = useWorkspaceStore((s) => s.setTransportCompact);
+  const showToolbarLabels = useWorkspaceStore((s) => s.showToolbarLabels);
+  const setShowToolbarLabels = useWorkspaceStore((s) => s.setShowToolbarLabels);
   const setShowAiProducer = useWorkspaceStore((s) => s.setShowAiProducer);
   const setShowCompTempoModal = useWorkspaceStore((s) => s.setShowCompTempoModal);
 
@@ -273,6 +269,7 @@ export const TransportBar: React.FC = () => {
                 title={isTr ? 'Projeyi Kaydet (Ctrl+S)' : 'Save Project (Ctrl+S)'}
               >
                 <Save className="w-3.5 h-3.5 text-[var(--v-primary-green)]" />
+                {showToolbarLabels && <span>{isTr ? 'Kaydet' : 'Save'}</span>}
               </button>
             </>
           )}
@@ -474,7 +471,7 @@ export const TransportBar: React.FC = () => {
                         notify(`Typing Piano ON (Z–M / Q–U, Oct C${typingOctave}, -/+ octave)`, 'ui');
                       }
                     }}
-                    className={`p-1.5 rounded-md transition-all virgo-press border ${
+                    className={`px-1.5 py-1 rounded-md transition-all virgo-press border inline-flex items-center gap-1 text-[10.5px] font-medium ${
                       typingPianoOn
                         ? 'bg-emerald-500/20 text-[var(--v-primary-green)] border-[var(--v-primary-green)]/60'
                         : 'border-transparent text-[var(--v-muted)] hover:text-[var(--v-text)] hover:bg-[var(--v-surface)]'
@@ -482,6 +479,7 @@ export const TransportBar: React.FC = () => {
                     title={t('typing_piano_title')}
                   >
                     <Piano className="w-3.5 h-3.5" />
+                    {showToolbarLabels && <span>{isTr ? 'Klavye' : 'Keys'}</span>}
                   </button>
                 )}
               </>
@@ -508,7 +506,7 @@ export const TransportBar: React.FC = () => {
             </div>
           )}
 
-          {/* Export is ALWAYS visible in every preset (Essential, Studio & Producer) */}
+          {/* Export is ALWAYS visible in Essential & Producer */}
           <button
             data-tour="pro-export"
             onClick={() => setShowAnalyzerModal(true, 'export')}
@@ -516,7 +514,7 @@ export const TransportBar: React.FC = () => {
             title="Export Master WAV / FLAC / MP3, Stems, or DAWproject"
           >
             <Download className="w-3.5 h-3.5 text-[var(--v-primary-green)]" />
-            <span className="hidden lg:inline">{isTr ? 'Dışa Aktar' : 'Export'}</span>
+            {showToolbarLabels && <span>{isTr ? 'Dışa Aktar' : 'Export'}</span>}
           </button>
 
           {modules.studioTools && (
@@ -526,7 +524,7 @@ export const TransportBar: React.FC = () => {
               title="Mix Doctor: Analyze BS.1770 LUFS & apply surgical 1-click fixes"
             >
               <Wand2 className="w-3.5 h-3.5 text-amber-400" />
-              <span className="hidden xl:inline">{isTr ? 'Mix Doktoru' : 'Mix Doctor'}</span>
+              {showToolbarLabels && <span>{isTr ? 'Mix Doktoru' : 'Mix Doctor'}</span>}
             </button>
           )}
 
@@ -538,47 +536,15 @@ export const TransportBar: React.FC = () => {
                 title="Virgo AI Producer (Dry/Wet Transactional Sandbox)"
               >
                 <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
-                <span className="hidden xl:inline">AI</span>
+                {showToolbarLabels && <span>{isTr ? 'AI Prodüktör' : 'AI Producer'}</span>}
               </button>
               <button
                 onClick={() => setShowCompTempoModal(true)}
-                className="studio-btn py-1 px-2 border-amber-300/40"
+                className="studio-btn py-1 border-amber-300/40"
                 title="Dynamic Tempo / Meter Map & Multi-Take Comping"
               >
                 <Clock className="w-3.5 h-3.5 text-amber-300" />
-              </button>
-            </div>
-          )}
-
-          {modules.mcpBadge && (
-            <div
-              className={`px-2 py-1 rounded-md border text-[10px] font-mono flex items-center gap-1 ${
-                wsConnected
-                  ? 'bg-emerald-500/15 border-emerald-400/45 text-[var(--v-primary-green)]'
-                  : 'bg-rose-500/15 border-rose-500/40 text-rose-400'
-              }`}
-              title="Local Named-Pipe MCP Agent Sync (Pure Rust, zero open TCP ports)"
-            >
-              <Radio className={`w-3 h-3 ${wsConnected ? 'animate-pulse' : ''}`} />
-              <span className="hidden 2xl:inline">{wsConnected ? 'MCP' : 'OFF'}</span>
-            </div>
-          )}
-
-          {modules.helpGuide && (
-            <div data-tour="pro-ai" className="flex items-center gap-1">
-              <button
-                onClick={() => setShowGuideModal(true)}
-                className="studio-btn py-1 px-2"
-                title="Searchable Studio Guidebook & Walkthroughs (F1)"
-              >
-                <BookOpen className="w-3.5 h-3.5 text-[var(--v-accent-blue)]" />
-              </button>
-              <button
-                onClick={() => setHelpTipsEnabled(!helpTipsEnabled)}
-                className={`studio-btn py-1 px-1.5 ${helpTipsEnabled ? 'studio-btn-active' : 'opacity-65'}`}
-                title={helpTipsEnabled ? 'Hide ? hover tips' : 'Show ? hover tips'}
-              >
-                <HelpCircle className="w-3.5 h-3.5" />
+                {showToolbarLabels && <span>{isTr ? 'Tempo / Comp' : 'Tempo / Comp'}</span>}
               </button>
             </div>
           )}
@@ -594,17 +560,25 @@ export const TransportBar: React.FC = () => {
             </button>
 
             {showCustomize && (
-              <div className="absolute right-0 top-full mt-1.5 w-60 rounded-xl virgo-panel border border-[var(--v-border)] shadow-2xl p-2.5 z-50 space-y-2 virgo-tip-enter">
+              <div className="absolute right-0 top-full mt-1.5 w-64 rounded-xl virgo-panel border border-[var(--v-border)] shadow-2xl p-2.5 z-50 space-y-2 virgo-tip-enter">
                 <div className="flex items-center justify-between px-1">
                   <span className="text-[10.5px] font-bold uppercase tracking-wider text-[var(--v-primary-yellow)]">
-                    {isTr ? 'Araç Çubuğu Modülleri' : 'Toolbar Modules'}
+                    {isTr ? 'Araç Çubuğu' : 'Toolbar'}
                   </span>
-                  <button
-                    onClick={() => setTransportCompact(!transportCompact)}
-                    className="text-[10px] font-mono text-[var(--v-primary-green)] hover:underline"
-                  >
-                    {transportCompact ? 'Standard' : 'Compact'}
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      onClick={() => setShowToolbarLabels(!showToolbarLabels)}
+                      className="text-[10px] font-mono text-[var(--v-primary-yellow)] hover:underline"
+                    >
+                      {showToolbarLabels ? 'Labels: ON' : 'Labels: OFF'}
+                    </button>
+                    <button
+                      onClick={() => setTransportCompact(!transportCompact)}
+                      className="text-[10px] font-mono text-[var(--v-primary-green)] hover:underline"
+                    >
+                      {transportCompact ? 'Standard' : 'Compact'}
+                    </button>
+                  </div>
                 </div>
                 <div className="space-y-1">
                   {MODULE_LABELS.map((item) => {

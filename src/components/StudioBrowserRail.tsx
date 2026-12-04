@@ -8,7 +8,6 @@ import {
   Mic,
   Music,
   Play,
-  Plug,
   Plus,
   Search,
   Sparkles,
@@ -17,7 +16,6 @@ import {
 import { useDawStore } from '../store/useDawStore';
 import { LeftRailTab, useWorkspaceStore } from '../store/useWorkspaceStore';
 import { audioEngine } from '../audio/AudioEngine';
-import { PluginRackPanel } from './PluginRackPanel';
 import { useI18n } from '../data/i18n';
 
 export const StudioBrowserRail: React.FC = () => {
@@ -79,8 +77,6 @@ export const StudioBrowserRail: React.FC = () => {
       .slice(0, 80);
   }, [sfxLibrary?.items, query]);
 
-  const activeTrackId = selectedTrackId || projectTracks?.[0]?.id || '';
-
   const railTabs: Array<{ id: LeftRailTab; label: string; icon: React.ReactNode }> = [
     {
       id: 'instruments',
@@ -91,11 +87,6 @@ export const StudioBrowserRail: React.FC = () => {
       id: 'sfx',
       label: tr ? 'Ses Efektleri' : 'SFX & Samples',
       icon: <Volume2 className="w-4 h-4" />,
-    },
-    {
-      id: 'plugins',
-      label: tr ? 'CLAP / VST3' : 'Plugins',
-      icon: <Plug className="w-4 h-4" />,
     },
     {
       id: 'vault',
@@ -354,16 +345,6 @@ export const StudioBrowserRail: React.FC = () => {
                     ))
                   )}
                 </div>
-              )}
-
-              {leftRailTab === 'plugins' && (
-                activeTrackId ? (
-                  <PluginRackPanel trackId={activeTrackId} />
-                ) : (
-                  <div className="p-3 text-[11px] text-[var(--v-muted)]">
-                    Select or add a track to load isolated 64-bit CLAP / VST3 plugins.
-                  </div>
-                )
               )}
 
               {leftRailTab === 'vault' && (

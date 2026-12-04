@@ -1191,17 +1191,6 @@ export const ArrangementView: React.FC = () => {
           <button onClick={() => setPxPerBeat((z) => Math.min(84, z + 5))} className="studio-btn px-1.5" title={tr ? 'Yakınlaştır' : 'Zoom In'}>
             <ZoomIn className="w-3.5 h-3.5" />
           </button>
-          <button
-            onClick={() => setShowInspector(!showInspector)}
-            className={`px-2 py-1 rounded text-[10px] font-mono font-semibold border transition-all flex items-center gap-1 ${
-              showInspector
-                ? 'bg-sky-500/20 border-sky-400/70 text-sky-200'
-                : 'bg-[var(--v-surface)] border-[var(--v-border)] text-slate-400 hover:text-slate-200'
-            }`}
-            title={tr ? 'Sağ Özellikler ve Ses Değiştirici Panelini Aç/Kapat' : 'Toggle Right-Side Properties & Voice Changer Inspector'}
-          >
-            <PanelRight className="w-3 h-3" /> {tr ? 'Özellikler' : 'Props'}
-          </button>
         </div>
       </div>
 

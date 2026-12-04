@@ -41,9 +41,8 @@ interface MenuItem {
 }
 
 const PRESET_LABELS: Array<{ id: WorkspacePresetId; en: string; tr: string; tip: string }> = [
-  { id: 'beginner', en: 'Essential', tr: 'Temel', tip: 'Clean canvas: side panels hidden, Export & ? hints visible' },
-  { id: 'standard', en: 'Studio', tr: 'Stüdyo', tip: 'Balanced DAW: Browser, Inspector, Export & Mix Doctor' },
-  { id: 'producer', en: 'Producer', tr: 'Prodüktör', tip: 'Full cockpit: compact bar, AI, Comp/Tempo, MCP & Telemetry bar' },
+  { id: 'beginner', en: 'Essential', tr: 'Temel', tip: 'Clean beginner-friendly Pro Studio (Export & ? hints on, side panels tucked away)' },
+  { id: 'producer', en: 'Producer', tr: 'Prodüktör', tip: 'Full Pro Studio DAW (Browser, Inspector, Mix Doctor, AI, Comp/Tempo, MCP & Telemetry)' },
 ];
 
 export const VirgoTitleBar: React.FC = () => {
