@@ -229,7 +229,7 @@ export function buildVisualizerFrame(opts: FrameBuildOptions): {
   // Combine real audio meters / offline envelope + MIDI energy
   const react = Math.max(0.2, Math.min(2.0, settings.reactivity * cueIntensity));
   const liveMaster = meters
-    ? Math.min(1, Math.max(meters.masterPeakL, meters.masterPeakR, meters.masterRmsL * 1.4))
+    ? Math.min(1, Math.max(meters.masterPeakL, meters.masterPeakR, meters.masterRmsL * 1.45))
     : 0;
   const rawEnergy =
     typeof opts.offlineEnergy === 'number'
@@ -240,14 +240,77 @@ export function buildVisualizerFrame(opts: FrameBuildOptions): {
       ? Math.max(opts.offlineBass, drumPulse * 0.85, bassMidi * 0.7)
       : Math.max(liveMaster * 0.85, drumPulse, bassMidi);
 
-  const energy = Math.max(0, Math.min(1, rawEnergy * react));
-  const bass = Math.max(0, Math.min(1, rawBass * react));
-  const mid = Math.max(0, Math.min(1, (rawEnergy * 0.75 + Math.min(1, activeNotes.length * 0.12)) * react));
-  const high = Math.max(0, Math.min(1, Math.max(highMidi, rawEnergy * 0.55) * react));
+  const targetEnergy = Math.max(0, Math.min(1, rawEnergy * react));
+  const targetBass = Math.max(0, Math.min(1, rawBass * react));
+  const targetMid = Math.max(0, Math.min(1, (rawEnergy * 0.78 + Math.min(1, activeNotes.length * 0.14)) * react));
+  const targetHigh = Math.max(0, Math.min(1, Math.max(highMidi, rawEnergy * 0.58) * react));
+
+  // Asymmetric attack/release physics follower (snappy punch, buttery release)
+  const prev = (state.__phys ??= {
+    energy: 0,
+    bass: 0,
+    mid: 0,
+    high: 0,
+    transient: 0,
+    lastRawBass: 0,
+    spectrum: new Array<number>(64).fill(0),
+  });
+
+  const smoothFollow = (cur: number, tgt: number, atk = 0.36, rel = 0.11) =>
+    tgt > cur ? cur + (tgt - cur) * atk : cur + (tgt - cur) * rel;
+
+  prev.energy = smoothFollow(prev.energy, targetEnergy, 0.38, 0.11);
+  prev.bass = smoothFollow(prev.bass, targetBass, 0.48, 0.12);
+  prev.mid = smoothFollow(prev.mid, targetMid, 0.34, 0.10);
+  prev.high = smoothFollow(prev.high, targetHigh, 0.42, 0.13);
+
+  const bassDelta = Math.max(0, targetBass - prev.lastRawBass);
+  prev.lastRawBass = targetBass;
+  const rawTransient = Math.min(1, bassDelta * 3.2 + drumPulse * 0.85);
+  prev.transient = smoothFollow(prev.transient, rawTransient, 0.65, 0.15);
+
+  const energy = prev.energy;
+  const bass = prev.bass;
+  const mid = prev.mid;
+  const high = prev.high;
+  const transient = prev.transient;
   const kickPulse = Math.max(
+    transient * 0.9,
     drumPulse,
-    Math.pow(1 - beatPhase, 3.2) * Math.max(0.25, bass),
+    Math.pow(1 - beatPhase, 3.0) * Math.max(0.18, bass),
   );
+
+  // Build 64-band smoothed harmonic spectrum from bass/mid/high + active MIDI notes & overtones
+  const specTarget = new Array<number>(64).fill(0);
+  for (let i = 0; i < 64; i++) {
+    const f = i / 63;
+    const subWeight = Math.exp(-f * 7.0) * bass * 1.15;
+    const midWeight = Math.exp(-Math.pow((f - 0.36) * 3.4, 2)) * mid * 0.95;
+    const highWeight = Math.exp(-Math.pow((f - 0.78) * 3.2, 2)) * high * 0.85;
+    const organic =
+      0.55 +
+      0.45 *
+        Math.sin(i * 0.37 + timeSec * 4.4) *
+        Math.cos(i * 0.19 - timeSec * 2.7 + beat * 0.5);
+    specTarget[i] = Math.min(1, (subWeight + midWeight + highWeight) * (0.65 + 0.5 * organic));
+  }
+  for (const n of activeNotes) {
+    const center = Math.round(n.normPitch * 54) + 4;
+    const amp = n.velocity * (1 - n.age * 0.45) * 0.85;
+    for (let d = -3; d <= 3; d++) {
+      const idx = center + d;
+      if (idx >= 0 && idx < 64) {
+        specTarget[idx] = Math.min(1, specTarget[idx] + amp * Math.exp(-(d * d) / 3.2));
+      }
+    }
+    // 2nd harmonic shimmer
+    const h2 = Math.min(63, center + 12);
+    specTarget[h2] = Math.min(1, specTarget[h2] + amp * 0.35);
+  }
+  const spectrum = prev.spectrum as number[];
+  for (let i = 0; i < 64; i++) {
+    spectrum[i] = smoothFollow(spectrum[i], specTarget[i], 0.45, 0.14);
+  }
 
   const title = settings.title_override?.trim() || project.name || 'Untitled Session';
   const subtitle =
@@ -268,6 +331,8 @@ export function buildVisualizerFrame(opts: FrameBuildOptions): {
     mid,
     high,
     kickPulse,
+    transient,
+    spectrum: spectrum.slice(),
     activeNotes,
     activeLyric,
     activeSection,

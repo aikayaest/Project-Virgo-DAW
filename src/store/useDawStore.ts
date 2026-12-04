@@ -446,7 +446,14 @@ export const useDawStore = create<DawStore>((set, get) => ({
           selectedTrackId: nextTrackId,
           selectedClipId: nextClipId,
         });
-        audioEngine.syncProject(incoming);
+        const isVisualOnlySync =
+          sameProject &&
+          typeof msg.summary === 'string' &&
+          (msg.summary.startsWith('Configured visualizer') ||
+            msg.summary.includes('custom visualizer'));
+        if (!isVisualOnlySync) {
+          audioEngine.syncProject(incoming);
+        }
 
         if ((msg.source === 'mcp' || msg.source === 'watcher') && msg.summary) {
           get().notify(`${msg.source === 'mcp' ? 'MCP Agent' : 'Live Sync'}: ${msg.summary}`, msg.source);

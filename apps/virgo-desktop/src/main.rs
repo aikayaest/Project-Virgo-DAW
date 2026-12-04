@@ -533,7 +533,7 @@ fn try_apply_live_audio_update(
 fn is_rapid_ui_param_command(cmd_id: &str) -> bool {
     matches!(
         cmd_id,
-        "track.mixer" | "track.synth" | "transport.update" | "track.fx"
+        "track.mixer" | "track.synth" | "transport.update" | "track.fx" | "visualizer.configure"
     )
 }
 
@@ -1227,7 +1227,10 @@ fn execute_desktop_command(
         }
     };
 
-    if let Some(proj) = proj_clone {
+    let is_visual_only = cmd_id.starts_with("visualizer.");
+    if let Some(proj) = proj_clone
+        && !is_visual_only
+    {
         if switches_project {
             st.graph_scheduler.schedule(proj, proj_dir, true);
         } else if !try_apply_live_audio_update(

@@ -80,33 +80,33 @@ export interface BuiltinSceneMeta {
 export const BUILTIN_SCENES: BuiltinSceneMeta[] = [
   {
     id: 'neon_rain',
-    name: 'Neon Rain Constellation',
-    description: 'Slanted neon rain, reactive Virgo stars lit by MIDI notes, horizon reflections, and beat meteors.',
-    badge: 'MIDI + Stars',
+    name: 'Cyber Rain & Virgo Sky',
+    description: 'GPU rain-streaked glass, volumetric city bokeh, puddle reflections, and starlight Virgo constellation.',
+    badge: 'GPU Shader',
   },
   {
     id: 'vinyl_stage',
-    name: 'Cover Art Vinyl Stage',
-    description: 'Spinning project cover art disc, radial harmonic spectrum halo, and floating synced lyrics.',
+    name: 'Holographic Vinyl Sanctuary',
+    description: 'Volumetric iridescent nebula, glossy spinning cover-art vinyl, and 96-band optical halo spectrum.',
     badge: 'Cover Art',
   },
   {
     id: 'horizon_grid',
-    name: 'Synthwave Horizon Grid',
-    description: '3D perspective sun, bass-reactive neon terrain grid, and live MIDI pitch ribbons.',
-    badge: '3D Grid',
+    name: 'Solar Eclipse Outrun',
+    description: 'Raymarched 3D mountain valley, plasma solar eclipse, infinite BPM-locked neon highway & laser beams.',
+    badge: '3D Raymarch',
   },
   {
     id: 'prism_ribbons',
-    name: 'Harmonic Prism Ribbons',
-    description: 'Layered per-track aurora waves and velocity-reactive prism shockwaves.',
-    badge: 'Per-Track',
+    name: 'Liquid Aurora Silk',
+    description: 'Multi-octave domain-warped FBM plasma silk with prismatic dispersion and MIDI light shockwaves.',
+    badge: 'Fluid FBM',
   },
   {
     id: 'kinetic_lyrics',
-    name: 'Kinetic Lyric Stage',
-    description: 'Editorial music-video typography, section-marker transitions, and beat-locked vocal captions.',
-    badge: 'Typography',
+    name: 'Concert Stage & Lyrics',
+    description: 'Volumetric sweeping concert spotlights, anamorphic lens flares, and bold kinetic vocal typography.',
+    badge: 'Stage Lights',
   },
 ];
 
@@ -135,6 +135,8 @@ export interface VisualizerFrame {
   mid: number; // 0..1
   high: number; // 0..1
   kickPulse: number; // 0..1
+  transient: number; // 0..1 snappy onset impulse
+  spectrum: number[]; // 64-band smoothed harmonic spectrum (0..1)
   activeNotes: ActiveVisualizerNote[];
   activeLyric: { line: string; word: string } | null;
   activeSection: { name: string; color: string } | null;

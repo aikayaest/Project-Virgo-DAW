@@ -1,14 +1,15 @@
 import type { VisualizerFrame } from './visualizerTypes';
+import type { VirgoWebGLRenderer } from './webglRenderer';
 
 const VIRGO_STARS = [
-  { x: 0.16, y: 0.48, r: 2.6, name: 'Zavijava' },
-  { x: 0.28, y: 0.40, r: 3.0, name: 'Porrima' },
-  { x: 0.40, y: 0.46, r: 2.8, name: 'Auva' },
-  { x: 0.36, y: 0.24, r: 2.8, name: 'Vindemiatrix' },
-  { x: 0.54, y: 0.38, r: 3.1, name: 'Heze' },
-  { x: 0.66, y: 0.56, r: 4.4, name: 'Spica' },
-  { x: 0.72, y: 0.34, r: 2.7, name: 'Syrma' },
-  { x: 0.84, y: 0.42, r: 2.5, name: 'Khambalia' },
+  { x: 0.17, y: 0.44, r: 2.8, name: 'Zavijava' },
+  { x: 0.29, y: 0.36, r: 3.2, name: 'Porrima' },
+  { x: 0.41, y: 0.42, r: 2.9, name: 'Auva' },
+  { x: 0.37, y: 0.21, r: 3.0, name: 'Vindemiatrix' },
+  { x: 0.54, y: 0.34, r: 3.2, name: 'Heze' },
+  { x: 0.65, y: 0.50, r: 4.8, name: 'Spica' },
+  { x: 0.72, y: 0.30, r: 2.9, name: 'Syrma' },
+  { x: 0.83, y: 0.38, r: 2.7, name: 'Khambalia' },
 ];
 const VIRGO_EDGES: Array<[number, number]> = [
   [0, 1],
@@ -21,66 +22,50 @@ const VIRGO_EDGES: Array<[number, number]> = [
   [5, 6],
 ];
 
-function drawBackdrop(ctx: CanvasRenderingContext2D, frame: VisualizerFrame) {
-  const { width: w, height: h, palette, bass } = frame;
-  const grad = ctx.createLinearGradient(0, 0, 0, h);
-  grad.addColorStop(0, palette.bgTop);
-  grad.addColorStop(1, palette.bgBottom);
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, w, h);
-
-  // Ambient center glow reactive to bass
-  const rad = ctx.createRadialGradient(
-    w * 0.5,
-    h * 0.46,
-    10,
-    w * 0.5,
-    h * 0.46,
-    Math.max(w, h) * (0.45 + bass * 0.18),
-  );
-  rad.addColorStop(0, `${palette.glow}2e`);
-  rad.addColorStop(0.55, `${palette.secondary}12`);
-  rad.addColorStop(1, 'rgba(0,0,0,0)');
-  ctx.fillStyle = rad;
-  ctx.fillRect(0, 0, w, h);
-}
-
-/** Scene 1: Neon Rain × Virgo Constellation */
-function renderNeonRain(ctx: CanvasRenderingContext2D, frame: VisualizerFrame) {
-  const { width: w, height: h, time, energy, bass, kickPulse, activeNotes, palette, bloom } = frame;
-  drawBackdrop(ctx, frame);
-
-  // Horizon water reflection strip
-  const waterY = h * 0.78;
-  const waterGrad = ctx.createLinearGradient(0, waterY, 0, h);
-  waterGrad.addColorStop(0, `${palette.primary}26`);
-  waterGrad.addColorStop(1, `${palette.bgTop}ee`);
-  ctx.fillStyle = waterGrad;
-  ctx.fillRect(0, waterY, w, h - waterY);
-
-  // Deterministic slanted neon rain (works identically in live & offline export!)
-  const dropCount = 78;
+function drawStarFlare(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  radius: number,
+  color: string,
+  intensity: number,
+) {
   ctx.save();
-  ctx.strokeStyle = `${palette.primary}44`;
-  ctx.lineWidth = Math.max(1, w * 0.0014);
+  ctx.globalCompositeOperation = 'lighter';
+  const glow = ctx.createRadialGradient(x, y, 0, x, y, radius * 5.5);
+  glow.addColorStop(0, `rgba(255,255,255,${Math.min(1, 0.75 + intensity * 0.25)})`);
+  glow.addColorStop(0.25, `${color}aa`);
+  glow.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = glow;
   ctx.beginPath();
-  for (let i = 0; i < dropCount; i++) {
-    const seedX = ((i * 197.31) % 1000) / 1000;
-    const speed = 0.28 + ((i * 73.17) % 100) / 220;
-    const yNorm = (seedX * 1.7 + time * speed * (1 + energy * 0.4)) % 1.15;
-    const x = ((seedX * w - time * 38 * speed) % (w + 80) + w + 80) % (w + 80) - 40;
-    const y = yNorm * h;
-    const len = (14 + (i % 5) * 6) * (0.85 + bass * 0.5);
-    ctx.moveTo(x, y);
-    ctx.lineTo(x - len * 0.16, y + len);
-  }
+  ctx.arc(x, y, radius * 5.5, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Crisp 4-point optical diffraction spikes
+  const spikeLen = radius * (3.5 + intensity * 5.5);
+  ctx.strokeStyle = `rgba(255,255,255,${Math.min(0.95, 0.45 + intensity * 0.5)})`;
+  ctx.lineWidth = Math.max(1, radius * 0.35);
+  ctx.beginPath();
+  ctx.moveTo(x - spikeLen, y);
+  ctx.lineTo(x + spikeLen, y);
+  ctx.moveTo(x, y - spikeLen * 0.85);
+  ctx.lineTo(x, y + spikeLen * 0.85);
   ctx.stroke();
   ctx.restore();
+}
 
-  // Virgo constellation edges
+/** HiDPI Foreground Layer 1: Cyber Rain & Virgo Star Constellation */
+function renderNeonRainForeground(ctx: CanvasRenderingContext2D, frame: VisualizerFrame) {
+  const { width: w, height: h, kickPulse, activeNotes, palette, bloom } = frame;
+  const scale = Math.max(0.75, Math.min(w, h) / 720);
+
+  // Delicate luminous constellation threads
   ctx.save();
-  ctx.strokeStyle = `${palette.primary}40`;
-  ctx.lineWidth = Math.max(1.2, w * 0.0016);
+  ctx.globalCompositeOperation = 'lighter';
+  ctx.strokeStyle = `${palette.primary}4a`;
+  ctx.lineWidth = 1.4 * scale;
+  ctx.shadowBlur = 12 * bloom * scale;
+  ctx.shadowColor = palette.primary;
   ctx.beginPath();
   for (const [a, b] of VIRGO_EDGES) {
     ctx.moveTo(VIRGO_STARS[a].x * w, VIRGO_STARS[a].y * h);
@@ -89,132 +74,144 @@ function renderNeonRain(ctx: CanvasRenderingContext2D, frame: VisualizerFrame) {
   ctx.stroke();
   ctx.restore();
 
-  // Compute star brightness from active MIDI notes
+  // Star optical flares reactive to active MIDI notes + kick
   const starBoost = VIRGO_STARS.map(() => kickPulse * 0.35);
   for (const note of activeNotes) {
     const idx = Math.abs(note.pitch) % VIRGO_STARS.length;
-    starBoost[idx] = Math.min(1.4, starBoost[idx] + note.velocity * (1 - note.age * 0.5));
+    starBoost[idx] = Math.min(1.5, starBoost[idx] + note.velocity * (1 - note.age * 0.5));
   }
-
   for (let i = 0; i < VIRGO_STARS.length; i++) {
     const s = VIRGO_STARS[i];
-    const sx = s.x * w;
-    const sy = s.y * h;
-    const boost = starBoost[i];
-    ctx.save();
-    ctx.shadowBlur = (10 + boost * 28) * bloom;
-    ctx.shadowColor = i === 5 ? palette.accent : palette.primary;
-    ctx.fillStyle = palette.text;
-    ctx.beginPath();
-    ctx.arc(sx, sy, (s.r + boost * 3.8) * Math.max(0.8, w / 960), 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
+    drawStarFlare(
+      ctx,
+      s.x * w,
+      s.y * h,
+      s.r * scale * (1 + starBoost[i] * 0.35),
+      i === 5 ? palette.accent : palette.primary,
+      starBoost[i],
+    );
   }
 
-  // Note ripples on the horizon + sky
+  // Shooting starlight meteors triggered by fresh MIDI notes
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
   for (const note of activeNotes) {
-    const nx = w * (0.1 + note.normPitch * 0.8);
-    const ny = waterY + (note.pitch % 5) * (h * 0.035);
-    const r = (12 + note.age * 68) * (w / 960);
-    ctx.save();
-    ctx.strokeStyle = note.trackColor || palette.accent;
-    ctx.lineWidth = Math.max(1.5, 3 * (1 - note.age));
-    ctx.globalAlpha = Math.max(0.05, (1 - note.age) * 0.85);
-    ctx.shadowBlur = 16 * bloom;
-    ctx.shadowColor = note.trackColor || palette.accent;
-    ctx.beginPath();
-    ctx.ellipse(nx, ny, r, r * 0.28, 0, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.restore();
-  }
+    if (note.age > 0.65) continue;
+    const t = note.age / 0.65;
+    const startX = w * (0.12 + note.normPitch * 0.72);
+    const startY = h * (0.08 + ((note.pitch * 23) % 28) / 100);
+    const dx = w * 0.14 * t;
+    const dy = h * 0.09 * t;
+    const headX = startX + dx;
+    const headY = startY + dy;
+    const tailX = headX - w * 0.075 * (1 - t * 0.4);
+    const tailY = headY - h * 0.048 * (1 - t * 0.4);
 
-  // Per-track subtle reflection bars at bottom
-  const count = Math.max(1, frame.tracks.length);
-  const barAreaW = w * 0.64;
-  const startX = (w - barAreaW) * 0.5;
-  const barW = Math.max(6, Math.min(28, barAreaW / count - 8));
-  frame.tracks.forEach((tr, idx) => {
-    const x = startX + (idx / Math.max(1, count - 1 || 1)) * (barAreaW - barW);
-    const bh = Math.max(4, tr.level * h * 0.15 * (0.7 + energy * 0.6));
-    ctx.save();
-    ctx.fillStyle = tr.color || palette.primary;
-    ctx.globalAlpha = 0.72;
-    ctx.shadowBlur = 14 * bloom;
-    ctx.shadowColor = tr.color || palette.primary;
-    ctx.fillRect(x, waterY - bh, barW, bh);
-    ctx.globalAlpha = 0.24;
-    ctx.fillRect(x, waterY + 2, barW, bh * 0.55);
-    ctx.restore();
-  });
+    const g = ctx.createLinearGradient(headX, headY, tailX, tailY);
+    g.addColorStop(0, `rgba(255,255,255,${(1 - t) * 0.95})`);
+    g.addColorStop(0.35, `${note.trackColor || palette.accent}cc`);
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.strokeStyle = g;
+    ctx.lineWidth = (2.2 + note.velocity * 2.2) * scale;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(headX, headY);
+    ctx.lineTo(tailX, tailY);
+    ctx.stroke();
+  }
+  ctx.restore();
 }
 
-/** Scene 2: Cover Art Vinyl Stage */
-function renderVinylStage(
+/** HiDPI Foreground Layer 2: Physically-Lit Holographic Vinyl Sanctuary */
+function renderVinylForeground(
   ctx: CanvasRenderingContext2D,
   frame: VisualizerFrame,
   coverImg: HTMLImageElement | null,
 ) {
-  const { width: w, height: h, time, energy, bass, kickPulse, activeNotes, palette, bloom } = frame;
-  drawBackdrop(ctx, frame);
-
+  const { width: w, height: h, time, bass, kickPulse, spectrum, palette, bloom } = frame;
   const cx = w * 0.5;
   const cy = h * 0.47;
   const minDim = Math.min(w, h);
-  const discR = minDim * (0.21 + kickPulse * 0.018);
+  const discR = minDim * (0.22 + kickPulse * 0.015);
 
-  // Outer radial harmonic spectrum halo
-  const bars = 64;
+  // 96-bar mirrored silky optical spectrum ring
+  const bars = 96;
   ctx.save();
   ctx.translate(cx, cy);
+  ctx.globalCompositeOperation = 'lighter';
   for (let i = 0; i < bars; i++) {
     const a = (i / bars) * Math.PI * 2 - Math.PI / 2;
-    const harmonic =
-      0.35 +
-      0.65 * Math.abs(Math.sin(i * 0.42 + time * 4.2) * Math.cos(i * 0.17 - time * 2.1));
-    const noteBoost = activeNotes.reduce((acc, n) => {
-      const dist = Math.abs((i / bars) - n.normPitch);
-      return dist < 0.08 ? Math.max(acc, (1 - dist / 0.08) * n.velocity) : acc;
-    }, 0);
-    const len = minDim * (0.03 + (energy * harmonic * 0.11 + noteBoost * 0.12 + bass * 0.04));
-    const r0 = discR + minDim * 0.025;
+    const mir = i < bars / 2 ? i / (bars / 2) : (bars - i) / (bars / 2);
+    const specIdx = Math.min(63, Math.floor(mir * 63));
+    const mag = spectrum[specIdx] || 0;
+    const len = minDim * (0.016 + Math.pow(mag, 1.15) * 0.145 + bass * 0.02);
+    const r0 = discR + minDim * 0.024;
     const r1 = r0 + len;
-    ctx.strokeStyle = i % 2 === 0 ? palette.primary : palette.secondary;
-    ctx.lineWidth = Math.max(2, minDim * 0.006);
+
+    const grad = ctx.createLinearGradient(
+      Math.cos(a) * r0,
+      Math.sin(a) * r0,
+      Math.cos(a) * r1,
+      Math.sin(a) * r1,
+    );
+    grad.addColorStop(0, palette.primary);
+    grad.addColorStop(0.6, palette.secondary);
+    grad.addColorStop(1, palette.accent);
+
+    ctx.strokeStyle = grad;
+    ctx.lineWidth = Math.max(1.8, minDim * 0.0046);
     ctx.lineCap = 'round';
-    ctx.shadowBlur = 14 * bloom;
+    ctx.shadowBlur = 12 * bloom;
     ctx.shadowColor = palette.glow;
     ctx.beginPath();
     ctx.moveTo(Math.cos(a) * r0, Math.sin(a) * r0);
     ctx.lineTo(Math.cos(a) * r1, Math.sin(a) * r1);
     ctx.stroke();
   }
+  ctx.restore();
 
-  // Spinning vinyl disc + cover art center
-  ctx.rotate(time * 0.65);
-  ctx.shadowBlur = 28 * bloom;
-  ctx.shadowColor = palette.glow;
-  ctx.fillStyle = '#090b12';
+  // Deep ambient shadow under vinyl disc
+  ctx.save();
+  ctx.translate(cx, cy);
+  const dropShadow = ctx.createRadialGradient(0, 0, discR * 0.85, 0, 0, discR * 1.28);
+  dropShadow.addColorStop(0, 'rgba(0,0,0,0.75)');
+  dropShadow.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = dropShadow;
+  ctx.beginPath();
+  ctx.arc(0, 0, discR * 1.28, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Spinning glossy vinyl body
+  ctx.save();
+  ctx.rotate(time * 0.58);
+
+  const vinylGrad = ctx.createRadialGradient(0, 0, discR * 0.1, 0, 0, discR);
+  vinylGrad.addColorStop(0, '#12151f');
+  vinylGrad.addColorStop(0.7, '#090b12');
+  vinylGrad.addColorStop(1, '#181c2a');
+  ctx.fillStyle = vinylGrad;
   ctx.beginPath();
   ctx.arc(0, 0, discR, 0, Math.PI * 2);
   ctx.fill();
 
-  // Subtle vinyl grooves
-  ctx.shadowBlur = 0;
-  ctx.strokeStyle = 'rgba(255,255,255,0.08)';
-  ctx.lineWidth = 1;
-  for (let g = 0.48; g <= 0.94; g += 0.08) {
+  // Micro-grooves
+  ctx.strokeStyle = 'rgba(255,255,255,0.065)';
+  ctx.lineWidth = Math.max(0.8, minDim * 0.0012);
+  for (let g = 0.56; g <= 0.96; g += 0.045) {
     ctx.beginPath();
     ctx.arc(0, 0, discR * g, 0, Math.PI * 2);
     ctx.stroke();
   }
 
-  // Center label (Cover Art if present, else holographic gradient)
-  const artR = discR * 0.62;
+  // Center Album Cover Art / Holographic Disc Label
+  const artR = discR * 0.54;
   ctx.save();
   ctx.beginPath();
   ctx.arc(0, 0, artR, 0, Math.PI * 2);
   ctx.clip();
   if (coverImg && coverImg.complete && coverImg.naturalWidth > 0) {
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(coverImg, -artR, -artR, artR * 2, artR * 2);
   } else {
     const cg = ctx.createLinearGradient(-artR, -artR, artR, artR);
@@ -225,225 +222,122 @@ function renderVinylStage(
     ctx.fillRect(-artR, -artR, artR * 2, artR * 2);
   }
   ctx.restore();
-
-  // Spindle hole
-  ctx.fillStyle = palette.bgTop;
-  ctx.beginPath();
-  ctx.arc(0, 0, discR * 0.08, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.restore();
-}
-
-/** Scene 3: Synthwave 3D Horizon Grid */
-function renderHorizonGrid(ctx: CanvasRenderingContext2D, frame: VisualizerFrame) {
-  const { width: w, height: h, time, beat, bass, energy, activeNotes, palette, bloom } = frame;
-  drawBackdrop(ctx, frame);
-
-  const horizonY = h * 0.56;
-  const cx = w * 0.5;
-  const sunR = Math.min(w, h) * (0.19 + bass * 0.03);
-
-  // Retro sliced glowing sun
-  ctx.save();
-  const sunGrad = ctx.createLinearGradient(cx, horizonY - sunR * 1.4, cx, horizonY);
-  sunGrad.addColorStop(0, palette.accent);
-  sunGrad.addColorStop(0.55, palette.secondary);
-  sunGrad.addColorStop(1, palette.primary);
-  ctx.fillStyle = sunGrad;
-  ctx.shadowBlur = 32 * bloom;
-  ctx.shadowColor = palette.accent;
-  ctx.beginPath();
-  ctx.arc(cx, horizonY - sunR * 0.15, sunR, Math.PI, 0);
-  ctx.fill();
-
-  // Horizontal sun cutout stripes
-  ctx.fillStyle = palette.bgBottom;
-  ctx.shadowBlur = 0;
-  for (let i = 0; i < 6; i++) {
-    const sy = horizonY - sunR * (0.12 + i * 0.12);
-    const sh = Math.max(2, sunR * 0.038 * (1 - i * 0.11));
-    ctx.fillRect(cx - sunR, sy, sunR * 2, sh);
-  }
   ctx.restore();
 
-  // 3D perspective floor grid scrolling on beat
-  ctx.save();
+  // Non-rotating anisotropic specular sheen across the vinyl glass
+  const sheen = ctx.createLinearGradient(-discR, -discR, discR, discR);
+  sheen.addColorStop(0, 'rgba(255,255,255,0.22)');
+  sheen.addColorStop(0.35, 'rgba(255,255,255,0.02)');
+  sheen.addColorStop(0.5, 'rgba(255,255,255,0.0)');
+  sheen.addColorStop(0.75, 'rgba(255,255,255,0.06)');
+  sheen.addColorStop(1, 'rgba(255,255,255,0.16)');
+  ctx.fillStyle = sheen;
+  ctx.beginPath();
+  ctx.arc(0, 0, discR, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Outer luminous rim + center spindle
   ctx.strokeStyle = `${palette.primary}99`;
-  ctx.lineWidth = Math.max(1.2, w * 0.0016);
-  ctx.shadowBlur = 12 * bloom;
-  ctx.shadowColor = palette.primary;
-
-  // Vertical converging lines
-  const vLines = 18;
-  for (let i = -vLines; i <= vLines; i++) {
-    const topX = cx + i * (w * 0.045);
-    const botX = cx + i * (w * 0.22);
-    ctx.beginPath();
-    ctx.moveTo(topX, horizonY);
-    ctx.lineTo(botX, h);
-    ctx.stroke();
-  }
-
-  // Horizontal perspective lines moving toward camera
-  const scroll = (beat * 0.5) % 1;
-  const hLines = 12;
-  for (let i = 0; i < hLines; i++) {
-    const depth = (i + scroll) / hLines;
-    const y = horizonY + Math.pow(depth, 2.2) * (h - horizonY);
-    ctx.globalAlpha = 0.2 + depth * 0.8;
-    ctx.beginPath();
-    ctx.moveTo(0, y);
-    ctx.lineTo(w, y);
-    ctx.stroke();
-  }
-  ctx.restore();
-
-  // Floating MIDI pitch beacons above horizon
-  for (const note of activeNotes) {
-    const nx = w * (0.08 + note.normPitch * 0.84);
-    const ny = horizonY - (0.06 + note.velocity * 0.34) * h;
-    ctx.save();
-    ctx.strokeStyle = note.trackColor || palette.accent;
-    ctx.lineWidth = 3;
-    ctx.shadowBlur = 18 * bloom;
-    ctx.shadowColor = note.trackColor || palette.accent;
-    ctx.globalAlpha = Math.max(0.15, 1 - note.age * 0.8);
-    ctx.beginPath();
-    ctx.moveTo(nx, horizonY);
-    ctx.lineTo(nx, ny);
-    ctx.stroke();
-    ctx.fillStyle = palette.text;
-    ctx.beginPath();
-    ctx.arc(nx, ny, 4 + energy * 4, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-  }
-
-  // Subtle horizon flash line
-  ctx.save();
-  ctx.strokeStyle = palette.accent;
-  ctx.lineWidth = 2 + bass * 4;
-  ctx.shadowBlur = 20 * bloom;
-  ctx.shadowColor = palette.accent;
+  ctx.lineWidth = Math.max(1.5, minDim * 0.0028);
   ctx.beginPath();
-  ctx.moveTo(0, horizonY);
-  ctx.lineTo(w, horizonY);
+  ctx.arc(0, 0, discR, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.fillStyle = '#070910';
+  ctx.beginPath();
+  ctx.arc(0, 0, discR * 0.065, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+  ctx.lineWidth = 1.2;
   ctx.stroke();
   ctx.restore();
 }
 
-/** Scene 4: Harmonic Prism Ribbons */
-function renderPrismRibbons(ctx: CanvasRenderingContext2D, frame: VisualizerFrame) {
-  const { width: w, height: h, time, energy, bass, activeNotes, tracks, palette, bloom } = frame;
-  drawBackdrop(ctx, frame);
+/** HiDPI Foreground Layer 3: Solar Eclipse MIDI Laser Beams */
+function renderHorizonForeground(ctx: CanvasRenderingContext2D, frame: VisualizerFrame) {
+  const { width: w, height: h, activeNotes, palette, bloom } = frame;
+  const horizonY = h * 0.46;
+  const scale = Math.max(0.75, Math.min(w, h) / 720);
 
-  const ribbonCount = Math.max(4, Math.min(8, tracks.length || 5));
-  for (let r = 0; r < ribbonCount; r++) {
-    const tr = tracks[r];
-    const level = tr ? Math.max(0.15, tr.level) : 0.25 + energy * 0.65;
-    const color = tr?.color || [palette.primary, palette.secondary, palette.accent, palette.glow][r % 4];
-    const baseY = h * (0.28 + (r / Math.max(1, ribbonCount - 1)) * 0.44);
-
-    ctx.save();
-    ctx.strokeStyle = color;
-    ctx.lineWidth = Math.max(2, (2.2 + level * 4.5) * (w / 1000));
-    ctx.shadowBlur = 22 * bloom;
-    ctx.shadowColor = color;
-    ctx.globalAlpha = 0.55 + level * 0.4;
-    ctx.beginPath();
-    const pts = 64;
-    for (let i = 0; i <= pts; i++) {
-      const nx = i / pts;
-      const x = nx * w;
-      const env = Math.sin(nx * Math.PI);
-      const y =
-        baseY +
-        Math.sin(nx * (5 + r) + time * (1.8 + r * 0.35)) * h * 0.08 * level * env +
-        Math.cos(nx * 11 - time * 2.4 + r) * h * 0.03 * (0.4 + bass) * env;
-      if (i === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
-    }
-    ctx.stroke();
-    ctx.restore();
-  }
-
-  // Note prism diamonds
-  for (const note of activeNotes) {
-    const nx = w * (0.1 + note.normPitch * 0.8);
-    const ny = h * (0.25 + ((note.pitch * 37) % 50) / 100);
-    const sz = (10 + note.velocity * 26) * (1 - note.age * 0.45);
-    ctx.save();
-    ctx.translate(nx, ny);
-    ctx.rotate(Math.PI / 4 + note.age * 0.6);
-    ctx.strokeStyle = note.trackColor || palette.accent;
-    ctx.lineWidth = 2;
-    ctx.shadowBlur = 18 * bloom;
-    ctx.shadowColor = note.trackColor || palette.accent;
-    ctx.globalAlpha = Math.max(0.1, 1 - note.age);
-    ctx.strokeRect(-sz / 2, -sz / 2, sz, sz);
-    ctx.restore();
-  }
-}
-
-/** Scene 5: Kinetic Lyric Stage */
-function renderKineticLyrics(ctx: CanvasRenderingContext2D, frame: VisualizerFrame) {
-  const { width: w, height: h, time, beat, kickPulse, energy, activeSection, activeLyric, palette, bloom } = frame;
-  drawBackdrop(ctx, frame);
-
-  // Subtle geometric beat rings behind typography
-  const cx = w * 0.5;
-  const cy = h * 0.5;
-  const maxR = Math.min(w, h) * 0.44;
   ctx.save();
-  for (let i = 0; i < 3; i++) {
-    const phase = (beat * 0.25 + i / 3) % 1;
-    const r = maxR * (0.25 + phase * 0.75);
-    ctx.strokeStyle = i % 2 === 0 ? palette.primary : palette.secondary;
-    ctx.lineWidth = 2;
-    ctx.globalAlpha = (1 - phase) * (0.2 + energy * 0.35);
+  ctx.globalCompositeOperation = 'lighter';
+  for (const note of activeNotes) {
+    const nx = w * (0.08 + note.normPitch * 0.84);
+    const beamH = h * (0.12 + note.velocity * 0.32) * (1 - note.age * 0.55);
+    const g = ctx.createLinearGradient(nx, horizonY, nx, horizonY - beamH);
+    g.addColorStop(0, `${note.trackColor || palette.accent}cc`);
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.strokeStyle = g;
+    ctx.lineWidth = (2.5 + note.velocity * 3.5) * scale;
+    ctx.shadowBlur = 16 * bloom * scale;
+    ctx.shadowColor = note.trackColor || palette.accent;
     ctx.beginPath();
-    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.moveTo(nx, horizonY);
+    ctx.lineTo(nx, horizonY - beamH);
     ctx.stroke();
   }
   ctx.restore();
+}
 
-  // Giant editorial hero text (active lyric or section or title)
+/** HiDPI Foreground Layer 4: Liquid Aurora Prismatic Note Shockwaves */
+function renderPrismForeground(ctx: CanvasRenderingContext2D, frame: VisualizerFrame) {
+  const { width: w, height: h, activeNotes, palette, bloom } = frame;
+  const scale = Math.max(0.75, Math.min(w, h) / 720);
+
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  for (const note of activeNotes) {
+    const nx = w * (0.12 + note.normPitch * 0.76);
+    const ny = h * (0.28 + ((note.pitch * 37) % 44) / 100);
+    const r = (18 + note.age * 115) * scale;
+    ctx.strokeStyle = note.trackColor || palette.accent;
+    ctx.lineWidth = Math.max(1.2, (3.2 * (1 - note.age)) * scale);
+    ctx.globalAlpha = Math.max(0.02, (1 - note.age) * 0.75);
+    ctx.shadowBlur = 22 * bloom * scale;
+    ctx.shadowColor = note.trackColor || palette.glow;
+    ctx.beginPath();
+    ctx.arc(nx, ny, r, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+/** HiDPI Foreground Layer 5: Concert Stage Kinetic Typography */
+function renderKineticForeground(ctx: CanvasRenderingContext2D, frame: VisualizerFrame) {
+  const { width: w, height: h, kickPulse, activeSection, activeLyric, palette, bloom } = frame;
+  const cx = w * 0.5;
+  const cy = h * 0.5;
+  const minDim = Math.min(w, h);
+
   const heroText = activeLyric?.word || activeSection?.name || frame.project.title;
   const subText = activeLyric?.line || frame.project.subtitle;
-  const scale = 1 + kickPulse * 0.08;
-  const fontSize = Math.round(Math.min(w, h) * 0.11);
+  const scale = 1 + kickPulse * 0.055;
+  const heroSize = Math.round(minDim * 0.125);
+  const subSize = Math.max(16, Math.round(minDim * 0.032));
 
   ctx.save();
   ctx.translate(cx, cy);
   ctx.scale(scale, scale);
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.font = `800 ${fontSize}px Inter, system-ui, sans-serif`;
-  ctx.fillStyle = palette.text;
-  ctx.shadowBlur = 28 * bloom;
+
+  // Soft volumetric glow pass
+  ctx.font = `900 ${heroSize}px Inter, system-ui, -apple-system, sans-serif`;
+  ctx.shadowBlur = 42 * bloom;
   ctx.shadowColor = palette.glow;
-  ctx.fillText(heroText.toUpperCase().slice(0, 26), 0, -fontSize * 0.14);
+  ctx.fillStyle = '#ffffff';
+  ctx.fillText(heroText.toUpperCase().slice(0, 24), 0, -heroSize * 0.1);
 
-  ctx.shadowBlur = 0;
-  ctx.font = `500 ${Math.max(14, Math.round(fontSize * 0.26))}px Inter, system-ui, sans-serif`;
+  // Subtle metallic gradient subtitle
+  ctx.shadowBlur = 14 * bloom;
+  ctx.shadowColor = 'rgba(0,0,0,0.8)';
+  ctx.font = `600 ${subSize}px Inter, system-ui, sans-serif`;
   ctx.fillStyle = palette.primary;
-  ctx.fillText(subText.slice(0, 56), 0, fontSize * 0.58);
+  ctx.fillText(subText.slice(0, 62), 0, heroSize * 0.62);
   ctx.restore();
-
-  // Floating subtle beat particles
-  for (let i = 0; i < 18; i++) {
-    const px = ((i * 131.7 + time * (22 + (i % 4) * 9)) % w + w) % w;
-    const py = h * (0.15 + ((i * 59.3) % 70) / 100);
-    ctx.fillStyle = i % 2 === 0 ? palette.accent : palette.primary;
-    ctx.globalAlpha = 0.25 + energy * 0.35;
-    ctx.beginPath();
-    ctx.arc(px, py, 2 + (i % 3), 0, Math.PI * 2);
-    ctx.fill();
-  }
-  ctx.globalAlpha = 1;
 }
 
-/** Shared Overlays: Cover Art corner badge, Synced Vocal Studio Lyrics, and Song HUD */
+/** Shared Cinema Overlays: Glassmorphic Cover Art, Crisp HUD, Synced Vocal Captions */
 export function renderSharedOverlays(
   ctx: CanvasRenderingContext2D,
   frame: VisualizerFrame,
@@ -451,104 +345,143 @@ export function renderSharedOverlays(
   effectiveSceneId: string,
 ) {
   const { width: w, height: h, palette, bloom } = frame;
-  const pad = Math.round(Math.min(w, h) * 0.045);
+  const minDim = Math.min(w, h);
+  const pad = Math.round(minDim * 0.048);
 
-  // 1. Track / Song HUD + optional Cover Art badge (top-left)
   if (frame.showTrackHud || (frame.showCoverArt && effectiveSceneId !== 'vinyl_stage')) {
     let textX = pad;
     const topY = pad;
-    const artSize = Math.round(Math.min(w, h) * 0.095);
+    const artSize = Math.round(minDim * 0.1);
 
-    if (frame.showCoverArt && coverImg && coverImg.complete && coverImg.naturalWidth > 0 && effectiveSceneId !== 'vinyl_stage') {
+    if (
+      frame.showCoverArt &&
+      coverImg &&
+      coverImg.complete &&
+      coverImg.naturalWidth > 0 &&
+      effectiveSceneId !== 'vinyl_stage'
+    ) {
       ctx.save();
+      ctx.shadowBlur = 24;
+      ctx.shadowColor = 'rgba(0,0,0,0.65)';
       ctx.beginPath();
-      ctx.roundRect(pad, topY, artSize, artSize, 10);
+      ctx.roundRect(pad, topY, artSize, artSize, Math.round(artSize * 0.16));
       ctx.clip();
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
       ctx.drawImage(coverImg, pad, topY, artSize, artSize);
       ctx.restore();
-      ctx.strokeStyle = `${palette.primary}88`;
-      ctx.lineWidth = 1.5;
+
+      ctx.strokeStyle = 'rgba(255,255,255,0.28)';
+      ctx.lineWidth = Math.max(1.2, minDim * 0.002);
       ctx.beginPath();
-      ctx.roundRect(pad, topY, artSize, artSize, 10);
+      ctx.roundRect(pad, topY, artSize, artSize, Math.round(artSize * 0.16));
       ctx.stroke();
-      textX = pad + artSize + 14;
+      textX = pad + artSize + Math.round(minDim * 0.022);
     }
 
     if (frame.showTrackHud) {
-      const titleSize = Math.max(15, Math.round(Math.min(w, h) * 0.032));
-      const subSize = Math.max(11, Math.round(titleSize * 0.56));
+      const titleSize = Math.max(18, Math.round(minDim * 0.036));
+      const subSize = Math.max(12, Math.round(titleSize * 0.54));
       ctx.save();
       ctx.textAlign = 'left';
       ctx.textBaseline = 'top';
-      ctx.font = `700 ${titleSize}px Inter, system-ui, sans-serif`;
-      ctx.fillStyle = palette.text;
-      ctx.shadowBlur = 10 * bloom;
-      ctx.shadowColor = 'rgba(0,0,0,0.6)';
+      ctx.font = `800 ${titleSize}px Inter, system-ui, sans-serif`;
+      ctx.fillStyle = '#ffffff';
+      ctx.shadowBlur = 16 * bloom;
+      ctx.shadowColor = 'rgba(0,0,0,0.78)';
       ctx.fillText(frame.project.title, textX, topY + 2);
 
-      ctx.shadowBlur = 0;
+      ctx.shadowBlur = 8;
       ctx.font = `500 ${subSize}px ui-monospace, SFMono-Regular, Menlo, monospace`;
-      ctx.fillStyle = `${palette.text}b0`;
-      ctx.fillText(frame.project.subtitle, textX, topY + titleSize + 6);
+      ctx.fillStyle = 'rgba(255,255,255,0.78)';
+      ctx.fillText(frame.project.subtitle, textX, topY + titleSize + Math.round(minDim * 0.01));
 
-      // Active section pill (top-right)
       if (frame.activeSection) {
         ctx.textAlign = 'right';
         ctx.font = `700 ${subSize}px ui-monospace, SFMono-Regular, Menlo, monospace`;
         ctx.fillStyle = frame.activeSection.color || palette.primary;
+        ctx.shadowBlur = 14 * bloom;
+        ctx.shadowColor = frame.activeSection.color || palette.primary;
         ctx.fillText(frame.activeSection.name.toUpperCase(), w - pad, topY + 6);
       }
       ctx.restore();
     }
   }
 
-  // 2. Synced Vocal Studio Lyric Captions (bottom center — skipped on kinetic_lyrics which renders hero lyrics)
+  // Synced Vocal Studio Lyric Captions (bottom center)
   if (frame.showLyrics && frame.activeLyric && effectiveSceneId !== 'kinetic_lyrics') {
-    const capSize = Math.max(18, Math.round(Math.min(w, h) * 0.044));
+    const capSize = Math.max(22, Math.round(minDim * 0.048));
     ctx.save();
     ctx.textAlign = 'center';
     ctx.textBaseline = 'bottom';
-    ctx.font = `700 ${capSize}px Inter, system-ui, sans-serif`;
-    ctx.shadowBlur = 18 * bloom;
+    ctx.font = `800 ${capSize}px Inter, system-ui, sans-serif`;
+    ctx.shadowBlur = 24 * bloom;
     ctx.shadowColor = palette.glow;
-    ctx.fillStyle = palette.text;
-    ctx.fillText(frame.activeLyric.line, w * 0.5, h - pad - 14);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(frame.activeLyric.line, w * 0.5, h - pad - Math.round(minDim * 0.02));
     ctx.restore();
   }
 
-  // 3. Minimal progress hairline at bottom
+  // Ultra-sleek progress hairline
   if (frame.showTrackHud) {
-    const barH = Math.max(2, Math.round(h * 0.004));
+    const barH = Math.max(2, Math.round(h * 0.0035));
     ctx.fillStyle = 'rgba(255,255,255,0.14)';
     ctx.fillRect(0, h - barH, w, barH);
-    ctx.fillStyle = palette.primary;
+    const pg = ctx.createLinearGradient(0, 0, w, 0);
+    pg.addColorStop(0, palette.primary);
+    pg.addColorStop(0.5, palette.secondary);
+    pg.addColorStop(1, palette.accent);
+    ctx.fillStyle = pg;
     ctx.fillRect(0, h - barH, w * frame.progress, barH);
   }
 }
 
+/**
+ * Full-GPU + HiDPI 2D Cinema Compositor.
+ * Renders the GLSL WebGL shader backdrop first, then composites crisp foreground layers & HUD.
+ */
 export function renderBuiltinScene(
   ctx: CanvasRenderingContext2D,
   sceneId: string,
   frame: VisualizerFrame,
   coverImg: HTMLImageElement | null,
+  webgl?: VirgoWebGLRenderer | null,
 ) {
+  const { width: w, height: h, palette } = frame;
+
+  // 1. GPU GLSL Shader Pass
+  if (webgl && webgl.available && webgl.render(sceneId, frame)) {
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(webgl.canvas, 0, 0, w, h);
+  } else {
+    const grad = ctx.createLinearGradient(0, 0, 0, h);
+    grad.addColorStop(0, palette.bgTop);
+    grad.addColorStop(1, palette.bgBottom);
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, w, h);
+  }
+
+  // 2. Scene-specific HiDPI Foreground Art Pass
   switch (sceneId) {
     case 'vinyl_stage':
-      renderVinylStage(ctx, frame, coverImg);
+      renderVinylForeground(ctx, frame, coverImg);
       break;
     case 'horizon_grid':
-      renderHorizonGrid(ctx, frame);
+      renderHorizonForeground(ctx, frame);
       break;
     case 'prism_ribbons':
-      renderPrismRibbons(ctx, frame);
+      renderPrismForeground(ctx, frame);
       break;
     case 'kinetic_lyrics':
-      renderKineticLyrics(ctx, frame);
+      renderKineticForeground(ctx, frame);
       break;
     case 'neon_rain':
     default:
-      renderNeonRain(ctx, frame);
+      renderNeonRainForeground(ctx, frame);
       break;
   }
+
+  // 3. Cinema Overlays (Cover Art, Synced Vocal Lyrics, Track HUD)
   renderSharedOverlays(ctx, frame, coverImg, sceneId);
 }

@@ -32,6 +32,7 @@ import {
 } from './visualizerTypes';
 import { beatToSeconds, buildVisualizerFrame, secondsToBeat } from './frameBuilder';
 import { renderBuiltinScene } from './builtinScenes';
+import { VirgoWebGLRenderer } from './webglRenderer';
 import {
   SandboxedCustomCanvas,
   SandboxedCustomCanvasHandle,
@@ -56,10 +57,20 @@ export const VisualizerModeView: React.FC = () => {
     else void play();
   }, [isPlaying, pause, play]);
 
-  const settings = useMemo(
+  const remoteSettings = useMemo(
     () => normalizeVisualizerSettings(project?.visualizer),
     [project?.visualizer],
   );
+  const [localSettings, setLocalSettings] = useState<VisualizerSettings>(remoteSettings);
+  const persistTimerRef = useRef<number | null>(null);
+  const pendingPatchRef = useRef<Partial<VisualizerSettings>>({});
+
+  // Sync external updates (e.g. from MCP agent or undo/redo) into localSettings
+  useEffect(() => {
+    setLocalSettings(remoteSettings);
+  }, [remoteSettings]);
+
+  const settings = localSettings;
 
   const [customList, setCustomList] = useState<CustomVisualizerSummary[]>([]);
   const [activeCustom, setActiveCustom] = useState<CustomVisualizerTemplate | null>(null);
@@ -88,34 +99,75 @@ export const VisualizerModeView: React.FC = () => {
   const exportCancelRef = useRef(false);
   const exportJobIdRef = useRef<string | null>(null);
 
+  const stageBoxRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const sandboxRef = useRef<SandboxedCustomCanvasHandle | null>(null);
+  const webglRef = useRef<VirgoWebGLRenderer | null>(null);
   const animStateRef = useRef<Record<string, any>>({});
+  const [stagePixels, setStagePixels] = useState<{ w: number; h: number }>({ w: 1280, h: 720 });
 
   const aspectInfo = useMemo(
     () => ASPECT_OPTIONS.find((a) => a.id === settings.aspect_ratio) || ASPECT_OPTIONS[0],
     [settings.aspect_ratio],
   );
 
-  // Preview resolution (crisp & fast at 60 fps)
-  const previewDims = useMemo(() => {
-    if (aspectInfo.id === '9:16') return { w: 540, h: 960 };
-    if (aspectInfo.id === '1:1') return { w: 720, h: 720 };
-    return { w: 960, h: 540 };
+  // Initialize GPU WebGL shader renderer once
+  useEffect(() => {
+    const renderer = new VirgoWebGLRenderer();
+    webglRef.current = renderer;
+    return () => {
+      renderer.dispose();
+      webglRef.current = null;
+    };
+  }, []);
+
+  // Measure real stage container and scale to native HiDPI pixels (crystal-sharp on 1080p/1440p/4K!)
+  useEffect(() => {
+    const el = stageBoxRef.current;
+    if (!el) return;
+    const updateSize = () => {
+      const rect = el.getBoundingClientRect();
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const w = Math.max(480, Math.min(2560, Math.round((rect.width * dpr) / 2) * 2));
+      const h = Math.max(360, Math.min(1440, Math.round((rect.height * dpr) / 2) * 2));
+      setStagePixels((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
+    };
+    updateSize();
+    const ro = new ResizeObserver(updateSize);
+    ro.observe(el);
+    return () => ro.disconnect();
   }, [aspectInfo.id]);
 
-  // Persist visualizer configuration through unified virgo-session command
+  const previewDims = stagePixels;
+
+  // Instant 0ms optimistic local update + debounced background save (never glitches audio!)
   const patchVisualizer = useCallback(
-    async (patch: Partial<VisualizerSettings>) => {
+    (patch: Partial<VisualizerSettings>) => {
       if (!project) return;
-      try {
-        await virgoBridge.execute('visualizer.configure', patch as Record<string, any>);
-      } catch (err) {
-        notify(`Visualizer update failed: ${String(err)}`, 'error');
+      setLocalSettings((prev) => ({ ...prev, ...patch }));
+      pendingPatchRef.current = { ...pendingPatchRef.current, ...patch };
+      if (persistTimerRef.current !== null) {
+        window.clearTimeout(persistTimerRef.current);
       }
+      persistTimerRef.current = window.setTimeout(() => {
+        const merged = pendingPatchRef.current;
+        pendingPatchRef.current = {};
+        persistTimerRef.current = null;
+        void virgoBridge.execute('visualizer.configure', merged as Record<string, any>).catch((err) => {
+          notify(`Visualizer update failed: ${String(err)}`, 'error');
+        });
+      }, 90);
     },
     [project, notify],
   );
+
+  useEffect(() => {
+    return () => {
+      if (persistTimerRef.current !== null) {
+        window.clearTimeout(persistTimerRef.current);
+      }
+    };
+  }, []);
 
   // Refresh workspace custom visualizers list
   const refreshCustomList = useCallback(async () => {
@@ -221,7 +273,7 @@ export const VisualizerModeView: React.FC = () => {
               canvasRef.current.width = previewDims.w;
               canvasRef.current.height = previewDims.h;
             }
-            renderBuiltinScene(ctx, effectiveSceneId, frame, coverImg);
+            renderBuiltinScene(ctx, effectiveSceneId, frame, coverImg, webglRef.current);
           }
         }
       }
@@ -369,8 +421,8 @@ export const VisualizerModeView: React.FC = () => {
         if (effectiveSceneId.startsWith('custom:') && sandboxRef.current) {
           dataUrl = await sandboxRef.current.captureFrame(frame, outW, outH, 0.9);
         } else if (offCtx) {
-          renderBuiltinScene(offCtx, effectiveSceneId, frame, coverImg);
-          dataUrl = offscreen.toDataURL('image/jpeg', 0.9);
+          renderBuiltinScene(offCtx, effectiveSceneId, frame, coverImg, webglRef.current);
+          dataUrl = offscreen.toDataURL('image/jpeg', 0.94);
         }
 
         if (batch.length === 0) batchStart = i;
@@ -465,9 +517,10 @@ export const VisualizerModeView: React.FC = () => {
         {/* Center Stage Preview */}
         <div className="flex-1 min-h-0 flex items-center justify-center p-4 bg-[#05070e] relative overflow-hidden">
           <div
+            ref={stageBoxRef}
             className="relative rounded-xl overflow-hidden shadow-2xl border border-white/10 bg-black flex items-center justify-center"
             style={{
-              aspectRatio: `${previewDims.w} / ${previewDims.h}`,
+              aspectRatio: `${aspectInfo.w} / ${aspectInfo.h}`,
               maxWidth: '100%',
               maxHeight: '100%',
               width: aspectInfo.id === '9:16' ? 'auto' : '100%',
