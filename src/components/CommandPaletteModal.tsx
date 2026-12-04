@@ -46,6 +46,7 @@ export const CommandPaletteModal: React.FC = () => {
   const setShowFirstSongMission = useWorkspaceStore((s) => s.setShowFirstSongMission);
   const setShowCompTempoModal = useWorkspaceStore((s) => s.setShowCompTempoModal);
   const setSettingsInitialTab = useWorkspaceStore((s) => s.setSettingsInitialTab);
+  const setShowProjectHub = useWorkspaceStore((s) => s.setShowProjectHub);
 
   const uiMode = useDawStore((s) => s.uiMode);
   const setUiMode = useDawStore((s) => s.setUiMode);
@@ -82,7 +83,20 @@ export const CommandPaletteModal: React.FC = () => {
         category: 'Workspace',
         shortcut: 'Tab',
         icon: <Gamepad2 className="w-3.5 h-3.5 text-[var(--v-primary-green)]" />,
-        run: () => setUiMode(uiMode === 'pro' ? 'play' : 'pro'),
+        run: () => {
+          setShowProjectHub(false, true);
+          setUiMode(uiMode === 'pro' ? 'play' : 'pro');
+        },
+      },
+      {
+        id: 'mode-vocal-studio',
+        label: 'Switch to Vocal Studio Mode (Singing Synth)',
+        category: 'Workspace',
+        icon: <Mic className="w-3.5 h-3.5 text-[var(--v-support-pink)]" />,
+        run: () => {
+          setShowProjectHub(false, false);
+          setUiMode('vocal');
+        },
       },
       {
         id: 'layout-sound-design',

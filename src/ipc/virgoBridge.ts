@@ -427,14 +427,6 @@ export const virgoBridge = {
     return invoke('virgo_preset_delete', { presetId });
   },
 
-  async openVocalStudioWindow(): Promise<{ ok: boolean; reused: boolean }> {
-    if (!isTauriRuntime()) {
-      window.open(`${window.location.pathname}?window=vocal-studio`, '_blank', 'width=1240,height=800');
-      return { ok: true, reused: false };
-    }
-    return invoke('virgo_open_vocal_studio_window');
-  },
-
   async vocalStudioSynthesize(payload: Record<string, any>): Promise<any> {
     return invoke('virgo_vocal_studio_synthesize', { payload });
   },

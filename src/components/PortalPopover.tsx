@@ -66,10 +66,16 @@ export const PortalPopover: React.FC<PortalPopoverProps> = ({
 
     updatePosition();
     const raf = requestAnimationFrame(updatePosition);
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined' && menuRef.current) {
+      ro = new ResizeObserver(() => updatePosition());
+      ro.observe(menuRef.current);
+    }
     window.addEventListener('resize', updatePosition);
     window.addEventListener('scroll', updatePosition, true);
     return () => {
       cancelAnimationFrame(raf);
+      ro?.disconnect();
       window.removeEventListener('resize', updatePosition);
       window.removeEventListener('scroll', updatePosition, true);
     };

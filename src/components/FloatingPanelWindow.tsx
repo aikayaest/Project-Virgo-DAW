@@ -16,7 +16,7 @@ interface FloatingPanelWindowProps {
 }
 
 /**
- * Undocked, draggable, resizable floating Studio Window (Unity/Blender style).
+ * Undocked, draggable, resizable floating Studio Window.
  * Remains freely moveable/resizable even when the Dock Layout Lock is enabled!
  */
 export const FloatingPanelWindow: React.FC<FloatingPanelWindowProps> = ({ win }) => {

@@ -2,10 +2,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   BookmarkPlus,
   ChevronDown,
-  Copy,
   FolderOpen,
   Mic,
-  Minus,
   Music2,
   Pause,
   Play,
@@ -13,18 +11,18 @@ import {
   Send,
   Sliders,
   Sparkles,
-  Square,
   Trash2,
   Upload,
   Wand2,
   Waves,
-  X,
 } from 'lucide-react';
+import { useShallow } from 'zustand/react/shallow';
+import { useDawStore } from '../store/useDawStore';
+import { useWorkspaceStore } from '../store/useWorkspaceStore';
 import { virgoBridge, VoicebankInfo, VocalsRuntimeStatus } from '../ipc/virgoBridge';
 import { NOTE_NAMES, SCALE_LABELS } from '../audio/musicTheory';
 import { BUILTIN_VOCALOID_PERSONAS } from '../data/presetsFallback';
 import { PortalPopover } from '../components/PortalPopover';
-import { VirgoTooltipLayer } from '../components/VirgoTooltipLayer';
 import { VocalNote, VocalNoteCanvas } from './VocalNoteCanvas';
 
 interface SavedSessionOption {
@@ -114,35 +112,56 @@ function buildStarterNotes(songKey: string, scale: string, presetKey: string): V
   });
 }
 
-export const VocalStudioWindow: React.FC = () => {
-  // Sync theme with main Virgo Studio window
-  useEffect(() => {
-    try {
-      const savedTheme = localStorage.getItem('virgo_daw_theme') || 'cosmic-temple';
-      document.documentElement.setAttribute('data-theme', savedTheme);
-    } catch {
-      document.documentElement.setAttribute('data-theme', 'cosmic-temple');
-    }
-    const onCtx = (e: MouseEvent) => {
-      const target = e.target as HTMLElement | null;
-      const tag = target?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || target?.isContentEditable) return;
-      e.preventDefault();
-    };
-    window.addEventListener('contextmenu', onCtx);
-    return () => window.removeEventListener('contextmenu', onCtx);
-  }, []);
+/**
+ * Native Virgo Vocal Studio Mode (3rd Studio Mode alongside Pro Studio and Play Mode).
+ * Runs directly inside the main Virgo Studio window with zero extra OS windows:
+ * - Interactive note & syllable canvas with live pitch + vibrato contour
+ * - Pure-Rust DiffSinger ONNX & neural formant singing engine
+ * - Save rendered vocals directly to Sound Library for drag-and-drop into any session
+ * - Split "Send to Pro Studio | ▾" button supporting active session, session picker, or create-new-session
+ */
+export const VocalStudioModeView: React.FC = () => {
+  const {
+    project,
+    listSavedProjects,
+    fetchSfxLibrary,
+    selectTrack,
+    setUiMode,
+    notify,
+  } = useDawStore(
+    useShallow((s) => ({
+      project: s.project,
+      listSavedProjects: s.listSavedProjects,
+      fetchSfxLibrary: s.fetchSfxLibrary,
+      selectTrack: s.selectTrack,
+      setUiMode: s.setUiMode,
+      notify: s.notify,
+    }))
+  );
 
-  const [appVersion, setAppVersion] = useState('2.0.1');
-  const [isMaximized, setIsMaximized] = useState(false);
+  const hasEnteredSession = useWorkspaceStore((s) => s.hasEnteredSession);
+  const setShowProjectHub = useWorkspaceStore((s) => s.setShowProjectHub);
+
   const [phraseName, setPhraseName] = useState('Vocal Lead Phrase');
-  const [bpm, setBpm] = useState(118);
-  const [songKey, setSongKey] = useState('C');
-  const [scale, setScale] = useState('minor');
+  const [bpm, setBpm] = useState(() =>
+    hasEnteredSession && project?.transport.bpm ? Math.round(project.transport.bpm) : 118
+  );
+  const [songKey, setSongKey] = useState(() =>
+    hasEnteredSession && project?.transport.key ? project.transport.key : 'C'
+  );
+  const [scale, setScale] = useState(() =>
+    hasEnteredSession && project?.transport.scale ? project.transport.scale : 'minor'
+  );
   const [snapBeats, setSnapBeats] = useState(0.5);
   const [pxPerBeat, setPxPerBeat] = useState(64);
   const [lyricsBar, setLyricsBar] = useState('Stay with me to-night in the light');
-  const [notes, setNotes] = useState<VocalNote[]>(() => buildStarterNotes('C', 'minor', 'emotional'));
+  const [notes, setNotes] = useState<VocalNote[]>(() =>
+    buildStarterNotes(
+      hasEnteredSession && project?.transport.key ? project.transport.key : 'C',
+      hasEnteredSession && project?.transport.scale ? project.transport.scale : 'minor',
+      'emotional'
+    )
+  );
 
   // Voice & Expression parameters
   const [voicebanks, setVoicebanks] = useState<VoicebankInfo[]>([]);
@@ -163,12 +182,7 @@ export const VocalStudioWindow: React.FC = () => {
   const [playheadBeat, setPlayheadBeat] = useState(0);
   const [statusMsg, setStatusMsg] = useState<{ text: string; kind: 'ok' | 'err' } | null>(null);
 
-  // Active Session / Cold-Start Tracking & Send Popover
-  const [sessionState, setSessionState] = useState<{ entered: boolean; active_name: string; active_path: string }>({
-    entered: false,
-    active_name: '',
-    active_path: '',
-  });
+  // Send to Pro Studio / Session Picker Popover
   const [savedSessions, setSavedSessions] = useState<SavedSessionOption[]>([]);
   const [sendMenuOpen, setSendMenuOpen] = useState(false);
   const [newSessionName, setNewSessionName] = useState('New Vocal Song');
@@ -179,57 +193,71 @@ export const VocalStudioWindow: React.FC = () => {
   const [libSoundName, setLibSoundName] = useState('Vocal Lead Phrase');
   const [libCategory, setLibCategory] = useState('Vocals');
 
-  const sendSplitRef = useRef<HTMLButtonElement>(null);
+  // Anchor ref wraps BOTH halves of the split button so clicking either half never fights PortalPopover!
+  const sendSplitWrapRef = useRef<HTMLDivElement>(null);
   const saveLibRef = useRef<HTMLButtonElement>(null);
   const vbUploadRef = useRef<HTMLInputElement>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const activeSourceRef = useRef<AudioBufferSourceNode | null>(null);
   const rafRef = useRef<number | null>(null);
 
-  const flashStatus = (text: string, kind: 'ok' | 'err' = 'ok') => {
-    setStatusMsg({ text, kind });
-    window.setTimeout(() => {
-      setStatusMsg((cur) => (cur?.text === text ? null : cur));
-    }, 4500);
-  };
+  const flashStatus = useCallback(
+    (text: string, kind: 'ok' | 'err' = 'ok') => {
+      setStatusMsg({ text, kind });
+      notify(text, kind === 'err' ? 'error' : 'ui');
+      window.setTimeout(() => {
+        setStatusMsg((cur) => (cur?.text === text ? null : cur));
+      }, 4500);
+    },
+    [notify]
+  );
 
   const refreshContext = useCallback(async () => {
-    if (!virgoBridge.isDesktop()) return;
     try {
-      const [ver, rt, vbs, sessInfo, projRes] = await Promise.all([
-        virgoBridge.getAppVersion().catch(() => '2.0.1'),
-        virgoBridge.vocalsRuntimeStatus().catch(() => null),
-        virgoBridge.vocalsListVoicebanks().catch(() => []),
-        virgoBridge.getSessionEntered().catch(() => ({ entered: false, active_name: '', active_path: '' })),
-        virgoBridge.execute('project.list').catch(() => null),
+      const [rt, vbs, projList] = await Promise.all([
+        virgoBridge.isDesktop() ? virgoBridge.vocalsRuntimeStatus().catch(() => null) : Promise.resolve(null),
+        virgoBridge.isDesktop() ? virgoBridge.vocalsListVoicebanks().catch(() => []) : Promise.resolve([]),
+        listSavedProjects().catch(() => []),
       ]);
-      if (ver) setAppVersion(ver);
       if (rt) setRuntimeStatus(rt);
       setVoicebanks(Array.isArray(vbs) ? vbs : []);
-      if (Array.isArray(vbs) && vbs.length > 0 && !selectedVoicebank) {
-        setSelectedVoicebank(vbs[0].name);
+      if (Array.isArray(vbs) && vbs.length > 0) {
+        setSelectedVoicebank((prev) => prev || vbs[0].name);
       }
-      setSessionState(sessInfo);
-      const list = projRes?.data?.projects;
-      if (Array.isArray(list)) setSavedSessions(list);
+      setSavedSessions(Array.isArray(projList) ? projList : []);
     } catch {
       // ignore
     }
-  }, [selectedVoicebank]);
+  }, [listSavedProjects]);
 
   useEffect(() => {
     void refreshContext();
-    const unMax = virgoBridge.onWindowMaximizedChange(setIsMaximized);
     const unProj = virgoBridge.onProjectsUpdated(() => void refreshContext());
-    const unSync = virgoBridge.onStateSync(() => void refreshContext());
     return () => {
-      unMax();
       unProj();
-      unSync();
     };
   }, [refreshContext]);
 
-  // Clean lightweight synth tone preview when clicking/dragging notes on the vocal piano roll
+  const stopAudition = useCallback(() => {
+    if (rafRef.current !== null) {
+      window.cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+    try {
+      activeSourceRef.current?.stop();
+    } catch {
+      // ignore
+    }
+    activeSourceRef.current = null;
+    setAuditionPlaying(false);
+    setPlayheadBeat(0);
+  }, []);
+
+  useEffect(() => {
+    return () => stopAudition();
+  }, [stopAudition]);
+
+  // Clean lightweight synth tone preview when clicking/dragging notes on the vocal canvas
   const previewPitch = useCallback((midi: number) => {
     try {
       const ctx = audioCtxRef.current || new AudioContext();
@@ -248,21 +276,6 @@ export const VocalStudioWindow: React.FC = () => {
     } catch {
       // ignore
     }
-  }, []);
-
-  const stopAudition = useCallback(() => {
-    if (rafRef.current !== null) {
-      window.cancelAnimationFrame(rafRef.current);
-      rafRef.current = null;
-    }
-    try {
-      activeSourceRef.current?.stop();
-    } catch {
-      // ignore
-    }
-    activeSourceRef.current = null;
-    setAuditionPlaying(false);
-    setPlayheadBeat(0);
   }, []);
 
   const playAudition = async (audioPath?: string) => {
@@ -403,6 +416,7 @@ export const VocalStudioWindow: React.FC = () => {
   const executeSend = async (opts: { targetProjectPath?: string | null; createNewName?: string | null }) => {
     setSending(true);
     setSendMenuOpen(false);
+    stopAudition();
     try {
       let curDraft = draft;
       if (!curDraft) {
@@ -425,9 +439,13 @@ export const VocalStudioWindow: React.FC = () => {
         target_project_path: opts.targetProjectPath ?? null,
         create_new_project_name: opts.createNewName ?? null,
       });
-      if (res.ok) {
-        flashStatus(`Sent '${phraseName}' to Pro Studio (${res.project_name})!`);
-        void refreshContext();
+      if (res?.ok) {
+        setShowProjectHub(false, true);
+        setUiMode('pro');
+        if (res.track_id) {
+          selectTrack(res.track_id, res.clip_id || null);
+        }
+        notify(`Sent '${phraseName}' to Pro Studio (${res.project_name || project?.name || 'Session'})!`, 'ui');
       }
     } catch (err: any) {
       flashStatus(`Send to Pro Studio failed: ${err?.message || err}`, 'err');
@@ -437,13 +455,8 @@ export const VocalStudioWindow: React.FC = () => {
   };
 
   const handlePrimarySendClick = async () => {
-    // Refresh session state first so we know if user entered a session or cold-started from Home
-    const latestSess = await virgoBridge
-      .getSessionEntered()
-      .catch(() => sessionState);
-    setSessionState(latestSess);
-    if (!latestSess.entered) {
-      // Cold start: open session picker so user picks a target session or creates a new one!
+    if (!hasEnteredSession || !project) {
+      // Cold start from Home: open session picker so user picks an existing session or creates a new one
       await refreshContext();
       setSendMenuOpen(true);
       return;
@@ -464,6 +477,7 @@ export const VocalStudioWindow: React.FC = () => {
         libSoundName.trim() || phraseName.trim() || 'Vocal_Phrase',
         libCategory
       );
+      await fetchSfxLibrary().catch(() => {});
       setSaveLibOpen(false);
       flashStatus(`Saved '${libSoundName}' to Sound Library (${libCategory}) — drag into any session!`);
     } catch (err: any) {
@@ -495,7 +509,7 @@ export const VocalStudioWindow: React.FC = () => {
   );
 
   return (
-    <div className="h-screen w-screen flex flex-col virgo-bg text-[var(--v-text)] overflow-hidden select-none">
+    <div className="flex-1 flex flex-col min-h-0 virgo-bg text-[var(--v-text)] overflow-hidden select-none">
       <input
         ref={vbUploadRef}
         type="file"
@@ -504,28 +518,18 @@ export const VocalStudioWindow: React.FC = () => {
         className="hidden"
       />
 
-      {/* Custom Frameless OS Titlebar for Floating Vocal Studio */}
-      <header
-        data-tauri-drag-region
-        className="h-9 shrink-0 virgo-titlebar border-b border-[var(--v-border)] grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center px-3 gap-2"
-        onDoubleClick={(e) => {
-          if ((e.target as HTMLElement).closest('.virgo-no-drag')) return;
-          void virgoBridge.windowMaximizeToggle();
-        }}
-      >
+      {/* Native Vocal Studio Mode Header Strip */}
+      <div className="px-3 py-1.5 virgo-header-bar flex flex-wrap items-center justify-between gap-2 shrink-0 text-xs">
         <div className="flex items-center gap-2 min-w-0">
-          <span className="w-5 h-5 rounded-md bg-gradient-to-br from-pink-500 to-purple-600 flex items-center justify-center shadow">
-            <Mic className="w-3 h-3 text-white" />
+          <span className="w-6 h-6 rounded-lg bg-gradient-to-br from-pink-500 to-purple-600 flex items-center justify-center shadow shrink-0">
+            <Mic className="w-3.5 h-3.5 text-white" />
           </span>
-          <span className="font-bold tracking-wider text-[11px] bg-gradient-to-r from-pink-400 via-purple-300 to-sky-300 bg-clip-text text-transparent whitespace-nowrap">
+          <span className="font-extrabold tracking-wider text-[11.5px] bg-gradient-to-r from-pink-400 via-purple-300 to-sky-300 bg-clip-text text-transparent whitespace-nowrap">
             VIRGO VOCAL STUDIO
-          </span>
-          <span className="px-1.5 py-0.5 rounded bg-[var(--v-surface)] border border-[var(--v-border)] text-[9px] font-mono text-[var(--v-muted)]">
-            v{appVersion}
           </span>
           {runtimeStatus && (
             <span
-              className={`hidden md:inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-mono border ${
+              className={`hidden md:inline-flex items-center px-2 py-0.5 rounded-full text-[9.5px] font-mono border ${
                 runtimeStatus.available
                   ? 'bg-emerald-500/15 border-emerald-400/40 text-emerald-300'
                   : 'bg-amber-500/15 border-amber-400/40 text-amber-200'
@@ -536,45 +540,43 @@ export const VocalStudioWindow: React.FC = () => {
           )}
         </div>
 
-        {/* Center Active Target Indicator */}
-        <div className="justify-self-center flex items-center gap-1.5 text-[10.5px] font-mono px-2.5 py-0.5 rounded-full bg-[var(--v-surface)] border border-[var(--v-border)]">
+        {/* Center Active Target Session Indicator */}
+        <div className="flex items-center gap-1.5 text-[10.5px] font-mono px-2.5 py-0.5 rounded-full bg-[var(--v-surface)] border border-[var(--v-border)]">
           <span
             className={`w-1.5 h-1.5 rounded-full ${
-              sessionState.entered ? 'bg-[var(--v-primary-green)]' : 'bg-amber-400'
+              hasEnteredSession && project ? 'bg-[var(--v-primary-green)]' : 'bg-amber-400'
             }`}
           />
           <span className="text-[var(--v-muted)]">
-            {sessionState.entered ? `Target: ${sessionState.active_name}` : 'Standalone Mode (Choose Session on Send)'}
+            {hasEnteredSession && project
+              ? `Active Session: ${project.name}`
+              : 'Standalone Mode · Choose Target Session on Send'}
           </span>
         </div>
 
-        {/* Native OS Window Controls */}
-        <div className="justify-self-end flex items-center virgo-no-drag">
-          <button
-            onClick={() => void virgoBridge.windowMinimize()}
-            className="w-9 h-9 flex items-center justify-center text-[var(--v-muted)] hover:bg-[var(--v-surface)] hover:text-white transition-colors"
-            title="Minimize"
-          >
-            <Minus className="w-3.5 h-3.5" />
-          </button>
-          <button
-            onClick={() => void virgoBridge.windowMaximizeToggle().then(setIsMaximized)}
-            className="w-9 h-9 flex items-center justify-center text-[var(--v-muted)] hover:bg-[var(--v-surface)] hover:text-white transition-colors"
-            title={isMaximized ? 'Restore' : 'Maximize'}
-          >
-            {isMaximized ? <Copy className="w-3 h-3" /> : <Square className="w-3 h-3" />}
-          </button>
-          <button
-            onClick={() => void virgoBridge.windowClose()}
-            className="w-9 h-9 flex items-center justify-center text-[var(--v-muted)] hover:bg-rose-600 hover:text-white transition-colors"
-            title="Close Vocal Studio"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
+        <div className="flex items-center gap-1.5">
+          {hasEnteredSession && project && (
+            <button
+              type="button"
+              onClick={() => {
+                setBpm(Math.round(project.transport.bpm || 120));
+                setSongKey(project.transport.key || 'C');
+                setScale(project.transport.scale || 'minor');
+                flashStatus(
+                  `Matched active session (${Math.round(project.transport.bpm)} BPM · ${project.transport.key} ${project.transport.scale})`
+                );
+              }}
+              className="studio-btn py-0.5 px-2 text-[10px]"
+              data-vtip-title="Sync Key & BPM from Active Session"
+              data-vtip-desc="Match Vocal Studio tempo, key, and scale to your currently open Pro Studio session."
+            >
+              Sync Key/BPM
+            </button>
+          )}
         </div>
-      </header>
+      </div>
 
-      {/* Top Phrase, Musical Key & Quick Lyric Distributor Bar */}
+      {/* Phrase, Musical Key & Quick Lyric Distributor Bar */}
       <div className="px-3 py-2 virgo-panel border-b border-[var(--v-border)] flex flex-wrap items-center justify-between gap-2 shrink-0 text-xs">
         <div className="flex flex-wrap items-center gap-2">
           <input
@@ -657,6 +659,7 @@ export const VocalStudioWindow: React.FC = () => {
           </select>
 
           <button
+            type="button"
             onClick={() => transposeAll(1)}
             className="studio-btn px-1.5 text-[10px] font-mono"
             data-vtip-title="Transpose +1 Semitone"
@@ -664,6 +667,7 @@ export const VocalStudioWindow: React.FC = () => {
             +1st
           </button>
           <button
+            type="button"
             onClick={() => transposeAll(-1)}
             className="studio-btn px-1.5 text-[10px] font-mono"
             data-vtip-title="Transpose -1 Semitone"
@@ -671,6 +675,7 @@ export const VocalStudioWindow: React.FC = () => {
             -1st
           </button>
           <button
+            type="button"
             onClick={addHarmonyThirds}
             className="studio-btn text-purple-200 border-purple-400/45 text-[11px]"
             data-vtip-title="Add Diatonic Harmony Layer"
@@ -679,6 +684,7 @@ export const VocalStudioWindow: React.FC = () => {
             <Music2 className="w-3 h-3 text-purple-300" /> +Harmony
           </button>
           <button
+            type="button"
             onClick={() => {
               setNotes([]);
               setDraft(null);
@@ -702,6 +708,7 @@ export const VocalStudioWindow: React.FC = () => {
             className="studio-input flex-1 text-[11px]"
           />
           <button
+            type="button"
             onClick={handleDistributeLyrics}
             className="studio-btn border-pink-400/50 text-pink-200 hover:bg-pink-500/15 text-[11px]"
             data-vtip-title="Apply Lyrics to Notes"
@@ -753,6 +760,7 @@ export const VocalStudioWindow: React.FC = () => {
                 <Sparkles className="w-3.5 h-3.5" /> Voice Engine
               </span>
               <button
+                type="button"
                 onClick={() => vbUploadRef.current?.click()}
                 className="studio-btn py-0.5 px-2 text-[10px]"
                 data-vtip-title="Import DiffSinger Voicebank (.zip)"
@@ -911,9 +919,10 @@ export const VocalStudioWindow: React.FC = () => {
           {/* Synthesize CTA */}
           <div className="pt-2 space-y-2">
             <button
+              type="button"
               onClick={() => void handleSynthesize(true)}
               disabled={synthesizing || notes.length === 0}
-              className="w-full py-2.5 rounded-xl font-bold text-xs bg-gradient-to-r from-pink-500 via-purple-500 to-sky-500 text-white hover:brightness-110 disabled:opacity-45 flex items-center justify-center gap-2 shadow-lg transition-all"
+              className="w-full py-2.5 rounded-xl font-bold text-xs bg-gradient-to-r from-pink-500 via-purple-500 to-sky-500 text-white hover:brightness-110 disabled:opacity-45 flex items-center justify-center gap-2 shadow-lg transition-all cursor-pointer"
             >
               <Sparkles className="w-4 h-4" />
               {synthesizing ? 'Synthesizing Vocal…' : 'Synthesize & Audition'}
@@ -931,9 +940,10 @@ export const VocalStudioWindow: React.FC = () => {
         {/* Audition Playback & Waveform Preview */}
         <div className="flex items-center gap-3 flex-1 min-w-0">
           <button
+            type="button"
             onClick={() => (auditionPlaying ? stopAudition() : void playAudition())}
             disabled={!draft}
-            className="w-9 h-9 rounded-full bg-gradient-to-r from-[var(--v-primary-green)] to-emerald-400 text-black flex items-center justify-center disabled:opacity-35 shadow hover:brightness-110 shrink-0"
+            className="w-9 h-9 rounded-full bg-gradient-to-r from-[var(--v-primary-green)] to-emerald-400 text-black flex items-center justify-center disabled:opacity-35 shadow hover:brightness-110 shrink-0 cursor-pointer"
             data-vtip-title={auditionPlaying ? 'Stop Audition' : 'Play Synthesized Vocal'}
             data-vtip-desc="Listen to your rendered vocal phrase directly inside Vocal Studio."
           >
@@ -952,9 +962,11 @@ export const VocalStudioWindow: React.FC = () => {
                 ))}
               </div>
             ) : (
-              <span className="text-[11px] font-mono text-[var(--v-muted)] flex items-center gap-2">
-                <Waves className="w-3.5 h-3.5 text-pink-400" />
-                Hit Synthesize &amp; Audition to preview waveform — or click Send to auto-render &amp; deliver.
+              <span className="text-[11px] font-mono text-[var(--v-muted)] flex items-center gap-2 truncate">
+                <Waves className="w-3.5 h-3.5 text-pink-400 shrink-0" />
+                <span className="truncate">
+                  Hit Synthesize &amp; Audition to preview waveform — or click Send to auto-render &amp; deliver.
+                </span>
               </span>
             )}
             {draft && (
@@ -965,7 +977,7 @@ export const VocalStudioWindow: React.FC = () => {
           </div>
         </div>
 
-        {/* Status Toast */}
+        {/* Inline Status Pill */}
         {statusMsg && (
           <div
             className={`hidden xl:block max-w-xs truncate px-2.5 py-1 rounded-md text-[10.5px] font-mono border ${
@@ -983,7 +995,11 @@ export const VocalStudioWindow: React.FC = () => {
           {/* Save to Sound Library (Drag-and-drop into ANY session later!) */}
           <button
             ref={saveLibRef}
-            onClick={() => setSaveLibOpen((v) => !v)}
+            type="button"
+            onClick={() => {
+              setSendMenuOpen(false);
+              setSaveLibOpen((v) => !v);
+            }}
             className="studio-btn py-2 px-3 border-amber-400/50 text-amber-200 hover:bg-amber-500/15"
             data-vtip-title="Save Sound to Library"
             data-vtip-desc="Save this rendered vocal sound into your Sound Library (SFX & Samples → Vocals) so you can drag & drop it into any session later."
@@ -997,7 +1013,7 @@ export const VocalStudioWindow: React.FC = () => {
             anchorRef={saveLibRef}
             onClose={() => setSaveLibOpen(false)}
             align="right"
-            width={280}
+            width={284}
             zIndexClass="z-[9960]"
             className="rounded-xl virgo-panel border border-[var(--v-border)] shadow-2xl p-3 space-y-2.5 virgo-modal-enter"
           >
@@ -1038,18 +1054,22 @@ export const VocalStudioWindow: React.FC = () => {
           </PortalPopover>
 
           {/* Split Button: "Send to Pro Studio" | "▾" (Session Picker) */}
-          <div className="inline-flex items-stretch rounded-xl overflow-hidden border border-[var(--v-primary-green)] shadow-[0_0_16px_-4px_var(--v-glow)]">
+          <div
+            ref={sendSplitWrapRef}
+            className="inline-flex items-stretch rounded-xl overflow-hidden border border-[var(--v-primary-green)] shadow-[0_0_16px_-4px_var(--v-glow)]"
+          >
             <button
+              type="button"
               onClick={() => void handlePrimarySendClick()}
               disabled={sending || notes.length === 0}
-              className="px-3.5 py-2 bg-gradient-to-r from-[var(--v-primary-green)] to-[var(--v-primary-yellow)] text-black font-bold text-xs inline-flex items-center gap-1.5 hover:brightness-105 disabled:opacity-45 transition-all"
+              className="px-3.5 py-2 bg-gradient-to-r from-[var(--v-primary-green)] to-[var(--v-primary-yellow)] text-black font-bold text-xs inline-flex items-center gap-1.5 hover:brightness-105 disabled:opacity-45 transition-all cursor-pointer"
               data-vtip-title={
-                sessionState.entered
-                  ? `Send to Active Session (${sessionState.active_name})`
+                hasEnteredSession && project
+                  ? `Send to Active Session (${project.name})`
                   : 'Choose Session & Send to Pro Studio'
               }
               data-vtip-desc={
-                sessionState.entered
+                hasEnteredSession && project
                   ? 'Send this vocal straight into your currently active Pro Studio session (or click the arrow to pick another session).'
                   : 'No active session open yet — click to pick an existing session or create a new session and send this vocal there.'
               }
@@ -1058,13 +1078,14 @@ export const VocalStudioWindow: React.FC = () => {
               <span>{sending ? 'Sending…' : 'Send to Pro Studio'}</span>
             </button>
             <button
-              ref={sendSplitRef}
+              type="button"
               onClick={async () => {
+                setSaveLibOpen(false);
                 await refreshContext();
                 setSendMenuOpen((v) => !v);
               }}
               disabled={sending || notes.length === 0}
-              className="px-2 bg-[var(--v-primary-yellow)] text-black border-l border-black/20 hover:brightness-95 flex items-center justify-center disabled:opacity-45"
+              className="px-2 bg-[var(--v-primary-yellow)] text-black border-l border-black/20 hover:brightness-95 flex items-center justify-center disabled:opacity-45 cursor-pointer"
               data-vtip-title="Choose Target Session"
               data-vtip-desc="Pick any saved session OR create a brand-new session to send this vocal to."
             >
@@ -1075,27 +1096,28 @@ export const VocalStudioWindow: React.FC = () => {
           {/* Target Session Picker Popover (Active / Any Saved / Create New) */}
           <PortalPopover
             open={sendMenuOpen}
-            anchorRef={sendSplitRef}
+            anchorRef={sendSplitWrapRef}
             onClose={() => setSendMenuOpen(false)}
             align="right"
-            width={300}
+            width={308}
             zIndexClass="z-[9960]"
             className="rounded-xl virgo-panel border border-[var(--v-border)] shadow-2xl p-3 space-y-2.5 virgo-modal-enter"
           >
             <div className="text-[11px] font-bold text-[var(--v-primary-yellow)] flex items-center justify-between">
               <span>Send Vocal To Session</span>
               <span className="text-[9.5px] font-mono text-[var(--v-muted)]">
-                {sessionState.entered ? 'Session Open' : 'Cold Start'}
+                {hasEnteredSession && project ? 'Session Active' : 'No Session Open'}
               </span>
             </div>
 
-            {sessionState.entered && sessionState.active_name && (
+            {hasEnteredSession && project && (
               <button
+                type="button"
                 onClick={() => void executeSend({})}
-                className="w-full p-2 rounded-lg bg-emerald-500/15 border border-emerald-400/50 hover:bg-emerald-500/25 text-left transition-colors"
+                className="w-full p-2 rounded-lg bg-emerald-500/15 border border-emerald-400/50 hover:bg-emerald-500/25 text-left transition-colors cursor-pointer"
               >
                 <div className="text-[9.5px] font-mono uppercase text-emerald-300">Currently Active Session</div>
-                <div className="text-xs font-bold text-white truncate">{sessionState.active_name}</div>
+                <div className="text-xs font-bold text-white truncate">{project.name}</div>
               </button>
             )}
 
@@ -1103,13 +1125,16 @@ export const VocalStudioWindow: React.FC = () => {
               <div className="text-[9.5px] font-mono uppercase text-[var(--v-muted)]">Pick Existing Session</div>
               <div className="max-h-40 overflow-y-auto space-y-1 pr-0.5">
                 {savedSessions.length === 0 && (
-                  <div className="text-[10.5px] text-[var(--v-muted)] py-2 text-center">No saved sessions found yet.</div>
+                  <div className="text-[10.5px] text-[var(--v-muted)] py-2 text-center">
+                    No saved sessions found yet.
+                  </div>
                 )}
                 {savedSessions.map((s) => (
                   <button
                     key={s.file_path}
+                    type="button"
                     onClick={() => void executeSend({ targetProjectPath: s.file_path })}
-                    className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--v-surface)] hover:bg-[var(--v-elevated)] border border-[var(--v-border-soft)] flex items-center justify-between gap-2 text-left transition-colors"
+                    className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--v-surface)] hover:bg-[var(--v-elevated)] border border-[var(--v-border-soft)] flex items-center justify-between gap-2 text-left transition-colors cursor-pointer"
                   >
                     <div className="min-w-0">
                       <div className="text-[11px] font-semibold text-[var(--v-text)] truncate">{s.name}</div>
@@ -1146,8 +1171,6 @@ export const VocalStudioWindow: React.FC = () => {
           </PortalPopover>
         </div>
       </footer>
-
-      <VirgoTooltipLayer />
     </div>
   );
 };

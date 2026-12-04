@@ -30,8 +30,8 @@ type DropTargetChoice =
   | null;
 
 /**
- * Photoshop + Unreal/Unity Collapsible Studio Dock Shell.
- * - Slim Photoshop-style icon rails on Left, Right, and Bottom edges (all collapsible).
+ * Collapsible Modular Studio Dock Shell.
+ * - Slim collapsible icon rails on Left, Right, and Bottom edges.
  * - Drag ANY panel icon/header between Left, Right, and Bottom docks, OR stack 2 panels vertically
  *   inside Left or Right dock (e.g. Instruments on top + SFX Samples below) so panels never crowd each other out!
  * - Undock any panel into a draggable, resizable floating window.
@@ -516,10 +516,10 @@ export const StudioDockShell: React.FC = () => {
   return (
     <div className="flex-1 flex flex-col min-h-0 overflow-hidden relative">
       <div className="flex-1 flex min-h-0 overflow-hidden">
-        {/* Optional Photoshop Quick-Edit Tool Strip on Left edge (default!) */}
+        {/* Optional Quick-Edit Tool Strip on Left edge (default) */}
         {quickToolsPosition === 'left' && <QuickToolsRail />}
 
-        {/* Left Collapsible Photoshop Icon Rail + Resizable Split-Stack Drawer */}
+        {/* Left Collapsible Icon Rail + Resizable Split-Stack Drawer */}
         {renderSideRail('left')}
         {renderSideDrawer('left')}
         {docks.left.open && docks.left.activePrimary && (
@@ -562,7 +562,7 @@ export const StudioDockShell: React.FC = () => {
             </div>
           )}
 
-          {/* Slim Photoshop Bottom Icon Rail + Resize Bar + Focus Modes */}
+          {/* Slim Bottom Icon Rail + Resize Bar + Focus Modes */}
           <div
             data-panel-drop="bottom-primary"
             onMouseDown={bottomVisible && !fullBottomEditor ? startBottomResize : undefined}
@@ -663,7 +663,7 @@ export const StudioDockShell: React.FC = () => {
                   }`}
                   data-vtip-title="Channel Rack"
                   data-vtip-key="F6"
-                  data-vtip-desc="Toggle the floating FL-style Channel Rack step grid overlay."
+                  data-vtip-desc="Toggle the floating Channel Rack step grid overlay."
                 >
                   <Layers className="w-3 h-3" /> F6
                 </button>
@@ -740,7 +740,7 @@ export const StudioDockShell: React.FC = () => {
           )}
         </div>
 
-        {/* Right Resizable Split-Stack Drawer + Right Collapsible Photoshop Icon Rail */}
+        {/* Right Resizable Split-Stack Drawer + Right Collapsible Icon Rail */}
         {docks.right.open && docks.right.activePrimary && (
           <div
             onMouseDown={(e) => startSideResize('right', e)}

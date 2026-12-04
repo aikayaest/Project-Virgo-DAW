@@ -590,7 +590,7 @@ export const ArrangementView: React.FC = () => {
     return () => ro.disconnect();
   }, []);
 
-  // Ctrl + Mouse Wheel horizontal zoom anchored around cursor (like CapCut / FL Studio / Premiere)
+  // Ctrl + Mouse Wheel horizontal zoom anchored around cursor
   useEffect(() => {
     const el = scrollContainerRef.current;
     if (!el) return;

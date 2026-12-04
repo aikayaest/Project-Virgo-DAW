@@ -270,7 +270,7 @@ export const LAYOUT_PRESETS: Record<StudioLayoutPresetId, LayoutPresetDef> = {
   minimal: {
     id: 'minimal',
     name: 'Clean Canvas',
-    desc: 'All side & bottom docks collapsed into slim Photoshop icon rails for maximum timeline view',
+    desc: 'All side & bottom docks collapsed into slim collapsible icon rails for maximum timeline view',
     docks: {
       left: {
         panels: ['instruments', 'presets', 'sfx', 'plugins'],
@@ -554,7 +554,7 @@ interface WorkspaceStore extends PersistedWorkspaceV4 {
   setShowIconDescriptions: (v: boolean) => void;
   setShowFeatureInfoCards: (v: boolean) => void;
   setOpenHubOnLaunch: (v: boolean) => void;
-  setShowProjectHub: (v: boolean) => void;
+  setShowProjectHub: (v: boolean, markSessionEntered?: boolean) => void;
   setHasEnteredSession: (v: boolean) => void;
 
   // Compatibility helpers
@@ -941,10 +941,14 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
     setShowIconDescriptions: (showIconDescriptions) => update(() => ({ showIconDescriptions })),
     setShowFeatureInfoCards: (showFeatureInfoCards) => update(() => ({ showFeatureInfoCards })),
     setOpenHubOnLaunch: (openHubOnLaunch) => update(() => ({ openHubOnLaunch })),
-    setShowProjectHub: (showProjectHub) => {
+    setShowProjectHub: (showProjectHub, markSessionEntered = true) => {
       if (!showProjectHub) {
-        if (virgoBridge.isDesktop()) void virgoBridge.setSessionEntered(true).catch(() => {});
-        set({ showProjectHub: false, hasEnteredSession: true });
+        if (markSessionEntered) {
+          if (virgoBridge.isDesktop()) void virgoBridge.setSessionEntered(true).catch(() => {});
+          set({ showProjectHub: false, hasEnteredSession: true });
+        } else {
+          set({ showProjectHub: false });
+        }
       } else {
         set({ showProjectHub: true });
       }

@@ -106,7 +106,7 @@ export const PRO_STUDIO_TOUR: TourStep[] = [
     selector: '[data-tour="pro-tabs"]',
     title: '4. Studio Editor Dock Tabs',
     whatItDoes:
-      'Switch the bottom half between Piano Roll (draw notes & chords), Step Sequencer (drum beat grid), Console Mixer & FX (volume/pan/EQ/reverb), and Vocal Studio (Auto-Tune & Vocaloid).',
+      'Switch the bottom half between Piano Roll (draw notes & chords), Step Sequencer (drum beat grid), Console Mixer & FX (volume/pan/EQ/reverb), and Vocal Studio (Auto-Tune & Neural Singing).',
     tryNow: 'Click through Piano Roll, Step Sequencer, Console Mixer, and Vocal Studio to peek at each!',
   },
   {

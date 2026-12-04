@@ -525,7 +525,7 @@ export const PianoRoll: React.FC = () => {
   const handleCanvasMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
     rootRef.current?.focus();
 
-    // Middle-click drag pan (FL Studio feel)
+    // Middle-click drag pan
     if (e.button === 1 && scrollRef.current) {
       e.preventDefault();
       const el = scrollRef.current;

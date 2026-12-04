@@ -317,7 +317,8 @@ export const VirgoTitleBar: React.FC = () => {
       { label: t('menu_prefs'), shortcut: formatCombo(keybinds.open_settings), action: () => openSettings('workspace'), dividerBefore: true },
     ],
     view: [
-      { label: uiMode === 'pro' ? t('menu_switch_play') : t('menu_switch_pro'), shortcut: formatCombo(keybinds.toggle_play_mode), action: () => setUiMode(uiMode === 'pro' ? 'play' : 'pro') },
+      { label: uiMode === 'pro' ? t('menu_switch_play') : t('menu_switch_pro'), shortcut: formatCombo(keybinds.toggle_play_mode), action: () => { setShowProjectHub(false, true); setUiMode(uiMode === 'pro' ? 'play' : 'pro'); } },
+      { label: isTr ? 'Vokal Stüdyo Moduna Geç' : 'Switch to Vocal Studio Mode', action: () => { setShowProjectHub(false, false); setUiMode('vocal'); } },
       { label: isTr ? 'Hızlı Komut Paleti' : 'Quick Command Palette', shortcut: formatCombo(keybinds.command_palette), action: () => setShowCommandPalette(true) },
       { label: leftRailOpen ? (isTr ? 'Sol Tarayıcıyı Gizle' : 'Hide Left Studio Browser') : (isTr ? 'Sol Tarayıcıyı Göster' : 'Show Left Studio Browser'), shortcut: formatCombo(keybinds.toggle_left_rail), action: () => setLeftRailOpen(!leftRailOpen), dividerBefore: true },
       { label: showInspector ? t('menu_hide_inspector') : t('menu_show_inspector'), shortcut: formatCombo(keybinds.toggle_inspector), action: () => setShowInspector(!showInspector) },
@@ -459,11 +460,12 @@ export const VirgoTitleBar: React.FC = () => {
 
       {/* Center: Dead-Centered Mode Switcher + Command Palette */}
       <div className="flex items-center justify-center gap-2 virgo-no-drag justify-self-center">
-        {/* Clean Pro Studio | Play Mode Segmented Switcher */}
+        {/* Clean Pro Studio | Play Mode | Vocal Studio Segmented Switcher */}
         <div className="flex items-center rounded-lg border border-[var(--v-border)] virgo-surface p-0.5">
           <button
+            type="button"
             onClick={() => {
-              setShowProjectHub(false);
+              setShowProjectHub(false, true);
               setUiMode('pro');
             }}
             className={`px-2.5 py-0.5 rounded-md text-[10.5px] font-semibold flex items-center gap-1.5 transition-all virgo-press ${
@@ -473,14 +475,15 @@ export const VirgoTitleBar: React.FC = () => {
             }`}
             data-vtip-title="Pro Studio DAW"
             data-vtip-key="Tab"
-            data-vtip-desc="Full multi-track timeline, Piano Roll, Console Mixer, Automation & Vocal Studio."
+            data-vtip-desc="Full multi-track timeline, Piano Roll, Console Mixer, Automation & Effects."
           >
             <Sliders className="w-3 h-3 text-[var(--v-primary-green)]" />
             <span>{t('pro_studio')}</span>
           </button>
           <button
+            type="button"
             onClick={() => {
-              setShowProjectHub(false);
+              setShowProjectHub(false, true);
               setUiMode('play');
             }}
             className={`px-2.5 py-0.5 rounded-md text-[10.5px] font-semibold flex items-center gap-1.5 transition-all virgo-press ${
@@ -496,10 +499,18 @@ export const VirgoTitleBar: React.FC = () => {
             <span>{t('play_mode')}</span>
           </button>
           <button
-            onClick={() => void virgoBridge.openVocalStudioWindow()}
-            className="px-2.5 py-0.5 rounded-md text-[10.5px] font-semibold flex items-center gap-1.5 transition-all virgo-press text-pink-300 hover:bg-pink-500/15 hover:text-pink-200"
-            data-vtip-title="Vocal Studio (Standalone Window)"
-            data-vtip-desc="Open the dedicated Synthesizer V-style Vocal Studio in its own floating window."
+            type="button"
+            onClick={() => {
+              setShowProjectHub(false, false);
+              setUiMode('vocal');
+            }}
+            className={`px-2.5 py-0.5 rounded-md text-[10.5px] font-semibold flex items-center gap-1.5 transition-all virgo-press ${
+              !showProjectHub && uiMode === 'vocal'
+                ? 'bg-gradient-to-r from-pink-500/30 to-purple-500/30 text-pink-200 border border-pink-400/50 shadow-sm'
+                : 'text-pink-300 hover:bg-pink-500/15 hover:text-pink-200'
+            }`}
+            data-vtip-title="Vocal Studio Mode"
+            data-vtip-desc="Switch to Virgo's built-in Vocal Studio mode for note-by-note singing synthesis, harmonies, and Sound Library saving."
           >
             <Mic className="w-3 h-3 text-[var(--v-support-pink)]" />
             <span className="hidden lg:inline">{isTr ? 'Vokal Stüdyo' : 'Vocal Studio'}</span>

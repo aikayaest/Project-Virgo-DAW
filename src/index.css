@@ -551,11 +551,19 @@ input[type='range'].studio-fader:active::-webkit-slider-thumb {
   background: color-mix(in srgb, var(--v-primary-green) 55%, transparent);
 }
 
+/* Tauri v2 handles OS window dragging cleanly via `data-tauri-drag-region` on empty header space;
+   avoid `-webkit-app-region: drag` so WebView2 compositor hit-testing never swallows button clicks. */
 .virgo-drag {
-  -webkit-app-region: drag;
+  -webkit-app-region: no-drag;
 }
 
-.virgo-no-drag {
+.virgo-no-drag,
+[data-tauri-drag-region] button,
+[data-tauri-drag-region] input,
+[data-tauri-drag-region] select,
+[data-tauri-drag-region] textarea,
+[data-tauri-drag-region] a,
+[data-tauri-drag-region] [role='button'] {
   -webkit-app-region: no-drag;
 }
 

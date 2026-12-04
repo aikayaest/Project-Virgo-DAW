@@ -37,6 +37,9 @@ export function startAssetPointerDrag(
   }
 ) {
   if (e.button !== 0) return;
+  const rawTarget = e.target as HTMLElement | null;
+  const nestedInteractive = rawTarget?.closest('button, input, select, textarea, a');
+  if (nestedInteractive && nestedInteractive !== e.currentTarget) return;
   const startX = e.clientX;
   const startY = e.clientY;
   let dragging = false;

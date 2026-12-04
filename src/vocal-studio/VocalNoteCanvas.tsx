@@ -217,7 +217,7 @@ export const VocalNoteCanvas: React.FC<VocalNoteCanvasProps> = ({
     window.addEventListener('mouseup', onUp);
   };
 
-  // Synthesize smooth pitch + vibrato SVG curve connecting notes (Synthesizer V look!)
+  // Synthesize smooth pitch + vibrato SVG curve connecting notes
   const pitchCurvePath = useMemo(() => {
     if (notes.length === 0) return '';
     const sorted = [...notes].sort((a, b) => a.start_beat - b.start_beat);
@@ -357,7 +357,7 @@ export const VocalNoteCanvas: React.FC<VocalNoteCanvasProps> = ({
               />
             ))}
 
-            {/* Synthesizer V-Style Live Pitch & Vibrato Curve Overlay */}
+            {/* Live Pitch & Vibrato Curve Overlay */}
             {pitchCurvePath && (
               <svg
                 className="absolute inset-0 pointer-events-none z-20"

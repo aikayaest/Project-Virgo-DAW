@@ -59,7 +59,7 @@ export const TRANSLATIONS = {
     tab_piano_roll: 'Piano Roll (MIDI)',
     tab_step_seq: 'Step Sequencer',
     tab_mixer: 'Console Mixer & FX',
-    tab_vocal_studio: 'Vocaloid & AI Voices',
+    tab_vocal_studio: 'Vocal Studio',
     tab_sfx_library: 'SFX Library',
     shortcut_hint: 'Space: Play · Ctrl+B: Split · Ctrl+D: Dup · Ctrl+Z/Y: Undo/Redo · Ctrl+S: Save · F1: Guide',
 

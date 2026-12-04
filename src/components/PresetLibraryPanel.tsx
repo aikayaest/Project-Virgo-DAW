@@ -401,7 +401,11 @@ export const PresetLibraryPanel: React.FC = () => {
                       </div>
                     </div>
                   </div>
-                  <div className="flex items-center gap-0.5 shrink-0" onClick={(e) => e.stopPropagation()}>
+                  <div
+                    className="flex items-center gap-0.5 shrink-0"
+                    onMouseDown={(e) => e.stopPropagation()}
+                    onClick={(e) => e.stopPropagation()}
+                  >
                     <button
                       onClick={() => void handleApplyPreset(p)}
                       className="p-1 rounded text-[var(--v-primary-green)] hover:bg-emerald-500/15"

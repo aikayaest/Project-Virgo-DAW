@@ -534,8 +534,8 @@ export const MixAnalyzerModal: React.FC = () => {
                   className="studio-input w-full"
                 >
                   <option value="all">All 3 (.dawproject + .mid + .virgodaw bundle)</option>
-                  <option value="dawproject">Universal .dawproject (Cubase / Studio One / Bitwig / REAPER)</option>
-                  <option value="mid">Multi-Track MIDI .mid (FL Studio / Ableton / Logic / Pro Tools)</option>
+                  <option value="dawproject">Universal .dawproject (Cross-DAW Project Interchange)</option>
+                  <option value="mid">Multi-Track Standard MIDI (.mid)</option>
                   <option value="virgodaw">Self-Contained .virgodaw (Virgo Studio Archive + SHA-256 Manifest)</option>
                 </select>
               </div>

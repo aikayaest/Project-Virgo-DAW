@@ -542,7 +542,7 @@ export const InstrumentInspector: React.FC<{ embedded?: boolean }> = ({ embedded
           <div className="text-xs text-slate-400 space-y-2 bg-[#0d1018] p-2.5 rounded border border-[#222a3d]">
             <p className="text-rose-300 font-semibold">Audio & Post-Record Vocal Studio</p>
             <p>
-              Use the <strong>Vocal Studio</strong> tab below to record live mic vocals, import external TTS, apply customizable Auto-Tune, run Vocaloid text-to-singing, or apply Voice Changer FX non-destructively.
+              Use the <strong>Vocal Studio</strong> mode or bottom tab to record live mic vocals, import external audio, apply customizable Auto-Tune, synthesize neural singing, or apply Voice Changer FX non-destructively.
             </p>
           </div>
         )}

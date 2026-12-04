@@ -23,6 +23,7 @@ import { ProjectSessionModal } from './components/ProjectSessionModal';
 import { ProjectHubView } from './components/ProjectHubView';
 import { ThemeSettingsModal } from './components/ThemeSettingsModal';
 import { PlayModeView } from './components/PlayModeView';
+import { VocalStudioModeView } from './vocal-studio/VocalStudioModeView';
 import { GuidebookModal } from './components/GuidebookModal';
 import { SpotlightTour } from './components/SpotlightTour';
 import { AiProducerPanel } from './components/AiProducerPanel';
@@ -105,12 +106,12 @@ export default function App() {
     return () => window.removeEventListener('contextmenu', onContextMenu);
   }, []);
 
-  // React immediately when the separate Vocal Studio floating OS window sends a vocal to Pro Studio!
+  // React immediately when Vocal Studio sends a vocal track into Pro Studio
   useEffect(() => {
     const unsub = virgoBridge.onFocusProStudio((evt) => {
       const ws = useWorkspaceStore.getState();
       const daw = useDawStore.getState();
-      ws.setShowProjectHub(false);
+      ws.setShowProjectHub(false, true);
       daw.setUiMode('pro');
       if (evt.track_id) {
         daw.selectTrack(evt.track_id, evt.clip_id || null);
@@ -182,8 +183,8 @@ export default function App() {
         return;
       }
 
-      // Play Mode handles its own Space / Undo / Piano keys
-      if (daw.uiMode === 'play') return;
+      // Play Mode and Vocal Studio handle their own canvas / keyboard controls
+      if (daw.uiMode === 'play' || daw.uiMode === 'vocal') return;
 
       const proj = daw.project;
       if (matchesKeybind(e, keybinds.play_pause)) {
@@ -345,7 +346,7 @@ export default function App() {
   return (
     <div className="h-screen w-screen flex flex-col virgo-bg text-[var(--v-text)] overflow-hidden">
       <VirgoTitleBar />
-      {!(hasProject && showProjectHub) && <TransportBar />}
+      {!(hasProject && (showProjectHub || uiMode === 'vocal')) && <TransportBar />}
 
       {!hasProject ? (
         <div className="flex-1 flex flex-col items-center justify-center p-6 text-center select-none">
@@ -403,12 +404,14 @@ export default function App() {
         <ProjectHubView />
       ) : uiMode === 'play' ? (
         <PlayModeView />
+      ) : uiMode === 'vocal' ? (
+        <VocalStudioModeView />
       ) : (
         <StudioDockShell />
       )}
 
       {/* Slim Bottom Status Bar */}
-      {hasProject && !showProjectHub && <StudioStatusBar />}
+      {hasProject && !showProjectHub && uiMode !== 'vocal' && <StudioStatusBar />}
 
       {/* Overlays, Tactile Drag Ghost & Modals */}
       <StudioDragOverlay />

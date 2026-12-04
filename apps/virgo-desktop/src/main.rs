@@ -30,7 +30,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 use tauri::webview::{PermissionKind, PermissionResponse, WebviewWindowBuilder};
-use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WebviewUrl, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
 use tauri_plugin_updater::UpdaterExt;
 use virgo_dsp::{Sf2Cache, compute_and_apply_mix_fixes, process_vocal_audio};
 use virgo_engine::{
@@ -1805,39 +1805,6 @@ fn virgo_preset_delete(
     let res = studio_library::delete_track_preset(&state.workspace_root, &preset_id)?;
     let _ = app.emit("virgo:presets-updated", json!({ "action": "delete" }));
     Ok(res)
-}
-
-#[tauri::command]
-fn virgo_open_vocal_studio_window(app: AppHandle) -> Result<Value, String> {
-    if let Some(existing) = app.get_webview_window("vocal-studio") {
-        let _ = existing.unminimize();
-        let _ = existing.show();
-        let _ = existing.set_focus();
-        return Ok(json!({ "ok": true, "reused": true }));
-    }
-
-    WebviewWindowBuilder::new(
-        &app,
-        "vocal-studio",
-        WebviewUrl::App(PathBuf::from("index.html?window=vocal-studio")),
-    )
-    .title("Virgo Vocal Studio")
-    .inner_size(1260.0, 820.0)
-    .min_inner_size(960.0, 640.0)
-    .decorations(false)
-    .resizable(true)
-    .center()
-    .on_permission_request(|_, kind| match kind {
-        PermissionKind::Midi
-        | PermissionKind::Microphone
-        | PermissionKind::Autoplay
-        | PermissionKind::ClipboardRead => PermissionResponse::Allow,
-        _ => PermissionResponse::Deny,
-    })
-    .build()
-    .map_err(|e| format!("Failed to open Vocal Studio window: {e}"))?;
-
-    Ok(json!({ "ok": true, "reused": false }))
 }
 
 #[tauri::command]
@@ -5018,7 +4985,6 @@ fn main() {
             virgo_preset_save,
             virgo_preset_apply,
             virgo_preset_delete,
-            virgo_open_vocal_studio_window,
             virgo_vocal_studio_synthesize,
             virgo_vocal_studio_send,
             virgo_vocal_studio_save_to_library,

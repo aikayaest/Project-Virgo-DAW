@@ -22,7 +22,7 @@ import { virgoLog } from '../utils/logger';
 
 export type BottomTab = 'piano_roll' | 'step_seq' | 'mixer' | 'vocal_studio' | 'sfx_library';
 export type InspectorTab = 'basic' | 'fx' | 'voice_changer' | 'speed' | 'instrument';
-export type StudioUiMode = 'pro' | 'play';
+export type StudioUiMode = 'pro' | 'play' | 'vocal';
 export type WorkspaceLayout = 'split' | 'arrangement' | 'piano_roll' | 'mixer';
 export type ArrangementTool = 'select' | 'paint';
 export type VirgoThemeId =
@@ -1372,7 +1372,7 @@ export const useDawStore = create<DawStore>((set, get) => ({
   },
 
   generateVocaloid: async (trackId, payload) => {
-    set({ busyLabel: 'Synthesizing Vocaloid singing track...' });
+    set({ busyLabel: 'Synthesizing singing vocal track...' });
     try {
       const res = await virgoBridge.dspBridge('generate_vocaloid', {
         track_id: trackId,
@@ -1384,11 +1384,11 @@ export const useDawStore = create<DawStore>((set, get) => ({
         if (clip.raw_audio_path && !virgoBridge.isDesktop()) {
           await audioEngine.loadAudioBuffer(clip.raw_audio_path, true);
         }
-        get().notify(`Generated Vocaloid clip '${clip.name}'`, 'ui');
+        get().notify(`Generated vocal clip '${clip.name}'`, 'ui');
       }
       return clip;
     } catch (err: any) {
-      virgoLog.error('vocals.generate', 'Vocaloid synthesis failed', err);
+      virgoLog.error('vocals.generate', 'Vocal synthesis failed', err);
       get().notify(`Vocal synthesis failed: ${err?.message || err}`, 'error');
       return null;
     } finally {

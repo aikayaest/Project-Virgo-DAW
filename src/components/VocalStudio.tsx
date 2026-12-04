@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, ChevronUp, ExternalLink, Mic, Pause, Play, Plus, Sparkles, Upload, Wand2, Waves } from 'lucide-react';
+import { ChevronDown, ChevronUp, Maximize2, Mic, Pause, Play, Plus, Sparkles, Upload, Wand2, Waves } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { useDawStore } from '../store/useDawStore';
 import { usePlaybackStore } from '../store/usePlaybackStore';
@@ -63,6 +63,7 @@ export const VocalStudio: React.FC = () => {
     commitProject,
     selectTrack,
     setInspectorTab,
+    setUiMode,
     busyLabel,
   } = useDawStore(
     useShallow((s) => ({
@@ -85,6 +86,7 @@ export const VocalStudio: React.FC = () => {
       commitProject: s.commitProject,
       selectTrack: s.selectTrack,
       setInspectorTab: s.setInspectorTab,
+      setUiMode: s.setUiMode,
       busyLabel: s.busyLabel,
     }))
   );
@@ -193,7 +195,7 @@ export const VocalStudio: React.FC = () => {
         <Sparkles className="w-7 h-7 text-[var(--v-support-pink)]" />
         <div className="text-sm font-semibold text-white">Ready for DiffSinger Neural Singing &amp; Vocal Recording</div>
         <p className="text-slate-400 max-w-md">
-          Create a Vocal / Audio track to record your mic, tune vocals, or launch the standalone Synthesizer V-style Vocal Studio window.
+          Create a Vocal / Audio track to record your mic, tune vocals, or switch to the full-screen Vocal Studio mode.
         </p>
         <div className="flex items-center gap-2">
           <button
@@ -203,10 +205,10 @@ export const VocalStudio: React.FC = () => {
             <Plus className="w-3.5 h-3.5" /> Create Vocal Track
           </button>
           <button
-            onClick={() => void virgoBridge.openVocalStudioWindow()}
+            onClick={() => setUiMode('vocal')}
             className="studio-btn border-pink-400/50 text-pink-200 hover:bg-pink-500/15 px-3.5 py-2"
           >
-            <ExternalLink className="w-3.5 h-3.5" /> Open Full Vocal Studio Window
+            <Maximize2 className="w-3.5 h-3.5" /> Open Full Vocal Studio
           </button>
         </div>
       </div>
@@ -506,7 +508,7 @@ export const VocalStudio: React.FC = () => {
           </svg>
         ) : (
           <div className="h-full flex items-center justify-center text-xs text-slate-500 gap-2">
-            <Waves className="w-4 h-4" /> Record a live vocal, import a TTS `.wav`/`.mp3`, or generate a Vocaloid line below.
+            <Waves className="w-4 h-4" /> Record a live vocal, import a `.wav`/`.mp3`, or synthesize a singing vocal line below.
           </div>
         )}
         {clip && (
@@ -537,12 +539,12 @@ export const VocalStudio: React.FC = () => {
           ))}
         </div>
         <button
-          onClick={() => void virgoBridge.openVocalStudioWindow()}
+          onClick={() => setUiMode('vocal')}
           className="studio-btn border-pink-400/50 text-pink-200 hover:bg-pink-500/20 text-[11px]"
-          data-vtip-title="Open Full Vocal Studio Window"
-          data-vtip-desc="Pop out the standalone Synthesizer V-style Vocal Studio with piano-roll syllable canvas."
+          data-vtip-title="Open Full Vocal Studio Mode"
+          data-vtip-desc="Switch to the full-screen Vocal Studio mode with the interactive note & syllable canvas."
         >
-          <ExternalLink className="w-3 h-3 text-pink-300" /> Full Vocal Studio Window
+          <Maximize2 className="w-3 h-3 text-pink-300" /> Full Vocal Studio
         </button>
       </div>
 
@@ -1155,7 +1157,7 @@ export const VocalStudio: React.FC = () => {
           <div className="bg-[#0e121d] border border-cyan-500/40 rounded p-4 flex items-center justify-between gap-4">
             <div className="space-y-1">
               <div className="text-sm font-semibold text-cyan-200 flex items-center gap-1.5">
-                <Wand2 className="w-4 h-4" /> CapCut-Style Voice Changer (38 Presets)
+                <Wand2 className="w-4 h-4" /> Studio Voice Changer (38 Presets)
               </div>
               <p className="text-xs text-slate-400">
                 Browse <strong>Voice Filters</strong>, <strong>Voice Characters</strong>, and <strong>Speech to Song</strong> presets with Strength, Pitch, Timbre, and Quantity sliders directly in the right-side Properties panel.

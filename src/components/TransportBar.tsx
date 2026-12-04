@@ -170,7 +170,7 @@ export const TransportBar: React.FC = () => {
 
   // Typing Piano (only in Pro Studio when toggled ON and no modal is open)
   useEffect(() => {
-    if (!typingPianoOn || uiMode === 'play') return;
+    if (!typingPianoOn || uiMode !== 'pro') return;
     const onKeyDown = (e: KeyboardEvent) => {
       const ws = useWorkspaceStore.getState();
       const daw = useDawStore.getState();
@@ -219,8 +219,8 @@ export const TransportBar: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [typingPianoOn, typingOctave, uiMode, selectedTrackId]);
 
-  // Play Mode owns its own dedicated Groovebox header — hide Pro Studio TransportBar in Play Mode!
-  if (uiMode === 'play') return null;
+  // Play Mode and Vocal Studio own their dedicated headers — hide Pro Studio TransportBar outside Pro Studio
+  if (uiMode !== 'pro') return null;
 
   if (!project) {
     return (

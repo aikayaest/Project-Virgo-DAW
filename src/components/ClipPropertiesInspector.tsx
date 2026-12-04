@@ -163,7 +163,7 @@ export const ClipPropertiesInspector: React.FC<{ embeddedInDock?: boolean }> = (
     return track.clips.find((c) => c.id === selectedClipId) || track.clips[0] || null;
   }, [track, selectedClipId]);
 
-  // CapCut Voice Changer local controls
+  // Voice Changer local controls
   const [vcCategory, setVcCategory] = useState<'voice_filters' | 'voice_characters' | 'speech_to_song'>('voice_filters');
   const [vcSearch, setVcSearch] = useState('');
   const [applyToAll, setApplyToAll] = useState(false);
@@ -377,7 +377,7 @@ export const ClipPropertiesInspector: React.FC<{ embeddedInDock?: boolean }> = (
     let targetTrackId = track.id;
     let targetClipId = clip.id;
 
-    // Seamless CapCut workflow: if user applies Voice Changer on a MIDI clip, bounce it to Audio automatically!
+    // Seamless workflow: if user applies Voice Changer on a MIDI clip, bounce it to Audio automatically!
     if (clip.type === 'midi') {
       const bounced = await bounceMidiClip(track.id, clip.id);
       if (!bounced) return;
@@ -464,7 +464,7 @@ export const ClipPropertiesInspector: React.FC<{ embeddedInDock?: boolean }> = (
         </div>
       </div>
 
-      {/* 5-Tab CapCut-Style Top Bar */}
+      {/* 5-Tab Inspector Top Bar */}
       <div className="px-2 pt-2 pb-1.5 border-b border-[var(--v-border-soft)] grid grid-cols-5 gap-1 shrink-0 bg-[#0b0f18]/60">
         {tabs.map((t) => (
           <button
@@ -1029,7 +1029,7 @@ export const ClipPropertiesInspector: React.FC<{ embeddedInDock?: boolean }> = (
             </div>
           )}
 
-          {/* ==================== 3. CAPCUT VOICE CHANGER TAB (38 PRESETS — ALWAYS VISIBLE) ==================== */}
+          {/* ==================== 3. VOICE CHANGER TAB (38 PRESETS — ALWAYS VISIBLE) ==================== */}
           {inspectorTab === 'voice_changer' && (
             <div className="space-y-3">
               {clip && clip.type === 'midi' && (
@@ -1038,7 +1038,7 @@ export const ClipPropertiesInspector: React.FC<{ embeddedInDock?: boolean }> = (
                 </div>
               )}
 
-              {/* CapCut Sub-tabs */}
+              {/* Voice Changer Sub-tabs */}
               <div className="grid grid-cols-3 gap-1 bg-[#0b0f18] p-1 rounded border border-[var(--v-border-soft)]">
                 {(
                   [
@@ -1075,18 +1075,18 @@ export const ClipPropertiesInspector: React.FC<{ embeddedInDock?: boolean }> = (
                   <span>Apply to all</span>
                 </label>
                 <div className="relative flex-1">
-                  <Search className="w-3 h-3 text-slate-500 absolute left-2 top-1/2 -translate-y-1/2" />
+                  <Search className="w-3 h-3 text-slate-500 absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type="text"
                     value={vcSearch}
                     onChange={(e) => setVcSearch(e.target.value)}
                     placeholder="Search Echo, Deep, Cyber..."
-                    className="studio-input w-full pl-6 py-1 text-[11px]"
+                    className="studio-input w-full pl-7 py-1 text-[11px]"
                   />
                 </div>
               </div>
 
-              {/* 38-Preset CapCut Tile Grid */}
+              {/* 38-Preset Voice Changer Tile Grid */}
               <div className="grid grid-cols-3 gap-1.5 max-h-[248px] overflow-y-auto pr-0.5">
                 {filteredPresets.map((p) => {
                   const active = vcMode === p.id;

@@ -1,12 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowRight,
   BookmarkPlus,
   BookOpen,
   Check,
   Copy,
   Edit3,
-  ExternalLink,
   FileInput,
   FolderOpen,
   Gamepad2,
@@ -224,12 +224,12 @@ const ProjectCoverArt: React.FC<{
           <img
             src={coverUrl}
             alt="Session Cover Art"
-            className="absolute inset-0 w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+            className="absolute inset-0 w-full h-full object-cover group-hover:scale-105 transition-transform duration-300 pointer-events-none"
           />
           <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/15 to-black/45 pointer-events-none" />
         </>
       ) : (
-        <div className="flex items-center gap-[3px] w-full h-16 justify-center opacity-85 group-hover:scale-[1.03] transition-transform duration-200">
+        <div className="flex items-center gap-[3px] w-full h-16 justify-center opacity-85 group-hover:scale-[1.03] transition-transform duration-200 pointer-events-none">
           {bars.map((h, idx) => (
             <span
               key={idx}
@@ -245,7 +245,7 @@ const ProjectCoverArt: React.FC<{
       )}
 
       {/* Top Overlay Badges */}
-      <div className="absolute top-2 left-2 right-2 flex items-center justify-between gap-1 z-10">
+      <div className="absolute top-2 left-2 right-2 flex items-center justify-between gap-1 z-10 pointer-events-none">
         {badgeText ? (
           <span
             className="px-1.5 py-0.5 rounded-md text-[9px] font-mono font-bold uppercase shadow"
@@ -295,8 +295,6 @@ export const ProjectHubView: React.FC = () => {
 
   const setShowProjectHub = useWorkspaceStore((s) => s.setShowProjectHub);
   const hasEnteredSession = useWorkspaceStore((s) => s.hasEnteredSession);
-  const openHubOnLaunch = useWorkspaceStore((s) => s.openHubOnLaunch);
-  const setOpenHubOnLaunch = useWorkspaceStore((s) => s.setOpenHubOnLaunch);
 
   const { lang } = useI18n();
   const tr = lang === 'tr';
@@ -365,6 +363,10 @@ export const ProjectHubView: React.FC = () => {
     description: string;
   } | null>(null);
 
+  // Confirmation modal before moving a project to Trash
+  const [pendingTrashProj, setPendingTrashProj] = useState<SavedProjectItem | null>(null);
+  const [trashingBusy, setTrashingBusy] = useState(false);
+
   // 2-click confirmations for permanent deletes
   const [confirmPermaPath, setConfirmPermaPath] = useState<string | null>(null);
   const [confirmEmptyTrash, setConfirmEmptyTrash] = useState(false);
@@ -372,18 +374,27 @@ export const ProjectHubView: React.FC = () => {
   const dawImportInputRef = useRef<HTMLInputElement>(null);
   const coverInputRef = useRef<HTMLInputElement>(null);
   const coverTargetPathRef = useRef<string | null>(null);
+  const loadedCoversRef = useRef<Set<string>>(new Set());
 
   const loadCoversForItems = useCallback(
     async (items: Array<{ path: string; cover?: string | null }>) => {
       if (!virgoBridge.isDesktop()) return;
-      const toFetch = items.filter((it) => it.cover && !coverCache[`${it.path}::${it.cover}`]);
+      const toFetch = items.filter((it) => {
+        if (!it.cover) return false;
+        const key = `${it.path}::${it.cover}`;
+        return !loadedCoversRef.current.has(key);
+      });
       if (toFetch.length === 0) return;
+      for (const it of toFetch) {
+        loadedCoversRef.current.add(`${it.path}::${it.cover}`);
+      }
       const entries = await Promise.all(
         toFetch.map(async (it) => {
           try {
             const url = await virgoBridge.projectReadCover(it.path, it.cover!);
             return [`${it.path}::${it.cover}`, url] as const;
           } catch {
+            loadedCoversRef.current.delete(`${it.path}::${it.cover}`);
             return null;
           }
         })
@@ -396,7 +407,7 @@ export const ProjectHubView: React.FC = () => {
         setCoverCache((prev) => ({ ...prev, ...patch }));
       }
     },
-    [coverCache]
+    []
   );
 
   const refreshAll = useCallback(async () => {
@@ -452,9 +463,9 @@ export const ProjectHubView: React.FC = () => {
     return list;
   }, [saved, searchQuery, sortBy]);
 
-  const enterStudio = (mode: 'pro' | 'play' = 'pro') => {
+  const enterStudio = (mode: 'pro' | 'play' | 'vocal' = 'pro') => {
     setUiMode(mode);
-    setShowProjectHub(false);
+    setShowProjectHub(false, mode !== 'vocal');
   };
 
   const handleCreateSession = async (e?: React.FormEvent) => {
@@ -512,14 +523,24 @@ export const ProjectHubView: React.FC = () => {
     }
   };
 
-  const handleMoveToTrash = async (e: React.MouseEvent, p: SavedProjectItem) => {
+  const requestMoveToTrash = (e: React.MouseEvent, p: SavedProjectItem) => {
     e.stopPropagation();
+    setPendingTrashProj(p);
+  };
+
+  const confirmMoveToTrash = async () => {
+    if (!pendingTrashProj) return;
+    const target = pendingTrashProj;
+    setTrashingBusy(true);
     try {
-      await virgoBridge.projectTrash(p.file_path);
-      notify(`Moved '${p.name}' to Trash (recoverable for 30 days)`, 'ui');
+      await virgoBridge.projectTrash(target.file_path);
+      setPendingTrashProj(null);
+      notify(`Moved '${target.name}' to Trash (recoverable for 30 days)`, 'ui');
       await refreshAll();
     } catch (err: any) {
       notify(`Could not move to Trash: ${err?.message || err}`, 'error');
+    } finally {
+      setTrashingBusy(false);
     }
   };
 
@@ -577,7 +598,9 @@ export const ProjectHubView: React.FC = () => {
     try {
       const res = await virgoBridge.projectSetCoverArt(targetPath, file);
       const dataUrl = await virgoBridge.projectReadCover(targetPath, res.cover_art_path);
-      setCoverCache((prev) => ({ ...prev, [`${targetPath}::${res.cover_art_path}`]: dataUrl }));
+      const cacheKey = `${targetPath}::${res.cover_art_path}`;
+      loadedCoversRef.current.add(cacheKey);
+      setCoverCache((prev) => ({ ...prev, [cacheKey]: dataUrl }));
       notify('Updated session cover art', 'ui');
       await refreshAll();
     } catch (err: any) {
@@ -794,22 +817,21 @@ export const ProjectHubView: React.FC = () => {
               <span>{tr ? 'Çalma Modu' : 'Play Mode'}</span>
             </button>
             <button
-              onClick={() => void virgoBridge.openVocalStudioWindow()}
-              className="w-full px-3 py-1.5 rounded-lg text-xs text-pink-200 hover:bg-pink-500/15 flex items-center justify-between transition-colors"
-              data-vtip-title="Vocal Studio (Floating Window)"
-              data-vtip-desc="Open the standalone Synthesizer V-style Vocal Studio in its own window — send vocals to any session or save to your Sound Library."
+              type="button"
+              onClick={() => enterStudio('vocal')}
+              className="w-full px-3 py-1.5 rounded-lg text-xs text-pink-200 hover:bg-pink-500/15 flex items-center gap-2.5 transition-colors"
+              data-vtip-title="Vocal Studio Mode"
+              data-vtip-desc="Open Virgo's built-in Vocal Studio mode — compose singing notes, audition harmonies, send to any session, or save to your Sound Library."
             >
-              <span className="flex items-center gap-2.5">
-                <Mic className="w-3.5 h-3.5 text-[var(--v-support-pink)]" />
-                <span>{tr ? 'Vokal Stüdyo' : 'Vocal Studio'}</span>
-              </span>
-              <ExternalLink className="w-3 h-3 opacity-70" />
+              <Mic className="w-3.5 h-3.5 text-[var(--v-support-pink)]" />
+              <span>{tr ? 'Vokal Stüdyo' : 'Vocal Studio'}</span>
             </button>
             <button
+              type="button"
               onClick={() => dawImportInputRef.current?.click()}
               className="w-full px-3 py-1.5 rounded-lg text-xs text-[var(--v-muted)] hover:text-[var(--v-text)] hover:bg-[var(--v-surface)] flex items-center gap-2.5 transition-colors"
-              data-vtip-title="Import External DAW File"
-              data-vtip-desc="Import Ableton (.als), FL Studio (.flp), DAWproject (.dawproject), or MIDI (.mid) files."
+              data-vtip-title="Import External Project File"
+              data-vtip-desc="Import .als, .flp, .dawproject, or .mid project files directly into a Virgo session."
             >
               <FileInput className="w-3.5 h-3.5 text-sky-400" />
               <span>{tr ? 'DAW İçe Aktar' : 'Import DAW File'}</span>
@@ -817,9 +839,10 @@ export const ProjectHubView: React.FC = () => {
           </div>
         </div>
 
-        {/* Bottom Utility Links & Startup Preference */}
+        {/* Bottom Utility Links */}
         <div className="space-y-1.5 pt-3 border-t border-[var(--v-border-soft)]">
           <button
+            type="button"
             onClick={() => setShowGuideModal(true)}
             className="w-full px-3 py-1.5 rounded-lg text-xs text-[var(--v-muted)] hover:text-[var(--v-text)] hover:bg-[var(--v-surface)] flex items-center gap-2.5 transition-colors"
             data-vtip-title="Guidebook"
@@ -830,27 +853,16 @@ export const ProjectHubView: React.FC = () => {
             <span>{tr ? 'Rehber (F1)' : 'Guidebook'}</span>
           </button>
           <button
+            type="button"
             onClick={() => setShowSettingsModal(true)}
             className="w-full px-3 py-1.5 rounded-lg text-xs text-[var(--v-muted)] hover:text-[var(--v-text)] hover:bg-[var(--v-surface)] flex items-center gap-2.5 transition-colors"
             data-vtip-title="Settings"
             data-vtip-key="Ctrl+,"
-            data-vtip-desc="Configure WASAPI audio devices, themes, keybinds & diagnostics."
+            data-vtip-desc="Configure WASAPI audio devices, startup Home preference, themes, keybinds & diagnostics."
           >
             <Settings className="w-3.5 h-3.5" />
             <span>{tr ? 'Ayarlar' : 'Settings'}</span>
           </button>
-          <label
-            className="mt-1 px-2.5 py-1.5 rounded-lg bg-[var(--v-surface)] border border-[var(--v-border-soft)] flex items-center justify-between gap-2 text-[10.5px] text-[var(--v-muted)] cursor-pointer hover:border-[var(--v-primary-green)]/40"
-            data-vtip-title="Open Home on Startup"
-            data-vtip-desc="When enabled, Virgo Studio starts on Home whenever you launch the app."
-          >
-            <span>{tr ? 'Açılışta Ana Sayfa' : 'Open Home on Launch'}</span>
-            <input
-              type="checkbox"
-              checked={openHubOnLaunch}
-              onChange={(e) => setOpenHubOnLaunch(e.target.checked)}
-            />
-          </label>
         </div>
       </aside>
 
@@ -1034,30 +1046,32 @@ export const ProjectHubView: React.FC = () => {
               </button>
 
               <button
-                onClick={() => void virgoBridge.openVocalStudioWindow()}
+                type="button"
+                onClick={() => enterStudio('vocal')}
                 className="p-3.5 rounded-xl virgo-panel border border-[var(--v-border)] hover:border-[var(--v-support-pink)]/65 text-left transition-all group hover:-translate-y-0.5"
-                data-vtip-title="Standalone Vocal Studio Window"
-                data-vtip-desc="Launch the dedicated Synthesizer V-style Vocal Studio in its own OS window — send vocals to any session or save directly to your library."
+                data-vtip-title="Vocal Studio Mode"
+                data-vtip-desc="Switch to Virgo's built-in Vocal Studio mode — compose singing notes, audition harmonies, send vocals to any session, or save directly to your Sound Library."
               >
                 <div className="flex items-center justify-between mb-2">
                   <span className="w-8 h-8 rounded-lg bg-pink-500/15 border border-pink-400/35 flex items-center justify-center">
                     <Mic className="w-4 h-4 text-[var(--v-support-pink)]" />
                   </span>
-                  <span className="text-[9.5px] font-mono px-1.5 py-0.5 rounded bg-pink-500/15 text-pink-300 inline-flex items-center gap-1">
-                    Synth V <ExternalLink className="w-2.5 h-2.5" />
+                  <span className="text-[9.5px] font-mono px-1.5 py-0.5 rounded bg-pink-500/15 text-pink-300">
+                    Vocal Synth
                   </span>
                 </div>
                 <div className="text-xs font-bold text-[var(--v-text)]">{tr ? 'Vokal Stüdyosu' : 'Vocal Studio'}</div>
                 <div className="text-[10.5px] text-[var(--v-muted)] mt-0.5 truncate">
-                  Floating vocal synth, syllable canvas & harmonies
+                  Built-in vocal synth, syllable canvas &amp; harmonies
                 </div>
               </button>
 
               <button
+                type="button"
                 onClick={() => dawImportInputRef.current?.click()}
                 className="p-3.5 rounded-xl virgo-panel border border-[var(--v-border)] hover:border-sky-400/65 text-left transition-all group hover:-translate-y-0.5"
-                data-vtip-title="Import External DAW Project"
-                data-vtip-desc="Convert Ableton (.als), FL Studio (.flp), DAWproject, or MIDI files into a Virgo session."
+                data-vtip-title="Import External Project"
+                data-vtip-desc="Convert .als, .flp, .dawproject, or .mid files into a Virgo session."
               >
                 <div className="flex items-center justify-between mb-2">
                   <span className="w-8 h-8 rounded-lg bg-sky-500/15 border border-sky-400/35 flex items-center justify-center">
@@ -1071,7 +1085,7 @@ export const ProjectHubView: React.FC = () => {
                   {tr ? 'DAW Projesi Aktar' : 'Import DAW Project'}
                 </div>
                 <div className="text-[10.5px] text-[var(--v-muted)] mt-0.5 truncate">
-                  Ableton, FL Studio, DAWproject & MIDI
+                  Import .als, .flp, .dawproject &amp; .mid
                 </div>
               </button>
             </div>
@@ -1214,6 +1228,8 @@ export const ProjectHubView: React.FC = () => {
                             />
                             {/* Hover Cover Art Quick Upload Button */}
                             <button
+                              type="button"
+                              onMouseDown={(e) => e.stopPropagation()}
                               onClick={(e) => triggerCoverPicker(e, p.file_path)}
                               className="absolute bottom-2 right-2 z-20 p-1.5 rounded-lg bg-black/70 hover:bg-black/90 border border-white/15 text-slate-200 hover:text-[var(--v-primary-yellow)] opacity-0 group-hover:opacity-100 transition-opacity"
                               data-vtip-title="Set Cover Art"
@@ -1263,11 +1279,13 @@ export const ProjectHubView: React.FC = () => {
 
                         {/* Quick Session Actions Footer */}
                         <div
+                          onMouseDown={(e) => e.stopPropagation()}
                           onClick={(e) => e.stopPropagation()}
                           className="px-2 py-1.5 border-t border-[var(--v-border-soft)] bg-[var(--v-surface)]/40 flex items-center justify-between gap-1"
                         >
                           <div className="flex items-center gap-0.5">
                             <button
+                              type="button"
                               onClick={(e) => {
                                 e.stopPropagation();
                                 setEditingProj({
@@ -1287,6 +1305,7 @@ export const ProjectHubView: React.FC = () => {
                               <Edit3 className="w-3.5 h-3.5" />
                             </button>
                             <button
+                              type="button"
                               onClick={(e) => void handleDuplicate(e, p)}
                               className="p-1 rounded text-[var(--v-muted)] hover:text-emerald-300 hover:bg-white/5 transition-colors"
                               data-vtip-title="Duplicate Session"
@@ -1295,6 +1314,7 @@ export const ProjectHubView: React.FC = () => {
                               <Copy className="w-3.5 h-3.5" />
                             </button>
                             <button
+                              type="button"
                               onClick={(e) => {
                                 e.stopPropagation();
                                 setTplSaveModal({
@@ -1312,10 +1332,11 @@ export const ProjectHubView: React.FC = () => {
                             </button>
                           </div>
                           <button
-                            onClick={(e) => void handleMoveToTrash(e, p)}
+                            type="button"
+                            onClick={(e) => requestMoveToTrash(e, p)}
                             className="p-1 rounded text-[var(--v-muted)] hover:text-rose-400 hover:bg-rose-500/15 transition-colors"
                             data-vtip-title="Move to Trash"
-                            data-vtip-desc="Soft-delete this session into Trash (recoverable for 30 days)."
+                            data-vtip-desc="Move this session to Trash (recoverable for 30 days)."
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
@@ -1359,8 +1380,13 @@ export const ProjectHubView: React.FC = () => {
                             </div>
                           </div>
                         </div>
-                        <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
+                        <div
+                          className="flex items-center gap-1 shrink-0"
+                          onMouseDown={(e) => e.stopPropagation()}
+                          onClick={(e) => e.stopPropagation()}
+                        >
                           <button
+                            type="button"
                             onClick={(e) => triggerCoverPicker(e, p.file_path)}
                             className="p-1.5 rounded text-[var(--v-muted)] hover:text-[var(--v-primary-yellow)] hover:bg-white/5"
                             data-vtip-title="Set Cover Art"
@@ -1368,6 +1394,7 @@ export const ProjectHubView: React.FC = () => {
                             <ImagePlus className="w-3.5 h-3.5" />
                           </button>
                           <button
+                            type="button"
                             onClick={() =>
                               setEditingProj({
                                 file_path: p.file_path,
@@ -1385,6 +1412,7 @@ export const ProjectHubView: React.FC = () => {
                             <Edit3 className="w-3.5 h-3.5" />
                           </button>
                           <button
+                            type="button"
                             onClick={(e) => void handleDuplicate(e, p)}
                             className="p-1.5 rounded text-[var(--v-muted)] hover:text-emerald-300 hover:bg-white/5"
                             data-vtip-title="Duplicate Session"
@@ -1392,7 +1420,8 @@ export const ProjectHubView: React.FC = () => {
                             <Copy className="w-3.5 h-3.5" />
                           </button>
                           <button
-                            onClick={(e) => void handleMoveToTrash(e, p)}
+                            type="button"
+                            onClick={(e) => requestMoveToTrash(e, p)}
                             className="p-1.5 rounded text-[var(--v-muted)] hover:text-rose-400 hover:bg-rose-500/15"
                             data-vtip-title="Move to Trash"
                           >
@@ -1847,6 +1876,74 @@ export const ProjectHubView: React.FC = () => {
               </div>
             </div>
           </form>
+        </div>
+      )}
+      {/* Move Project to Trash Confirmation Modal */}
+      {pendingTrashProj && (
+        <div
+          onClick={() => !trashingBusy && setPendingTrashProj(null)}
+          className="fixed inset-0 z-[9955] bg-black/70 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="virgo-panel border border-rose-500/45 rounded-2xl w-full max-w-md overflow-hidden shadow-2xl virgo-modal-enter"
+          >
+            <div className="h-1 bg-gradient-to-r from-rose-500 via-amber-400 to-rose-600" />
+            <div className="px-4 py-3 border-b border-[var(--v-border)] flex items-center justify-between">
+              <span className="text-xs font-bold text-rose-300 flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-rose-400" />
+                {tr ? 'Oturumu Çöp Kutusuna Taşı?' : 'Move Session to Trash?'}
+              </span>
+              <button
+                type="button"
+                disabled={trashingBusy}
+                onClick={() => setPendingTrashProj(null)}
+                className="text-[var(--v-muted)] hover:text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-4 space-y-3 text-xs">
+              <div className="p-3 rounded-xl bg-[var(--v-surface)] border border-[var(--v-border-soft)] space-y-1">
+                <div className="text-sm font-bold text-[var(--v-text)] truncate">{pendingTrashProj.name}</div>
+                <div className="text-[10.5px] font-mono text-[var(--v-muted)]">
+                  {pendingTrashProj.genre || 'Custom'}
+                  {pendingTrashProj.bpm ? ` · ${Math.round(pendingTrashProj.bpm)} BPM` : ''}
+                  {pendingTrashProj.tracks_count !== undefined ? ` · ${pendingTrashProj.tracks_count} trk` : ''}
+                </div>
+              </div>
+              <p className="text-[var(--v-muted)] leading-relaxed">
+                {tr
+                  ? 'Bu proje Çöp Kutusuna taşınacak. 30 gün içinde istediğiniz zaman geri yükleyebilir veya Çöp Kutusundan kalıcı olarak silebilirsiniz.'
+                  : 'This session will be moved to Trash. You can restore it anytime within 30 days before it is automatically permanently deleted.'}
+              </p>
+              <div className="flex justify-end gap-2 pt-2 border-t border-[var(--v-border-soft)]">
+                <button
+                  type="button"
+                  disabled={trashingBusy}
+                  onClick={() => setPendingTrashProj(null)}
+                  className="studio-btn"
+                >
+                  {tr ? 'İptal' : 'Cancel'}
+                </button>
+                <button
+                  type="button"
+                  disabled={trashingBusy}
+                  onClick={() => void confirmMoveToTrash()}
+                  className="px-3.5 py-1.5 rounded-lg text-xs font-bold bg-rose-600 hover:bg-rose-500 text-white border border-rose-400/50 inline-flex items-center gap-1.5 shadow transition-colors disabled:opacity-50 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  {trashingBusy
+                    ? tr
+                      ? 'Taşınıyor…'
+                      : 'Moving…'
+                    : tr
+                    ? 'Çöp Kutusuna Taşı'
+                    : 'Move to Trash'}
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
       )}
     </div>

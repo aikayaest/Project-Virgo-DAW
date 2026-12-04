@@ -46,7 +46,7 @@ interface QuickToolDef {
 }
 
 /**
- * Deduplicated Photoshop-style Quick-Edit Tools Rail.
+ * Deduplicated Quick-Edit Tools Rail.
  * Add Track, Import, Group, Marker, and Tempo stay cleanly on the Arrangement top bar — ZERO duplicates!
  */
 const ALL_QUICK_TOOLS: QuickToolDef[] = [
@@ -123,7 +123,7 @@ const ALL_QUICK_TOOLS: QuickToolDef[] = [
   {
     id: 'channel_rack',
     label: 'Channel Rack',
-    desc: 'Open the compact FL-style floating Channel Rack overlay.',
+    desc: 'Open the compact floating Channel Rack overlay.',
     keybindId: 'toggle_channel_rack',
     icon: Layers,
     accent: '#fb923c',
