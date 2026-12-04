@@ -142,8 +142,8 @@ interface DawStore {
     before_analysis: MixAnalysis;
     after_analysis: MixAnalysis;
   } | null>;
-  exportSong: (opts: { format: string; target_lufs: number | null; export_stems: string }) => Promise<any>;
-  exportDawProject: (opts: { format: 'dawproject' | 'mid' | 'virgodaw' | 'all'; include_stems: boolean }) => Promise<any>;
+  exportSong: (opts: { format: string; target_lufs: number | null; export_stems: string; export_name?: string }) => Promise<any>;
+  exportDawProject: (opts: { format: 'dawproject' | 'mid' | 'virgodaw' | 'all'; include_stems: boolean; export_name?: string }) => Promise<any>;
 
   // Parthenos Brain
   searchBrain: (query?: string) => Promise<void>;

@@ -432,6 +432,7 @@ def export_daw_package(
     output_dir: Path,
     fmt: str = "all",  # "dawproject" | "mid" | "virgodaw" | "all"
     include_stems: bool = True,
+    export_name: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Export raw verifiable DAW project files:
@@ -441,7 +442,7 @@ def export_daw_package(
                        embedded audio clips, optional 24-bit stems & master, and SHA-256 manifest)
     """
     output_dir.mkdir(parents=True, exist_ok=True)
-    slug = _safe_filename(project.name)
+    slug = _safe_filename(export_name.strip() if (export_name and export_name.strip()) else project.name)
     fmt = fmt.lower().strip()
     if fmt in ("vdaw", "vrgo", "virdaw"):
         fmt = "virgodaw"

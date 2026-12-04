@@ -27,6 +27,7 @@ function readPref<T extends string>(key: string, fallback: T): T {
 
 export const MixAnalyzerModal: React.FC = () => {
   const {
+    project,
     showAnalyzerModal,
     setShowAnalyzerModal,
     analyzerModalTab,
@@ -46,6 +47,7 @@ export const MixAnalyzerModal: React.FC = () => {
   const { lang } = useI18n();
   const tr = lang === 'tr';
 
+  const [exportName, setExportName] = useState<string>('');
   const [format, setFormat] = useState<'wav' | 'flac' | 'mp3'>(() => readPref('virgo_exp_fmt', 'wav'));
   const [targetLufs, setTargetLufs] = useState<string>(() => readPref('virgo_exp_lufs', '-14'));
   const [stems, setStems] = useState<'none' | 'tracks' | 'buses' | 'both'>(() => readPref('virgo_exp_stems', 'buses'));
@@ -78,21 +80,31 @@ export const MixAnalyzerModal: React.FC = () => {
   }, [format, targetLufs, stems, dawFormat, dawIncludeStems]);
 
   useEffect(() => {
-    if (showAnalyzerModal && !lastAnalysis) {
-      runMixAnalysis();
+    if (showAnalyzerModal) {
+      if (!lastAnalysis) runMixAnalysis();
+      if (project?.name) setExportName(project.name);
     }
-  }, [showAnalyzerModal]);
+  }, [showAnalyzerModal, project?.id]);
 
   if (!showAnalyzerModal) return null;
 
   const handleExport = async () => {
     const lufs = targetLufs === 'off' ? null : Number(targetLufs);
-    const res = await exportSong({ format, target_lufs: lufs, export_stems: stems });
+    const res = await exportSong({
+      format,
+      target_lufs: lufs,
+      export_stems: stems,
+      export_name: exportName.trim() || undefined,
+    });
     setExportResult(res);
   };
 
   const handleDawExport = async () => {
-    const res = await exportDawProject({ format: dawFormat, include_stems: dawIncludeStems });
+    const res = await exportDawProject({
+      format: dawFormat,
+      include_stems: dawIncludeStems,
+      export_name: exportName.trim() || undefined,
+    });
     setDawExportResult(res);
   };
 
@@ -391,6 +403,30 @@ export const MixAnalyzerModal: React.FC = () => {
                   </button>
                 </div>
               )}
+
+              {/* Export File Name Input */}
+              <div className="bg-[#0e121c] border border-[var(--v-border)] rounded p-3 flex flex-col sm:flex-row sm:items-center gap-2">
+                <div className="shrink-0">
+                  <div className="text-[11px] font-semibold text-white">
+                    {tr ? 'Dışa Aktarım Dosya Adı' : 'Export File Name'}
+                  </div>
+                  <div className="text-[10px] text-slate-400">
+                    {tr ? 'Ses ve ham DAW dosyaları bu adla kaydedilir' : 'Used for audio master, stems & raw DAW files'}
+                  </div>
+                </div>
+                <div className="flex-1 flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={exportName}
+                    onChange={(e) => setExportName(e.target.value)}
+                    placeholder={project?.name || (tr ? 'Şarkı adı...' : 'Enter file name...')}
+                    className="studio-input flex-1 text-xs font-mono"
+                  />
+                  <span className="text-[10px] font-mono text-[var(--v-primary-yellow)] shrink-0">
+                    .{(format || 'wav').toLowerCase()}
+                  </span>
+                </div>
+              </div>
 
               {/* Export Studio Audio Section */}
           <div className="bg-[#0e121c] border border-sky-500/30 rounded p-3 space-y-3">

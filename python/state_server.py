@@ -872,6 +872,7 @@ class ExportReq(BaseModel):
     output_dir: Optional[str] = None
     start_beat: float = 0.0
     end_beat: Optional[float] = None
+    export_name: Optional[str] = None
 
 
 @app.post("/api/export")
@@ -885,6 +886,7 @@ def export_song(req: ExportReq) -> Dict[str, Any]:
         export_stems=req.export_stems,
         start_beat=req.start_beat,
         end_beat=req.end_beat,
+        export_name=req.export_name,
     )
 
 
@@ -892,6 +894,7 @@ class DawExportReq(BaseModel):
     format: str = "all"  # dawproject | mid | virgodaw | all
     include_stems: bool = True
     output_dir: Optional[str] = None
+    export_name: Optional[str] = None
 
 
 @app.post("/api/export/daw")
@@ -902,6 +905,7 @@ def export_daw_project_endpoint(req: DawExportReq) -> Dict[str, Any]:
         output_dir=out_dir,
         fmt=req.format,
         include_stems=req.include_stems,
+        export_name=req.export_name,
     )
 
 

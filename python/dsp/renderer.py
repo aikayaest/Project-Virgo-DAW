@@ -364,6 +364,7 @@ def export_project_audio(
     export_stems: str = "none",  # none | tracks | buses | both
     start_beat: float = 0.0,
     end_beat: Optional[float] = None,
+    export_name: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Export Master in 24-bit WAV, FLAC, or MP3 (320kbps) + optional synchronized stems.
@@ -377,21 +378,23 @@ def export_project_audio(
     )
     master = res["master"]
     sr = res["sample_rate"]
-    base = _safe_filename(project.name)
+    has_custom_name = bool(export_name and export_name.strip())
+    base = _safe_filename(export_name.strip() if has_custom_name else project.name)
+    master_stem = base if has_custom_name else f"{base}_master"
     fmt_clean = fmt.lower().strip().lstrip(".")
 
-    wav_master_path = output_dir / f"{base}_master.wav"
+    wav_master_path = output_dir / f"{master_stem}.wav"
     if fmt_clean == "wav":
         sf.write(str(wav_master_path), master, sr, subtype="PCM_24")
         master_path = wav_master_path
     elif fmt_clean == "flac":
-        flac_path = output_dir / f"{base}_master.flac"
+        flac_path = output_dir / f"{master_stem}.flac"
         sf.write(str(flac_path), master, sr, subtype="PCM_24", format="FLAC")
         master_path = flac_path
     elif fmt_clean == "mp3":
         # Write lossless intermediate WAV then encode 320kbps MP3 via FFmpeg
         tmp_wav = output_dir / f"._{base}_tmp.wav"
-        mp3_path = output_dir / f"{base}_master.mp3"
+        mp3_path = output_dir / f"{master_stem}.mp3"
         sf.write(str(tmp_wav), master, sr, subtype="PCM_24")
         ffmpeg = shutil.which("ffmpeg")
         if not ffmpeg:
