@@ -282,6 +282,16 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [keybinds]);
 
+  // Sync Right Inspector & beginner ? hints whenever a workspace preset is applied
+  const preset = useWorkspaceStore((s) => s.preset);
+  const presetAppliedTick = useWorkspaceStore((s) => s.presetAppliedTick);
+  useEffect(() => {
+    if (presetAppliedTick === 0) return;
+    const daw = useDawStore.getState();
+    daw.setShowInspector(preset !== 'beginner');
+    daw.setHelpTipsEnabled(preset !== 'producer');
+  }, [preset, presetAppliedTick]);
+
   // Windows System Media Transport Controls (SMTC)
   useEffect(() => {
     const mediaKeysEnabled = () => {

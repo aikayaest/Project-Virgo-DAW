@@ -41,9 +41,9 @@ interface MenuItem {
 }
 
 const PRESET_LABELS: Array<{ id: WorkspacePresetId; en: string; tr: string; tip: string }> = [
-  { id: 'beginner', en: 'Essential', tr: 'Temel', tip: 'Calm, beginner-friendly workspace with minimal clutter' },
-  { id: 'standard', en: 'Studio', tr: 'Stüdyo', tip: 'Balanced Ableton + FL hybrid workflow' },
-  { id: 'producer', en: 'Producer', tr: 'Prodüktör', tip: 'Full pro cockpit with all studio tools & telemetry' },
+  { id: 'beginner', en: 'Essential', tr: 'Temel', tip: 'Clean canvas: side panels hidden, Export & ? hints visible' },
+  { id: 'standard', en: 'Studio', tr: 'Stüdyo', tip: 'Balanced DAW: Browser, Inspector, Export & Mix Doctor' },
+  { id: 'producer', en: 'Producer', tr: 'Prodüktör', tip: 'Full cockpit: compact bar, AI, Comp/Tempo, MCP & Telemetry bar' },
 ];
 
 export const VirgoTitleBar: React.FC = () => {

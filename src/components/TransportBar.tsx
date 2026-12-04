@@ -103,9 +103,10 @@ const MODULE_LABELS: Array<{ key: keyof ToolbarModules; label: string }> = [
   { key: 'sessionControls', label: 'Session & Save' },
   { key: 'undoRedo', label: 'Undo / Redo' },
   { key: 'tempoTap', label: 'BPM, Tap & Time Sig' },
-  { key: 'keyScale', label: 'Key / Scale & Typing Piano' },
+  { key: 'keyScale', label: 'Key & Scale' },
   { key: 'masterMeters', label: 'Master Volume & Meters' },
-  { key: 'studioTools', label: 'Mix Doctor, Export & AI' },
+  { key: 'studioTools', label: 'Mix Doctor & Typing Piano' },
+  { key: 'proTools', label: 'AI Producer & Comp / Tempo Map' },
   { key: 'mcpBadge', label: 'MCP Live Badge' },
   { key: 'helpGuide', label: 'Guidebook & ? Tips' },
 ];
@@ -464,23 +465,25 @@ export const TransportBar: React.FC = () => {
                   </div>
                 </div>
 
-                <button
-                  onClick={() => {
-                    const next = !typingPianoOn;
-                    setTypingPianoOn(next);
-                    if (next) {
-                      notify(`Typing Piano ON (Z–M / Q–U, Oct C${typingOctave}, -/+ octave)`, 'ui');
-                    }
-                  }}
-                  className={`p-1.5 rounded-md transition-all virgo-press border ${
-                    typingPianoOn
-                      ? 'bg-emerald-500/20 text-[var(--v-primary-green)] border-[var(--v-primary-green)]/60'
-                      : 'border-transparent text-[var(--v-muted)] hover:text-[var(--v-text)] hover:bg-[var(--v-surface)]'
-                  }`}
-                  title={t('typing_piano_title')}
-                >
-                  <Piano className="w-3.5 h-3.5" />
-                </button>
+                {modules.studioTools && (
+                  <button
+                    onClick={() => {
+                      const next = !typingPianoOn;
+                      setTypingPianoOn(next);
+                      if (next) {
+                        notify(`Typing Piano ON (Z–M / Q–U, Oct C${typingOctave}, -/+ octave)`, 'ui');
+                      }
+                    }}
+                    className={`p-1.5 rounded-md transition-all virgo-press border ${
+                      typingPianoOn
+                        ? 'bg-emerald-500/20 text-[var(--v-primary-green)] border-[var(--v-primary-green)]/60'
+                        : 'border-transparent text-[var(--v-muted)] hover:text-[var(--v-text)] hover:bg-[var(--v-surface)]'
+                    }`}
+                    title={t('typing_piano_title')}
+                  >
+                    <Piano className="w-3.5 h-3.5" />
+                  </button>
+                )}
               </>
             )}
           </div>
@@ -505,36 +508,41 @@ export const TransportBar: React.FC = () => {
             </div>
           )}
 
+          {/* Export is ALWAYS visible in every preset (Essential, Studio & Producer) */}
+          <button
+            data-tour="pro-export"
+            onClick={() => setShowAnalyzerModal(true, 'export')}
+            className="studio-btn py-1 border-[var(--v-primary-green)]/55 text-[var(--v-text)]"
+            title="Export Master WAV / FLAC / MP3, Stems, or DAWproject"
+          >
+            <Download className="w-3.5 h-3.5 text-[var(--v-primary-green)]" />
+            <span className="hidden lg:inline">{isTr ? 'Dışa Aktar' : 'Export'}</span>
+          </button>
+
           {modules.studioTools && (
+            <button
+              onClick={() => setShowAnalyzerModal(true, 'doctor')}
+              className="studio-btn py-1 border-amber-400/45"
+              title="Mix Doctor: Analyze BS.1770 LUFS & apply surgical 1-click fixes"
+            >
+              <Wand2 className="w-3.5 h-3.5 text-amber-400" />
+              <span className="hidden xl:inline">{isTr ? 'Mix Doktoru' : 'Mix Doctor'}</span>
+            </button>
+          )}
+
+          {modules.proTools && (
             <div className="flex items-center gap-1">
               <button
-                onClick={() => setShowAnalyzerModal(true, 'doctor')}
-                className="studio-btn py-1 border-amber-400/45"
-                title="Mix Doctor: Analyze BS.1770 LUFS & apply surgical 1-click fixes"
-              >
-                <Wand2 className="w-3.5 h-3.5 text-amber-400" />
-                <span className="hidden xl:inline">{isTr ? 'Mix Doktoru' : 'Mix Doctor'}</span>
-              </button>
-              <button
-                data-tour="pro-export"
-                onClick={() => setShowAnalyzerModal(true, 'export')}
-                className="studio-btn py-1 border-[var(--v-primary-green)]/50"
-                title="Export Master WAV / FLAC / MP3, Stems, or DAWproject"
-              >
-                <Download className="w-3.5 h-3.5 text-[var(--v-primary-green)]" />
-                <span className="hidden xl:inline">{isTr ? 'Dışa Aktar' : 'Export'}</span>
-              </button>
-              <button
                 onClick={() => setShowAiProducer(true)}
-                className="studio-btn py-1 border-emerald-400/40"
+                className="studio-btn py-1 border-emerald-400/45"
                 title="Virgo AI Producer (Dry/Wet Transactional Sandbox)"
               >
                 <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
-                <span className="hidden 2xl:inline">AI</span>
+                <span className="hidden xl:inline">AI</span>
               </button>
               <button
                 onClick={() => setShowCompTempoModal(true)}
-                className="hidden 2xl:inline-flex studio-btn py-1 px-2"
+                className="studio-btn py-1 px-2 border-amber-300/40"
                 title="Dynamic Tempo / Meter Map & Multi-Take Comping"
               >
                 <Clock className="w-3.5 h-3.5 text-amber-300" />

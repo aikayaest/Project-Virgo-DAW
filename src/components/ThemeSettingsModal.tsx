@@ -1051,24 +1051,24 @@ export const ThemeSettingsModal: React.FC = () => {
                         title: isTr ? 'Temel (Essential)' : 'Essential',
                         tag: isTr ? 'Yeni Başlayan' : 'Beginner Friendly',
                         desc: isTr
-                          ? 'Sade üst çubuk, kapalı yan paneller ve odaklanmış zaman çizelgesi.'
-                          : 'Clean uncluttered transport, collapsed side rails, focused editing.',
+                          ? 'Yan paneller kapalı, sade araç çubuğu (Dışa Aktar ve ? ipuçları açık).'
+                          : 'Side panels closed, clean transport (Export & ? hints always handy).',
                       },
                       {
                         id: 'standard' as WorkspacePresetId,
                         title: isTr ? 'Stüdyo (Studio)' : 'Studio',
                         tag: isTr ? 'Önerilen' : 'Balanced',
                         desc: isTr
-                          ? 'Sol Tarayıcı + Zaman Çizelgesi + Sağ Denetleyici dengeli DAW düzeni.'
-                          : 'Balanced DAW layout with Studio Browser, Inspector & quick tools.',
+                          ? 'Sol Tarayıcı + Sağ Denetleyici + Mix Doktoru ve Klavye Piyanosu.'
+                          : 'Browser + Inspector open, Export, Mix Doctor & Typing Piano.',
                       },
                       {
                         id: 'producer' as WorkspacePresetId,
                         title: isTr ? 'Üretici (Producer)' : 'Producer',
-                        tag: isTr ? 'Tam Güç' : 'Power User',
+                        tag: isTr ? 'Tam Güç' : 'Full Cockpit',
                         desc: isTr
-                          ? 'Tüm araçlar (AI Co-Producer, Comp/Tempo, Stüdyo Tarayıcı, Durum Çubuğu) açık.'
-                          : 'Every module visible: AI Co-Producer, Comp/Tempo, Browser & telemetry.',
+                          ? 'Kompakt çubuk, AI Producer, Comp/Tempo, MCP ve alt telemetri çubuğu açık.'
+                          : 'Compact bar, AI Producer, Comp/Tempo, MCP Live & bottom telemetry bar.',
                       },
                     ] as const
                   ).map((p) => {
@@ -1111,9 +1111,10 @@ export const ThemeSettingsModal: React.FC = () => {
                         ['tempoTap', isTr ? 'Tempo & Tap BPM' : 'Tempo & Tap BPM'],
                         ['keyScale', isTr ? 'Ton & Gam Seçici' : 'Key & Scale'],
                         ['masterMeters', isTr ? 'Ana Ses & Metre' : 'Master Volume & Meter'],
-                        ['studioTools', isTr ? 'Stüdyo Araçları (AI / Comp / Klavye)' : 'Studio Tools (AI / Comp / Piano)'],
+                        ['studioTools', isTr ? 'Mix Doktoru & Klavye Piyanosu' : 'Mix Doctor & Typing Piano'],
+                        ['proTools', isTr ? 'AI Producer & Comp / Tempo Haritası' : 'AI Producer & Comp / Tempo Map'],
                         ['mcpBadge', isTr ? 'MCP Canlı Göstergesi' : 'MCP Live Badge'],
-                        ['helpGuide', isTr ? 'Rehber & İpuçları' : 'Guidebook & Help Tips'],
+                        ['helpGuide', isTr ? 'Rehber & ? İpuçları' : 'Guidebook & ? Tips'],
                       ] as Array<[keyof ToolbarModules, string]>
                     ).map(([key, label]) => (
                       <label
