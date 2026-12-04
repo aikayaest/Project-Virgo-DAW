@@ -158,6 +158,7 @@ export interface Clip {
   reversed?: boolean;
   muted?: boolean;
   color?: string | null;
+  pattern_id?: string | null;
   notes: MidiNote[];
   raw_audio_path?: string | null;
   processed_audio_path?: string | null;

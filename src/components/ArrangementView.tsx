@@ -9,9 +9,12 @@ import {
   Edit3,
   Gauge,
   GripVertical,
+  Link2,
   Maximize2,
   Mic,
+  MousePointer2,
   Music,
+  Paintbrush,
   PanelRight,
   Plus,
   RotateCcw,
@@ -20,6 +23,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   Trash2,
+  Unlink,
   Upload,
   Volume2,
   VolumeX,
@@ -175,6 +179,8 @@ export const ArrangementView: React.FC = () => {
     setInspectorTab,
     showInspector,
     setShowInspector,
+    arrangementTool,
+    setArrangementTool,
     importExternalAudioFile,
     bounceMidiClip,
     splitSelectedClipAtPlayhead,
@@ -186,6 +192,7 @@ export const ArrangementView: React.FC = () => {
 
   const audioFileInputRef = useRef<HTMLInputElement | null>(null);
   const [isFileDragging, setIsFileDragging] = useState(false);
+  const [paintLinked, setPaintLinked] = useState(true);
   const [ctxMenu, setCtxMenu] = useState<{
     x: number;
     y: number;
@@ -606,6 +613,150 @@ export const ArrangementView: React.FC = () => {
     commitProject(next, `Added MIDI clip on '${track.name}'`);
   };
 
+  const makeClipUnique = (trackId: string, clipId: string) => {
+    const next = structuredClone(project);
+    const trk = next.tracks.find((t) => t.id === trackId);
+    const cl = trk?.clips.find((c) => c.id === clipId);
+    if (!cl || !cl.pattern_id) return;
+    cl.pattern_id = null;
+    if (!cl.name.includes('(Unique)')) cl.name = `${cl.name} (Unique)`;
+    commitProject(next, `Made clip '${cl.name}' unique`);
+  };
+
+  const startClipPaint = (e: React.MouseEvent<HTMLDivElement>, track: Track) => {
+    const laneEl = e.currentTarget;
+    const rect = laneEl.getBoundingClientRect();
+    const initialBeat = Math.max(0, (e.clientX - rect.left) / pxPerBeat);
+
+    // Find best template clip: selected clip on this track -> latest clip on this track -> compatible selected clip on another track
+    const selectedOnTrack = track.clips.find((c) => c.id === selectedClipId) || null;
+    let templateClip: Clip | null = selectedOnTrack || track.clips[track.clips.length - 1] || null;
+    if (!templateClip && selectedClipId) {
+      for (const other of project.tracks) {
+        const found = other.clips.find((c) => c.id === selectedClipId);
+        if (found && ((found.type === 'midi' && track.type !== 'audio') || (found.type === 'audio' && track.type === 'audio'))) {
+          templateClip = found;
+          break;
+        }
+      }
+    }
+
+    // Audio tracks need an existing clip template to paint
+    if (!templateClip && track.type === 'audio') return;
+
+    const clipDur = templateClip ? Math.max(1, templateClip.duration_beats) : beatsPerBar * 2;
+    const stepBeats = Math.max(beatsPerBar, clipDur);
+    const sharedPatternId =
+      paintLinked && (!templateClip || templateClip.type === 'midi')
+        ? templateClip?.pattern_id || `pat_${Math.random().toString(16).slice(2, 10)}`
+        : null;
+
+    const paintedSlots = new Set<number>();
+    let paintedCount = 0;
+    let lastClipId: string | null = null;
+
+    const paintAtClientX = (clientX: number) => {
+      const r = laneEl.getBoundingClientRect();
+      const rawBeat = Math.max(0, (clientX - r.left) / pxPerBeat);
+      const slotIdx = Math.floor(rawBeat / stepBeats);
+      const startBeat = snapDiv === 0 ? Math.max(0, rawBeat) : slotIdx * stepBeats;
+      const slotKey = Math.round(startBeat * 100);
+      if (paintedSlots.has(slotKey)) return;
+
+      const latest = useDawStore.getState().project;
+      if (!latest) return;
+      const next = structuredClone(latest);
+      const trk = next.tracks.find((t) => t.id === track.id);
+      if (!trk) return;
+
+      // Avoid stacking directly on top of an existing clip at the same slot
+      const overlaps = trk.clips.some(
+        (c) => Math.abs(c.start_beat - startBeat) < 0.05 || (startBeat >= c.start_beat && startBeat < c.start_beat + c.duration_beats - 0.05)
+      );
+      if (overlaps) {
+        paintedSlots.add(slotKey);
+        return;
+      }
+
+      // If linking to an existing template clip that didn't yet have a pattern_id, tag the template too
+      if (sharedPatternId && templateClip && !templateClip.pattern_id) {
+        for (const t of next.tracks) {
+          const orig = t.clips.find((c) => c.id === templateClip!.id);
+          if (orig) {
+            orig.pattern_id = sharedPatternId;
+            break;
+          }
+        }
+      }
+
+      const cid = `clip_${Math.random().toString(16).slice(2, 10)}`;
+      const newClip: Clip = templateClip
+        ? {
+            ...structuredClone(templateClip),
+            id: cid,
+            start_beat: startBeat,
+            pattern_id: sharedPatternId ?? templateClip.pattern_id ?? null,
+            notes: templateClip.notes.map((n) => ({
+              ...n,
+              id: `note_${Math.random().toString(16).slice(2, 10)}`,
+            })),
+          }
+        : {
+            id: cid,
+            name: `${track.name} Pattern`,
+            type: 'midi',
+            start_beat: startBeat,
+            duration_beats: clipDur,
+            offset_beats: 0,
+            fade_in_beats: 0,
+            fade_out_beats: 0,
+            gain: 1,
+            pattern_id: sharedPatternId,
+            notes: [],
+            use_processed: true,
+            waveform_peaks: [],
+            pitch_curve: [],
+            autotune: { enabled: false, mode: 'transparent', key: null, scale: null, custom_notes: [], retune_speed_ms: 35, humanize: 0.35, formant_shift_st: 0, mix: 1 },
+            vocal_chain: { enabled: false, preset_name: 'Pop Glossy Present', noise_gate_db: -48, de_esser_amount: 0.35, eq_hpf_hz: 85, eq_warmth_db: 1.5, eq_presence_db: 3, eq_air_db: 2, comp_threshold_db: -18, comp_ratio: 4, warmth_drive: 0.15, reverb_send: 0.22, delay_send: 0.12, harmony_enabled: false, harmony_mode: 'unison_double', harmony_mix: 0.3, harmony_spread: 0.8 },
+            voice_changer: { enabled: false, mode: 'off', pitch_shift_st: 0, formant_shift_st: 0, robot_mix: 0, drive: 0 },
+            vocaloid_backend: 'hybrid_vocaloid',
+          };
+
+      trk.clips.push(newClip);
+      paintedSlots.add(slotKey);
+      paintedCount++;
+      lastClipId = cid;
+      useDawStore.setState({ project: next, selectedTrackId: track.id, selectedClipId: cid });
+    };
+
+    paintAtClientX(e.clientX);
+    if (paintedCount === 0 && initialBeat >= 0) {
+      // Allow dragging across empty slots even if starting click was over an occupied area
+    }
+
+    const onMove = (me: MouseEvent) => {
+      paintAtClientX(me.clientX);
+    };
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      if (paintedCount > 0) {
+        const latest = useDawStore.getState().project;
+        if (latest) {
+          if (lastClipId) selectTrack(track.id, lastClipId);
+          commitProject(
+            latest,
+            paintedCount === 1
+              ? `Painted clip on '${track.name}'`
+              : `Painted ${paintedCount} clips on '${track.name}'`
+          );
+        }
+      }
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
   const addAutomationPoint = (track: Track, e: React.MouseEvent<HTMLDivElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
     const beat = snapBeat((e.clientX - rect.left) / pxPerBeat);
@@ -710,6 +861,55 @@ export const ArrangementView: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          {/* Select vs FL-style Clip Paint Brush Toggle */}
+          <div className="flex items-center rounded border border-[var(--v-border)] bg-[var(--v-surface)] p-0.5 gap-0.5">
+            <button
+              onClick={() => setArrangementTool('select')}
+              className={`px-2 py-0.5 rounded text-[10px] font-mono font-semibold flex items-center gap-1 transition-all ${
+                arrangementTool === 'select'
+                  ? 'bg-[var(--v-elevated)] text-[var(--v-primary-yellow)] border border-[var(--v-primary-green)]/50'
+                  : 'text-slate-400 hover:text-slate-200 border border-transparent'
+              }`}
+              title={tr ? 'Seç / Taşı Aracı (B ile fırçaya geç)' : 'Select & Move Tool (press B for Paint Brush)'}
+            >
+              <MousePointer2 className="w-3 h-3" /> {tr ? 'Seç' : 'Select'}
+            </button>
+            <button
+              onClick={() => setArrangementTool('paint')}
+              className={`px-2 py-0.5 rounded text-[10px] font-mono font-semibold flex items-center gap-1 transition-all ${
+                arrangementTool === 'paint'
+                  ? 'bg-[var(--v-primary-green)]/20 text-[var(--v-primary-green)] border border-[var(--v-primary-green)]/60 shadow-[0_0_8px_rgba(74,222,128,0.2)]'
+                  : 'text-slate-400 hover:text-slate-200 border border-transparent'
+              }`}
+              title={tr ? 'Klip Boyama Fırçası (B) — tıklayıp sürükleyerek klibi arka arkaya boya' : 'Clip Paint Brush (B) — click & drag across bars to paint clip copies'}
+            >
+              <Paintbrush className="w-3 h-3" /> {tr ? 'Boya' : 'Paint'}
+            </button>
+          </div>
+          {arrangementTool === 'paint' && (
+            <button
+              onClick={() => setPaintLinked((v) => !v)}
+              className={`px-2 py-1 rounded text-[10px] font-mono font-semibold border transition-all flex items-center gap-1 ${
+                paintLinked
+                  ? 'bg-amber-400/20 border-amber-400/60 text-amber-300'
+                  : 'bg-[var(--v-surface)] border-[var(--v-border)] text-slate-400 hover:text-slate-200'
+              }`}
+              title={
+                paintLinked
+                  ? tr
+                    ? 'Bağlı Desen AÇIK: Boyanan MIDI kopyaları birlikte güncellenir'
+                    : 'Linked Pattern ON: painted MIDI clips stay synced when edited in Piano Roll'
+                  : tr
+                  ? 'Bağlı Desen KAPALI: Her boyanan klip bağımsız olur'
+                  : 'Linked Pattern OFF: painted clips are independent copies'
+              }
+            >
+              <Link2 className="w-3 h-3" /> {paintLinked ? (tr ? 'Bağlı' : 'Linked') : (tr ? 'Bağımsız' : 'Unique')}
+            </button>
+          )}
+
+          <div className="h-4 w-px bg-[var(--v-border)] mx-0.5" />
+
           <button
             onClick={splitSelectedClip}
             disabled={!selectedClipId}
@@ -1194,17 +1394,23 @@ export const ArrangementView: React.FC = () => {
                 <div key={track.id} className="border-b border-white/[0.06] relative z-10">
                   <div
                     onMouseDown={(e) => {
-                      // Clicking empty track lane space jumps playhead immediately!
-                      if (e.target === e.currentTarget && e.button === 0) {
+                      if (e.target !== e.currentTarget || e.button !== 0) return;
+                      if (arrangementTool === 'paint') {
+                        startClipPaint(e, track);
+                      } else {
+                        // Clicking empty track lane space jumps playhead immediately!
                         const rect = e.currentTarget.getBoundingClientRect();
                         seek(snapBeat((e.clientX - rect.left) / pxPerBeat));
                       }
                     }}
                     onDoubleClick={(e) => {
+                      if (arrangementTool === 'paint') return;
                       const rect = e.currentTarget.getBoundingClientRect();
                       addEmptyMidiClip(track, (e.clientX - rect.left) / pxPerBeat);
                     }}
-                    className={`relative transition-opacity ${!isAudible ? 'opacity-40' : ''}`}
+                    className={`relative transition-opacity ${!isAudible ? 'opacity-40' : ''} ${
+                      arrangementTool === 'paint' ? 'cursor-crosshair' : ''
+                    }`}
                     style={{
                       height: laneHeight,
                       width: timelineWidth,
@@ -1280,6 +1486,14 @@ export const ArrangementView: React.FC = () => {
                               {clip.name}
                             </span>
                             <div className="flex items-center gap-1 shrink-0">
+                              {clip.pattern_id && (
+                                <span
+                                  className="text-[8px] font-mono bg-black/75 text-amber-300 px-1 rounded inline-flex items-center gap-0.5"
+                                  title="Linked Pattern — edits sync across linked copies"
+                                >
+                                  LINK
+                                </span>
+                              )}
                               {clip.muted && (
                                 <span className="text-[8px] font-mono bg-black/80 text-rose-300 px-1 rounded">MUTE</span>
                               )}
@@ -1483,6 +1697,18 @@ export const ArrangementView: React.FC = () => {
             <span className="flex items-center gap-2"><Copy className="w-3.5 h-3.5" /> {tr ? 'Klibi Çoğalt' : 'Duplicate Clip'}</span>
             <span className="text-[10px] font-mono text-slate-500">Ctrl+D</span>
           </button>
+
+          {ctxClip.pattern_id && (
+            <button
+              onClick={() => {
+                setCtxMenu(null);
+                makeClipUnique(ctxTrack.id, ctxClip.id);
+              }}
+              className="w-full px-3 py-1.5 text-left hover:bg-white/10 flex items-center gap-2 text-amber-300"
+            >
+              <Unlink className="w-3.5 h-3.5" /> {tr ? 'Bağlantıyı Ayır (Benzersiz Yap)' : 'Make Unique (Unlink Pattern)'}
+            </button>
+          )}
 
           <button
             onClick={() => {

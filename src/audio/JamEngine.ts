@@ -1,4 +1,4 @@
-// Virgo DAW — Play Mode Mini-DAW Sandbox Engine
+// Virgo Studio — Play Mode Mini-DAW Sandbox Engine
 // Multi-track, multi-bar (1, 2, 4, or 8 bars) real MIDI Roll & Drum Roll sandbox.
 // Every melodic track holds real editable MIDI notes (draw, resize, erase, chord-drop, live-record).
 

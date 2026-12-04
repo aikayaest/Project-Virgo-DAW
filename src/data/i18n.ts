@@ -34,7 +34,7 @@ export const TRANSLATIONS = {
     menu_export: 'Mix Analyzer & Export…',
     menu_open_folder: 'Open Projects Folder',
     menu_settings: 'Studio Settings…',
-    menu_exit: 'Exit Virgo DAW',
+    menu_exit: 'Exit Virgo Studio',
     menu_undo: 'Undo',
     menu_redo: 'Redo',
     menu_split: 'Split Clip at Playhead',
@@ -49,7 +49,7 @@ export const TRANSLATIONS = {
     menu_zoom_reset: 'Reset UI Zoom',
     menu_devtools: 'Toggle Developer Tools',
     menu_tour: 'Interactive Spotlight Tour',
-    menu_guidebook: 'Virgo DAW Guidebook',
+    menu_guidebook: 'Virgo Studio Guidebook',
     menu_audio_settings: 'Audio Devices & Settings…',
     settings_btn: 'Settings',
     update_btn: 'Update',
@@ -78,20 +78,20 @@ export const TRANSLATIONS = {
     loop_title: 'Toggle Loop Region (L)',
 
     // Settings Modal
-    settings_title: 'Virgo DAW · Studio Settings',
+    settings_title: 'Virgo Studio · Studio Settings',
     settings_tab_audio: 'Audio & Devices',
     settings_tab_general: 'General & Display',
     settings_tab_keybinds: 'Keybinds',
     settings_tab_appearance: 'Appearance',
     settings_tab_about: 'About & Updates',
     settings_language: 'App Language / Uygulama Dili',
-    settings_language_desc: 'Switch the entire Virgo DAW interface and Guidebook between English and Türkçe.',
+    settings_language_desc: 'Switch the entire Virgo Studio interface and Guidebook between English and Türkçe.',
     settings_ui_scale: 'Interface Scale / UI Zoom',
     settings_ui_scale_desc: 'Calibrate workspace density for 49" ultrawide, 4K, or compact laptop displays.',
     settings_reset: 'Reset',
     settings_hw_section: 'Hardware & Recording',
     settings_media_keys: 'Keyboard Media Keys (Play / Pause / Stop / Skip)',
-    settings_media_keys_desc: 'Routes your keyboard hardware media keys to Virgo DAW while focused (never hijacks Spotify/browsers in background).',
+    settings_media_keys_desc: 'Routes your keyboard hardware media keys to Virgo Studio while focused (never hijacks Spotify/browsers in background).',
     settings_count_in: 'Recording Count-In',
     settings_count_in_desc: 'Bars of metronome count-in before microphone capture starts.',
     settings_autosave: 'Auto-Save Session Changes',
@@ -134,7 +134,7 @@ export const TRANSLATIONS = {
     pr_velocity_lane: 'Velocity (Note Loudness)',
 
     // Sessions Modal
-    sess_title: 'Virgo DAW · Session Details, New Session & Saved Projects',
+    sess_title: 'Virgo Studio · Session Details, New Session & Saved Projects',
     sess_current: 'Current Session Details',
     sess_create: 'Create New Session',
     sess_blank_canvas: 'Start Blank Canvas (0 tracks — build completely from scratch)',
@@ -143,7 +143,7 @@ export const TRANSLATIONS = {
     sess_save_details: 'Save Session Details',
 
     // Guidebook
-    guide_title: 'Virgo DAW · Beginner Music Guidebook',
+    guide_title: 'Virgo Studio · Beginner Music Guidebook',
     guide_search: 'Search any term, shortcut, or beginner lesson…',
   },
   tr: {
@@ -157,7 +157,7 @@ export const TRANSLATIONS = {
     menu_export: 'Mix Analiz & Dışa Aktar…',
     menu_open_folder: 'Projeler Klasörünü Aç',
     menu_settings: 'Stüdyo Ayarları…',
-    menu_exit: 'Virgo DAW Çıkış',
+    menu_exit: 'Virgo Studio Çıkış',
     menu_undo: 'Geri Al',
     menu_redo: 'İleri Al',
     menu_split: 'Klibi İmleçten Böl',
@@ -172,7 +172,7 @@ export const TRANSLATIONS = {
     menu_zoom_reset: 'Yakınlaştırmayı Sıfırla',
     menu_devtools: 'Geliştirici Araçları',
     menu_tour: 'Etkileşimli Rehber Turu',
-    menu_guidebook: 'Virgo DAW Rehber Kitabı',
+    menu_guidebook: 'Virgo Studio Rehber Kitabı',
     menu_audio_settings: 'Ses Aygıtları & Ayarlar…',
     settings_btn: 'Ayarlar',
     update_btn: 'Güncelle',
@@ -201,20 +201,20 @@ export const TRANSLATIONS = {
     loop_title: 'Döngü (Loop) Modunu Aç/Kapat (L)',
 
     // Settings Modal
-    settings_title: 'Virgo DAW · Stüdyo Ayarları',
+    settings_title: 'Virgo Studio · Stüdyo Ayarları',
     settings_tab_audio: 'Ses & Aygıtlar',
     settings_tab_general: 'Genel & Görünüm',
     settings_tab_keybinds: 'Kısayollar',
     settings_tab_appearance: 'Tema & Görünüm',
     settings_tab_about: 'Hakkında & Güncelleme',
     settings_language: 'Uygulama Dili / App Language',
-    settings_language_desc: 'Tüm Virgo DAW arayüzünü ve başlangıç rehberini Türkçe veya İngilizce yap.',
+    settings_language_desc: 'Tüm Virgo Studio arayüzünü ve başlangıç rehberini Türkçe veya İngilizce yap.',
     settings_ui_scale: 'Arayüz Ölçeği / Yakınlaştırma',
     settings_ui_scale_desc: '49" geniş ekran, 4K veya dizüstü ekranlar için arayüz boyutunu ayarla.',
     settings_reset: 'Sıfırla',
     settings_hw_section: 'Donanım & Kayıt',
     settings_media_keys: 'Klavye Medya Tuşları (Oynat / Duraklat / Durdur)',
-    settings_media_keys_desc: 'Virgo DAW odaktayken klavyendeki medya tuşlarını kullanır (arka planda Spotify/tarayıcıyı etkilemez).',
+    settings_media_keys_desc: 'Virgo Studio odaktayken klavyendeki medya tuşlarını kullanır (arka planda Spotify/tarayıcıyı etkilemez).',
     settings_count_in: 'Kayıt Ön Sayımı (Count-In)',
     settings_count_in_desc: 'Mikrofon kaydı başlamadan önce kaç ölçü metronom sayılacağını seç.',
     settings_autosave: 'Değişiklikleri Otomatik Kaydet',
@@ -257,7 +257,7 @@ export const TRANSLATIONS = {
     pr_velocity_lane: 'Şiddet (Velocity / Nota Gücü)',
 
     // Sessions Modal
-    sess_title: 'Virgo DAW · Oturum Bilgileri, Yeni Proje & Kayıtlı Projeler',
+    sess_title: 'Virgo Studio · Oturum Bilgileri, Yeni Proje & Kayıtlı Projeler',
     sess_current: 'Mevcut Oturum Bilgileri',
     sess_create: 'Yeni Oturum Oluştur',
     sess_blank_canvas: 'Boş Tuval ile Başla (0 kanal — sıfırdan kendin kur)',
@@ -266,7 +266,7 @@ export const TRANSLATIONS = {
     sess_save_details: 'Oturum Bilgilerini Kaydet',
 
     // Guidebook
-    guide_title: 'Virgo DAW · Başlangıç Müzik Rehberi',
+    guide_title: 'Virgo Studio · Başlangıç Müzik Rehberi',
     guide_search: 'Terim, kısayol veya başlangıç dersi ara…',
   },
 } as const;

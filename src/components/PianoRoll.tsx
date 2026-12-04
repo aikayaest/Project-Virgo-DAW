@@ -1,9 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Sparkles, Trash2, Wand2 } from 'lucide-react';
+import { Eye, Link2, Sparkles, Trash2, Unlink, Wand2 } from 'lucide-react';
 import { useDawStore } from '../store/useDawStore';
 import { audioEngine } from '../audio/AudioEngine';
 import { isBlackKey, isPitchInScale, isRootPitch, midiToNoteName } from '../audio/musicTheory';
-import { MidiNote } from '../types/daw';
+import { MidiNote, ProjectState } from '../types/daw';
 import { HelpTip } from './HelpTip';
 import { useI18n } from '../data/i18n';
 
@@ -37,10 +37,16 @@ export const PianoRoll: React.FC = () => {
 
   const [snapBeats, setSnapBeats] = useState(0.25);
   const [scaleHighlight, setScaleHighlight] = useState(true);
+  const [showGhostNotes, setShowGhostNotes] = useState(true);
+  const [lastNoteDuration, setLastNoteDuration] = useState(1);
   const [pxPerBeat, setPxPerBeat] = useState(56);
   const [chordVoicing, setChordVoicing] = useState<'block' | 'arpeggio' | 'strum' | 'pulse'>('block');
   const [chordProg, setChordProg] = useState('vi,IV,I,V');
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const rightEraseRef = useRef<{ active: boolean; deletedIds: Set<string> }>({
+    active: false,
+    deletedIds: new Set(),
+  });
   const [viewportWidth, setViewportWidth] = useState<number>(() =>
     typeof window !== 'undefined' ? window.innerWidth : 1280
   );
@@ -114,6 +120,63 @@ export const PianoRoll: React.FC = () => {
 
   const snap = (b: number) => Math.max(0, Math.round(b / snapBeats) * snapBeats);
 
+  const syncLinkedPatternClips = (proj: ProjectState, sourceClipId: string, patternId: string | null | undefined, updatedNotes: MidiNote[]) => {
+    if (!patternId) return;
+    for (const t of proj.tracks) {
+      for (const c of t.clips) {
+        if (c.id !== sourceClipId && c.pattern_id === patternId && c.type === 'midi') {
+          c.notes = updatedNotes.map((n) => ({
+            ...n,
+            id: `note_${Math.random().toString(16).slice(2, 10)}`,
+          }));
+        }
+      }
+    }
+  };
+
+  const linkedCount = useMemo(() => {
+    if (!project || !clip?.pattern_id) return 0;
+    let count = 0;
+    for (const t of project.tracks) {
+      for (const c of t.clips) {
+        if (c.pattern_id === clip.pattern_id) count++;
+      }
+    }
+    return count;
+  }, [project, clip?.pattern_id]);
+
+  // Ghost Notes: dimmed MIDI notes from other tracks overlapping this clip's bar range
+  const ghostNotes = useMemo(() => {
+    if (!showGhostNotes || !project) return [];
+    const clipStart = clip?.start_beat ?? 0;
+    const clipEnd = clipStart + totalBeats;
+    const result: Array<{ id: string; pitch: number; start_beat: number; duration_beat: number; color: string; trackName: string }> = [];
+    for (const otherTrack of project.tracks) {
+      if (otherTrack.id === track.id || otherTrack.mute) continue;
+      if (otherTrack.type !== 'midi' && otherTrack.type !== 'sf2') continue;
+      for (const otherClip of otherTrack.clips) {
+        if (otherClip.type !== 'midi' || otherClip.muted) continue;
+        const otherStart = otherClip.start_beat;
+        const otherEnd = otherStart + otherClip.duration_beats;
+        if (otherEnd <= clipStart || otherStart >= clipEnd) continue;
+        for (const n of otherClip.notes) {
+          const absStart = otherStart + n.start_beat;
+          const absEnd = absStart + n.duration_beat;
+          if (absEnd <= clipStart || absStart >= clipEnd) continue;
+          result.push({
+            id: `${otherClip.id}_${n.id}`,
+            pitch: n.pitch,
+            start_beat: absStart - clipStart,
+            duration_beat: n.duration_beat,
+            color: otherClip.color || otherTrack.color,
+            trackName: otherTrack.name,
+          });
+        }
+      }
+    }
+    return result;
+  }, [showGhostNotes, project, track.id, clip?.start_beat, totalBeats]);
+
   const ensureClipAndMutate = (fn: (notes: MidiNote[]) => MidiNote[], summary: string) => {
     const next = structuredClone(project);
     const trk = next.tracks.find((t) => t.id === track.id);
@@ -142,52 +205,192 @@ export const PianoRoll: React.FC = () => {
       trk.clips.push(targetClip);
     }
     targetClip.notes = fn(targetClip.notes);
+    syncLinkedPatternClips(next, targetClip.id, targetClip.pattern_id, targetClip.notes);
     commitProject(next, summary);
   };
 
-  const handleGridClick = (e: React.MouseEvent<HTMLDivElement>) => {
+  const unlinkCurrentClip = () => {
+    if (!clip?.pattern_id) return;
+    const next = structuredClone(project);
+    const trk = next.tracks.find((t) => t.id === track.id);
+    const cl = trk?.clips.find((c) => c.id === clip.id);
+    if (!cl) return;
+    cl.pattern_id = null;
+    if (!cl.name.includes('(Unique)')) cl.name = `${cl.name} (Unique)`;
+    commitProject(next, `Made clip "${cl.name}" unique`);
+  };
+
+  const eraseNoteLive = (noteId: string) => {
+    if (!clip || rightEraseRef.current.deletedIds.has(noteId)) return;
+    rightEraseRef.current.deletedIds.add(noteId);
+    const latest = useDawStore.getState().project;
+    if (!latest) return;
+    const next = structuredClone(latest);
+    const trk = next.tracks.find((t) => t.id === track.id);
+    const cl = trk?.clips.find((c) => c.id === clip.id);
+    if (!cl) return;
+    cl.notes = cl.notes.filter((n) => n.id !== noteId);
+    syncLinkedPatternClips(next, cl.id, cl.pattern_id, cl.notes);
+    useDawStore.setState({ project: next });
+  };
+
+  const startRightErase = (initialNoteId?: string) => {
+    rightEraseRef.current = { active: true, deletedIds: new Set() };
+    if (initialNoteId) eraseNoteLive(initialNoteId);
+    const onUp = () => {
+      window.removeEventListener('mouseup', onUp);
+      const count = rightEraseRef.current.deletedIds.size;
+      rightEraseRef.current = { active: false, deletedIds: new Set() };
+      if (count > 0) {
+        const latest = useDawStore.getState().project;
+        if (latest) {
+          commitProject(latest, count === 1 ? 'Deleted MIDI note' : `Erased ${count} MIDI notes`);
+        }
+      }
+    };
+    window.addEventListener('mouseup', onUp);
+  };
+
+  const handleCanvasMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    // Middle-click drag pan (FL Studio feel)
+    if (e.button === 1 && scrollRef.current) {
+      e.preventDefault();
+      const el = scrollRef.current;
+      const startX = e.clientX;
+      const startY = e.clientY;
+      const origLeft = el.scrollLeft;
+      const origTop = el.scrollTop;
+      const onMove = (me: MouseEvent) => {
+        el.scrollLeft = Math.max(0, origLeft - (me.clientX - startX));
+        el.scrollTop = Math.max(0, origTop - (me.clientY - startY));
+      };
+      const onUp = () => {
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', onUp);
+      };
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
+      return;
+    }
+
+    // Right-click drag erase
+    if (e.button === 2) {
+      e.preventDefault();
+      startRightErase();
+      return;
+    }
+
+    // Left-click drops a note at the last-used note length
+    if (e.button !== 0) return;
     const rect = e.currentTarget.getBoundingClientRect();
     const beat = snap((e.clientX - rect.left) / pxPerBeat);
     const row = Math.floor((e.clientY - rect.top) / ROW_H);
     const pitch = PITCH_MAX - row;
     if (pitch < PITCH_MIN || pitch > PITCH_MAX) return;
 
-    audioEngine.previewNote(track, pitch, 102, Math.max(0.25, snapBeats * (60 / project.transport.bpm)));
+    const noteDur = Math.max(snapBeats >= 0.0625 ? snapBeats : 0.25, lastNoteDuration);
+    audioEngine.previewNote(track, pitch, 102, Math.max(0.2, Math.min(1.5, noteDur * (60 / project.transport.bpm))));
     const newNote: MidiNote = {
       id: `note_${Math.random().toString(16).slice(2, 10)}`,
       pitch,
       start_beat: beat,
-      duration_beat: Math.max(0.25, snapBeats),
+      duration_beat: noteDur,
       velocity: 100,
     };
     ensureClipAndMutate((notes) => [...notes, newNote], `Added note ${midiToNoteName(pitch)}`);
   };
 
-  const deleteNote = (noteId: string) => {
-    ensureClipAndMutate((notes) => notes.filter((n) => n.id !== noteId), 'Deleted MIDI note');
-  };
-
-  const handleNoteResize = (e: React.MouseEvent, note: MidiNote) => {
+  const handleNoteMouseDown = (e: React.MouseEvent, note: MidiNote) => {
     e.stopPropagation();
+    // Middle-click pan passes through
+    if (e.button === 1) return;
+    // Right-click (or right-click drag) erases immediately
+    if (e.button === 2) {
+      e.preventDefault();
+      startRightErase(note.id);
+      return;
+    }
+    if (e.button !== 0) return;
+
+    // Remember this note's duration as the active brush length (FL Studio behavior)
+    setLastNoteDuration(note.duration_beat);
+    audioEngine.previewNote(
+      track,
+      note.pitch,
+      note.velocity,
+      Math.max(0.18, Math.min(0.8, note.duration_beat * (60 / project.transport.bpm)))
+    );
+
+    // Drag to move note in pitch & time
     const startX = e.clientX;
-    const origDur = note.duration_beat;
+    const startY = e.clientY;
+    const origStart = note.start_beat;
+    const origPitch = note.pitch;
+    let moved = false;
+    let lastPreviewPitch = origPitch;
+
     const onMove = (me: MouseEvent) => {
-      const dBeats = (me.clientX - startX) / pxPerBeat;
-      const newDur = Math.max(snapBeats, snap(origDur + dBeats));
+      const dx = me.clientX - startX;
+      const dy = me.clientY - startY;
+      if (!moved && Math.abs(dx) < 3 && Math.abs(dy) < 3) return;
+      moved = true;
+      const newStart = Math.max(0, snap(origStart + dx / pxPerBeat));
+      const dRows = Math.round(dy / ROW_H);
+      const newPitch = Math.max(PITCH_MIN, Math.min(PITCH_MAX, origPitch - dRows));
+      if (newPitch !== lastPreviewPitch) {
+        lastPreviewPitch = newPitch;
+        audioEngine.previewNote(track, newPitch, note.velocity, 0.22);
+      }
       const latest = useDawStore.getState().project;
       if (!latest) return;
       const next = structuredClone(latest);
       const trk = next.tracks.find((t) => t.id === track.id);
       const cl = trk?.clips.find((c) => c.id === clip?.id);
       const target = cl?.notes.find((n) => n.id === note.id);
-      if (target) {
-        target.duration_beat = newDur;
+      if (target && cl) {
+        target.start_beat = newStart;
+        target.pitch = newPitch;
+        syncLinkedPatternClips(next, cl.id, cl.pattern_id, cl.notes);
         useDawStore.setState({ project: next });
       }
     };
     const onUp = () => {
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
+      if (moved) {
+        const latest = useDawStore.getState().project;
+        if (latest) commitProject(latest, `Moved note ${midiToNoteName(lastPreviewPitch)}`);
+      }
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  const handleNoteResize = (e: React.MouseEvent, note: MidiNote) => {
+    e.stopPropagation();
+    const startX = e.clientX;
+    const origDur = note.duration_beat;
+    let finalDur = origDur;
+    const onMove = (me: MouseEvent) => {
+      const dBeats = (me.clientX - startX) / pxPerBeat;
+      const newDur = Math.max(snapBeats >= 0.0625 ? snapBeats : 0.125, snap(origDur + dBeats));
+      finalDur = newDur;
+      const latest = useDawStore.getState().project;
+      if (!latest) return;
+      const next = structuredClone(latest);
+      const trk = next.tracks.find((t) => t.id === track.id);
+      const cl = trk?.clips.find((c) => c.id === clip?.id);
+      const target = cl?.notes.find((n) => n.id === note.id);
+      if (target && cl) {
+        target.duration_beat = newDur;
+        syncLinkedPatternClips(next, cl.id, cl.pattern_id, cl.notes);
+        useDawStore.setState({ project: next });
+      }
+    };
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      setLastNoteDuration(finalDur);
       const latest = useDawStore.getState().project;
       if (latest) commitProject(latest, 'Resized MIDI note');
     };
@@ -233,6 +436,31 @@ export const PianoRoll: React.FC = () => {
           >
             {tr ? 'Gam Rehberi' : 'Scale Guide'} ({project.transport.key} {project.transport.scale})
           </button>
+
+          <button
+            onClick={() => setShowGhostNotes((v) => !v)}
+            className={`studio-btn ${showGhostNotes ? 'studio-btn-active' : ''}`}
+            title={tr ? 'Diğer MIDI kanallarındaki hayalet notaları arka planda göster' : 'Show dimmed Ghost Notes from other MIDI tracks in the background'}
+          >
+            <Eye className="w-3.5 h-3.5" /> {tr ? 'Hayalet' : 'Ghost'}
+          </button>
+
+          <span
+            className="px-1.5 py-0.5 rounded bg-[var(--v-surface)] border border-[var(--v-border)] text-[10px] font-mono text-slate-300"
+            title={tr ? 'Son kullanılan nota uzunluğu (tıklayınca bu uzunlukta çizer)' : 'Active brush note length (matches last clicked/resized note)'}
+          >
+            {tr ? 'Boy:' : 'Len:'} {Number(lastNoteDuration.toFixed(2))}b
+          </span>
+
+          {linkedCount > 1 && (
+            <button
+              onClick={unlinkCurrentClip}
+              className="studio-btn text-amber-300 border-amber-400/40 bg-amber-500/10"
+              title={tr ? 'Bu klibi bağlı desenden ayır (Make Unique)' : `Linked pattern (${linkedCount} copies) — click to Make Unique`}
+            >
+              <Link2 className="w-3 h-3" /> {linkedCount}x · <Unlink className="w-3 h-3" /> {tr ? 'Ayır' : 'Unique'}
+            </button>
+          )}
 
           <button
             onClick={() =>
@@ -342,8 +570,9 @@ export const PianoRoll: React.FC = () => {
 
         {/* Interactive Note Canvas */}
         <div
-          onClick={handleGridClick}
-          className="relative cursor-crosshair"
+          onMouseDown={handleCanvasMouseDown}
+          onContextMenu={(e) => e.preventDefault()}
+          className="relative cursor-crosshair select-none"
           style={{
             width: gridWidth,
             height: pitches.length * ROW_H,
@@ -390,6 +619,27 @@ export const PianoRoll: React.FC = () => {
             );
           })}
 
+          {/* Ghost Notes from other MIDI/SF2 tracks */}
+          {showGhostNotes &&
+            ghostNotes.map((gn) => {
+              const row = PITCH_MAX - gn.pitch;
+              if (row < 0 || row >= pitches.length) return null;
+              return (
+                <div
+                  key={gn.id}
+                  className="absolute rounded-sm pointer-events-none"
+                  style={{
+                    left: gn.start_beat * pxPerBeat,
+                    top: row * ROW_H + 2,
+                    width: Math.max(8, gn.duration_beat * pxPerBeat - 1),
+                    height: ROW_H - 4,
+                    backgroundColor: `${gn.color}24`,
+                    border: `1px dashed ${gn.color}66`,
+                  }}
+                />
+              );
+            })}
+
           {/* MIDI Notes */}
           {notes.map((n) => {
             const row = PITCH_MAX - n.pitch;
@@ -397,16 +647,16 @@ export const PianoRoll: React.FC = () => {
             return (
               <div
                 key={n.id}
-                onClick={(e) => e.stopPropagation()}
+                onMouseDown={(e) => handleNoteMouseDown(e, n)}
+                onMouseEnter={() => {
+                  if (rightEraseRef.current.active) {
+                    eraseNoteLive(n.id);
+                  }
+                }}
                 onContextMenu={(e) => {
                   e.preventDefault();
-                  deleteNote(n.id);
                 }}
-                onDoubleClick={(e) => {
-                  e.stopPropagation();
-                  deleteNote(n.id);
-                }}
-                className="absolute rounded-sm border border-white/40 flex items-center justify-between px-1 text-[9px] font-mono text-black font-semibold select-none group"
+                className="absolute rounded-sm border border-white/40 flex items-center justify-between px-1 text-[9px] font-mono text-black font-semibold select-none group cursor-grab active:cursor-grabbing"
                 style={{
                   left: n.start_beat * pxPerBeat,
                   top: row * ROW_H + 1,
@@ -415,7 +665,7 @@ export const PianoRoll: React.FC = () => {
                   backgroundColor: track.color,
                   opacity: 0.45 + (n.velocity / 127) * 0.55,
                 }}
-                title={`${midiToNoteName(n.pitch)} | Vel ${n.velocity} | Double-click or Right-click to delete`}
+                title={`${midiToNoteName(n.pitch)} | Vel ${n.velocity} | Drag to move · Right-click or Right-drag to erase`}
               >
                 <span className="truncate pointer-events-none">{n.lyric || midiToNoteName(n.pitch)}</span>
                 <div

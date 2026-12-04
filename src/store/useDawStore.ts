@@ -14,6 +14,8 @@ import { API_BASE, audioEngine, MeterSnapshot } from '../audio/AudioEngine';
 export type BottomTab = 'piano_roll' | 'step_seq' | 'mixer' | 'vocal_studio' | 'sfx_library';
 export type InspectorTab = 'basic' | 'fx' | 'voice_changer' | 'speed' | 'instrument';
 export type StudioUiMode = 'pro' | 'play';
+export type WorkspaceLayout = 'split' | 'arrangement' | 'piano_roll' | 'mixer';
+export type ArrangementTool = 'select' | 'paint';
 export type VirgoThemeId = 'cosmic-temple' | 'botanical-sanctuary' | 'neon-mythwave';
 export type VirgoIconId =
   | 'virgo-constellation-medallion'
@@ -40,6 +42,9 @@ interface DawStore {
   selectedTrackId: string | null;
   selectedClipId: string | null;
   activeBottomTab: BottomTab;
+  workspaceLayout: WorkspaceLayout;
+  showChannelRack: boolean;
+  arrangementTool: ArrangementTool;
   inspectorTab: InspectorTab;
   showInspector: boolean;
   sfxLibrary: { sfx_dir: string; categories: string[]; items: SfxItem[] } | null;
@@ -74,6 +79,10 @@ interface DawStore {
   // Initialization & Live Sync
   init: () => Promise<void>;
   setActiveBottomTab: (tab: BottomTab) => void;
+  setWorkspaceLayout: (layout: WorkspaceLayout) => void;
+  toggleWorkspaceFocus: (target: Exclude<WorkspaceLayout, 'split'>) => void;
+  setShowChannelRack: (v: boolean) => void;
+  setArrangementTool: (tool: ArrangementTool) => void;
   setInspectorTab: (tab: InspectorTab) => void;
   setShowInspector: (v: boolean) => void;
   setUiMode: (mode: StudioUiMode) => void;
@@ -172,6 +181,9 @@ export const useDawStore = create<DawStore>((set, get) => ({
   selectedTrackId: null,
   selectedClipId: null,
   activeBottomTab: readStored<BottomTab>('virgo_daw_bottom_tab', 'piano_roll'),
+  workspaceLayout: readStored<WorkspaceLayout>('virgo_daw_workspace_layout', 'split'),
+  showChannelRack: false,
+  arrangementTool: 'select',
   inspectorTab: readStored<InspectorTab>('virgo_daw_inspector_tab', 'basic'),
   showInspector: readStored<string>('virgo_daw_show_inspector', 'on') !== 'off',
   sfxLibrary: null,
@@ -360,6 +372,27 @@ export const useDawStore = create<DawStore>((set, get) => ({
       get().fetchSfxLibrary();
     }
   },
+  setWorkspaceLayout: (layout) => {
+    try {
+      localStorage.setItem('virgo_daw_workspace_layout', layout);
+    } catch {
+      // ignore
+    }
+    if (layout === 'piano_roll') {
+      set({ workspaceLayout: layout, activeBottomTab: 'piano_roll' });
+    } else if (layout === 'mixer') {
+      set({ workspaceLayout: layout, activeBottomTab: 'mixer' });
+    } else {
+      set({ workspaceLayout: layout });
+    }
+  },
+  toggleWorkspaceFocus: (target) => {
+    const cur = get().workspaceLayout;
+    const next: WorkspaceLayout = cur === target ? 'split' : target;
+    get().setWorkspaceLayout(next);
+  },
+  setShowChannelRack: (v) => set({ showChannelRack: v }),
+  setArrangementTool: (tool) => set({ arrangementTool: tool }),
   setInspectorTab: (tab) => {
     try {
       localStorage.setItem('virgo_daw_inspector_tab', tab);

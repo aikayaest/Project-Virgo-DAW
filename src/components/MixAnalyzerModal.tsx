@@ -164,8 +164,8 @@ export const MixAnalyzerModal: React.FC = () => {
               <Activity className="w-4 h-4 text-[var(--v-primary-green)]" />
               <h2 className="text-sm font-semibold text-white">
                 {analyzerModalTab === 'doctor'
-                  ? tr ? 'Virgo DAW · Mix Doktoru' : 'Virgo DAW · Mix Doctor'
-                  : tr ? 'Virgo DAW · Ses & .virgodaw Dışa Aktar' : 'Virgo DAW · Studio & .virgodaw Export'}
+                  ? tr ? 'Virgo Studio · Mix Doktoru' : 'Virgo Studio · Mix Doctor'
+                  : tr ? 'Virgo Studio · Ses & .virgodaw Dışa Aktar' : 'Virgo Studio · Studio & .virgodaw Export'}
               </h2>
             </div>
             <div className="flex items-center bg-[#090d16] border border-[var(--v-border)] rounded p-0.5 text-[11px]">
@@ -519,7 +519,7 @@ export const MixAnalyzerModal: React.FC = () => {
                   <option value="all">All 3 (.dawproject + .mid + .virgodaw bundle)</option>
                   <option value="dawproject">Universal .dawproject (Cubase / Studio One / Bitwig / REAPER)</option>
                   <option value="mid">Multi-Track MIDI .mid (FL Studio / Ableton / Logic / Pro Tools)</option>
-                  <option value="virgodaw">Self-Contained .virgodaw (Virgo DAW Archive + SHA-256 Manifest)</option>
+                  <option value="virgodaw">Self-Contained .virgodaw (Virgo Studio Archive + SHA-256 Manifest)</option>
                 </select>
               </div>
 

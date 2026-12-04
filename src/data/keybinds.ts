@@ -21,6 +21,11 @@ export type KeybindActionId =
   | 'tab_vocal_studio'
   | 'tab_sfx_library'
   | 'toggle_inspector'
+  | 'focus_arrangement'
+  | 'toggle_channel_rack'
+  | 'focus_piano_roll'
+  | 'focus_mixer'
+  | 'toggle_paint_mode'
   | 'toggle_play_mode'
   | 'open_settings'
   | 'open_guidebook'
@@ -73,9 +78,14 @@ export const KEYBIND_DEFS: KeybindDef[] = [
   { id: 'tab_vocal_studio', label: 'Open Vocaloid & AI Voices', description: 'Switch bottom dock to Vocal Studio', category: 'Views & Panels', defaultCombo: '4' },
   { id: 'tab_sfx_library', label: 'Open SFX Library', description: 'Switch bottom dock to SFX Library', category: 'Views & Panels', defaultCombo: '5' },
   { id: 'toggle_inspector', label: 'Toggle Right Inspector', description: 'Show or hide the clip & instrument inspector', category: 'Views & Panels', defaultCombo: 'I' },
+  { id: 'focus_arrangement', label: 'Full-Screen Arrangement', description: 'Toggle full-screen Arrangement Playlist view (press again for Split View)', category: 'Views & Panels', defaultCombo: 'F5' },
+  { id: 'toggle_channel_rack', label: 'Toggle Channel Rack', description: 'Show or hide the compact floating Channel Rack overlay', category: 'Views & Panels', defaultCombo: 'F6' },
+  { id: 'focus_piano_roll', label: 'Full-Screen Piano Roll', description: 'Toggle full-screen Piano Roll MIDI view (press again for Split View)', category: 'Views & Panels', defaultCombo: 'F7' },
+  { id: 'focus_mixer', label: 'Full-Screen Mixer', description: 'Toggle full-screen Console Mixer view (press again for Split View)', category: 'Views & Panels', defaultCombo: 'F9' },
+  { id: 'toggle_paint_mode', label: 'Toggle Clip Paint Brush', description: 'Switch between Select/Pointer and FL-style Clip Paint Brush in Arrangement', category: 'Editing & Clips', defaultCombo: 'B' },
   { id: 'toggle_play_mode', label: 'Toggle Play Mode / Pro Studio', description: 'Switch between Pro Studio and Play Mode', category: 'Views & Panels', defaultCombo: 'Tab' },
   { id: 'open_settings', label: 'Open Studio Settings', description: 'Open Audio I/O, Keybinds, Preferences & Themes', category: 'Views & Panels', defaultCombo: 'Ctrl+,' },
-  { id: 'open_guidebook', label: 'Open Guidebook', description: 'Open the searchable Virgo DAW Guidebook', category: 'Views & Panels', defaultCombo: 'F1' },
+  { id: 'open_guidebook', label: 'Open Guidebook', description: 'Open the searchable Virgo Studio Guidebook', category: 'Views & Panels', defaultCombo: 'F1' },
   { id: 'open_sessions', label: 'Sessions & New Project', description: 'Open Session Manager & Saved Projects modal', category: 'Views & Panels', defaultCombo: 'Ctrl+O' },
 ];
 

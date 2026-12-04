@@ -44,7 +44,7 @@ export const InstrumentInspector: React.FC<{ embedded?: boolean }> = ({ embedded
       recipe_type: inst.engine === 'audio' ? 'vocal_chain' : inst.engine === 'drums' ? 'drum_kit' : 'synth_patch',
       genre: project.genre,
       payload: inst.engine === 'synth' ? { engine: 'synth', preset_name: inst.preset_name, synth: s } : inst,
-      notes: `Saved from Virgo DAW project '${project.name}' (${project.transport.bpm} BPM, ${project.transport.key} ${project.transport.scale}).`,
+      notes: `Saved from Virgo Studio project '${project.name}' (${project.transport.bpm} BPM, ${project.transport.key} ${project.transport.scale}).`,
     });
   };
 

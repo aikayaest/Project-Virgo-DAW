@@ -10,7 +10,7 @@ const BACKEND_URL = 'http://127.0.0.1:8765/api/health';
 const SMOKE_TEST = process.argv.includes('--smoke-test');
 
 // Allow Web Audio API playback immediately without Chromium gesture blocks
-app.setName('Virgo DAW');
+app.setName('Virgo Studio');
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 if (process.platform === 'win32') {
   app.setAppUserModelId('com.parthenos.virgo-daw');
@@ -289,7 +289,7 @@ async function createWindow(): Promise<void> {
     frame: false,
     autoHideMenuBar: true,
     backgroundColor: '#0b0913',
-    title: 'Virgo DAW',
+    title: 'Virgo Studio',
     icon: fs.existsSync(iconPath) ? iconPath : undefined,
     show: !SMOKE_TEST,
     webPreferences: {
@@ -326,7 +326,7 @@ async function createWindow(): Promise<void> {
     if (mainWindow) saveWindowState(mainWindow);
   });
 
-  // Register Windows hardware media keys ONLY while Virgo DAW is focused so we never hijack Spotify/browsers
+  // Register Windows hardware media keys ONLY while Virgo Studio is focused so we never hijack Spotify/browsers
   const registerMediaKeys = () => {
     if (SMOKE_TEST) return;
     const bindings: Array<[string, string]> = [

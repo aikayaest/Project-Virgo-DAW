@@ -166,6 +166,7 @@ class Clip(BaseModel):
     reversed: bool = False
     muted: bool = False
     color: Optional[str] = None
+    pattern_id: Optional[str] = None
     notes: List[MidiNote] = Field(default_factory=list)
     raw_audio_path: Optional[str] = None
     processed_audio_path: Optional[str] = None

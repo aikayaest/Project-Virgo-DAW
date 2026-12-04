@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Grid3X3, Mic, Music2, Sliders, Volume2 } from 'lucide-react';
+import { Columns2, Grid3X3, LayoutList, Layers, Mic, Music2, Sliders, Volume2 } from 'lucide-react';
 import { BottomTab, useDawStore } from './store/useDawStore';
 import { TransportBar } from './components/TransportBar';
 import { VirgoTitleBar } from './components/VirgoTitleBar';
@@ -12,6 +12,7 @@ import { SfxLibraryPanel } from './components/SfxLibraryPanel';
 import { ClipPropertiesInspector } from './components/ClipPropertiesInspector';
 import { MixAnalyzerModal } from './components/MixAnalyzerModal';
 import { BrainMemoryDrawer } from './components/BrainMemoryDrawer';
+import { ChannelRackOverlay } from './components/ChannelRackOverlay';
 import { ProjectSessionModal } from './components/ProjectSessionModal';
 import { ThemeSettingsModal } from './components/ThemeSettingsModal';
 import { PlayModeView } from './components/PlayModeView';
@@ -34,6 +35,13 @@ export default function App() {
     setUiMode,
     activeBottomTab,
     setActiveBottomTab,
+    workspaceLayout,
+    setWorkspaceLayout,
+    toggleWorkspaceFocus,
+    showChannelRack,
+    setShowChannelRack,
+    arrangementTool,
+    setArrangementTool,
     showInspector,
     setShowInspector,
     showSettingsModal,
@@ -210,6 +218,21 @@ export default function App() {
       } else if (matchesKeybind(e, keybinds.toggle_inspector)) {
         e.preventDefault();
         setShowInspector(!showInspector);
+      } else if (matchesKeybind(e, keybinds.focus_arrangement)) {
+        e.preventDefault();
+        toggleWorkspaceFocus('arrangement');
+      } else if (matchesKeybind(e, keybinds.toggle_channel_rack)) {
+        e.preventDefault();
+        setShowChannelRack(!showChannelRack);
+      } else if (matchesKeybind(e, keybinds.focus_piano_roll)) {
+        e.preventDefault();
+        toggleWorkspaceFocus('piano_roll');
+      } else if (matchesKeybind(e, keybinds.focus_mixer)) {
+        e.preventDefault();
+        toggleWorkspaceFocus('mixer');
+      } else if (matchesKeybind(e, keybinds.toggle_paint_mode)) {
+        e.preventDefault();
+        setArrangementTool(arrangementTool === 'paint' ? 'select' : 'paint');
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -236,6 +259,11 @@ export default function App() {
     duplicateSelectedClip,
     deleteSelectedClip,
     setActiveBottomTab,
+    toggleWorkspaceFocus,
+    showChannelRack,
+    setShowChannelRack,
+    arrangementTool,
+    setArrangementTool,
     showInspector,
     setShowInspector,
     setShowSettingsModal,
@@ -279,7 +307,7 @@ export default function App() {
         if (project) {
           navigator.mediaSession.metadata = new MediaMetadata({
             title: project.name || 'Untitled Session',
-            artist: 'Virgo DAW',
+            artist: 'Virgo Studio',
             album: `${project.transport.bpm} BPM · ${project.transport.key} ${project.transport.scale}`,
           });
         }
@@ -345,12 +373,12 @@ export default function App() {
             <div className="absolute -inset-4 rounded-full bg-[var(--v-primary-green)]/15 blur-xl animate-pulse" />
             <img
               src={`./icons/${iconId}.svg`}
-              alt="Virgo DAW"
+              alt="Virgo Studio"
               className="relative w-20 h-20 rounded-2xl shadow-2xl border border-[var(--v-border)]"
             />
           </div>
           <h1 className="text-lg font-bold tracking-wider bg-gradient-to-r from-[var(--v-primary-green)] via-[var(--v-primary-yellow)] to-[var(--v-support-pink)] bg-clip-text text-transparent">
-            VIRGO DAW
+            VIRGO STUDIO
           </h1>
           <p className="text-xs text-[var(--v-muted)] font-mono mt-1.5">
             {t('loading_dsp')}
@@ -363,48 +391,139 @@ export default function App() {
         <PlayModeView />
       ) : (
         <div className="flex-1 flex min-h-0 overflow-hidden">
-          {/* Center Workspace: Top Arrangement + Draggable Divider + Bottom Editor Dock */}
-          <div ref={workspaceRef} className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
-            <div data-tour="pro-arrangement" style={{ height: `${splitPct}%` }} className="min-h-0 overflow-hidden">
-              <ArrangementView />
-            </div>
+          {/* Center Workspace: Split OR Full-Screen Focus (Arrangement F5 / Piano Roll F7 / Mixer F9) */}
+          <div ref={workspaceRef} className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden relative">
+            {workspaceLayout !== 'piano_roll' && workspaceLayout !== 'mixer' && (
+              <div
+                data-tour="pro-arrangement"
+                style={workspaceLayout === 'arrangement' ? undefined : { height: `${splitPct}%` }}
+                className={workspaceLayout === 'arrangement' ? 'flex-1 min-h-0 overflow-hidden' : 'min-h-0 overflow-hidden'}
+              >
+                <ArrangementView />
+              </div>
+            )}
 
-            {/* Horizontal Resizer + Bottom Tab Bar */}
+            {/* Horizontal Resizer + Bottom Tab Bar + Full-Screen Focus Toggles */}
             <div
-              onMouseDown={startResize}
-              className="min-h-8 py-0.5 virgo-panel border-y border-[var(--v-border)] px-3 flex items-center justify-between gap-2 cursor-ns-resize shrink-0 select-none"
+              onMouseDown={workspaceLayout === 'split' ? startResize : undefined}
+              className={`min-h-8 py-0.5 virgo-panel border-y border-[var(--v-border)] px-3 flex items-center justify-between gap-2 shrink-0 select-none ${
+                workspaceLayout === 'split' ? 'cursor-ns-resize' : ''
+              }`}
             >
               <div data-tour="pro-tabs" className="flex items-center gap-1 overflow-x-auto" onMouseDown={(e) => e.stopPropagation()}>
-                {tabs.map((t) => (
-                  <button
-                    key={t.id}
-                    onClick={() => setActiveBottomTab(t.id)}
-                    className={`px-3 py-1 rounded text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors border ${
-                      activeBottomTab === t.id
-                        ? 'bg-[var(--v-elevated)] text-[var(--v-primary-yellow)] border-[var(--v-primary-green)]/60 shadow-[0_0_10px_-3px_var(--v-glow)]'
-                        : 'text-[var(--v-muted)] border-transparent hover:text-[var(--v-text)] hover:bg-[var(--v-surface)]'
-                    }`}
-                  >
-                    <span className={activeBottomTab === t.id ? 'text-[var(--v-primary-green)]' : ''}>
-                      {t.icon}
-                    </span>
-                    <span>{t.label}</span>
-                  </button>
-                ))}
+                {tabs.map((tab) => {
+                  const isActive =
+                    workspaceLayout !== 'arrangement' && activeBottomTab === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      onClick={() => {
+                        setActiveBottomTab(tab.id);
+                        if (workspaceLayout === 'arrangement') {
+                          setWorkspaceLayout('split');
+                        } else if (workspaceLayout === 'piano_roll' && tab.id !== 'piano_roll') {
+                          setWorkspaceLayout(tab.id === 'mixer' ? 'mixer' : 'split');
+                        } else if (workspaceLayout === 'mixer' && tab.id !== 'mixer') {
+                          setWorkspaceLayout(tab.id === 'piano_roll' ? 'piano_roll' : 'split');
+                        }
+                      }}
+                      className={`px-3 py-1 rounded text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors border ${
+                        isActive
+                          ? 'bg-[var(--v-elevated)] text-[var(--v-primary-yellow)] border-[var(--v-primary-green)]/60 shadow-[0_0_10px_-3px_var(--v-glow)]'
+                          : 'text-[var(--v-muted)] border-transparent hover:text-[var(--v-text)] hover:bg-[var(--v-surface)]'
+                      }`}
+                    >
+                      <span className={isActive ? 'text-[var(--v-primary-green)]' : ''}>
+                        {tab.icon}
+                      </span>
+                      <span>{tab.label}</span>
+                    </button>
+                  );
+                })}
               </div>
-              <div className="hidden xl:block shrink-0 text-[10px] font-mono text-[var(--v-muted)]">
-                {t('shortcut_hint')}
+
+              {/* Native Workspace Focus Toggles (Split / F5 Arrangement / F6 Channel Rack / F7 Piano / F9 Mixer) */}
+              <div
+                className="flex items-center gap-1 shrink-0"
+                onMouseDown={(e) => e.stopPropagation()}
+              >
+                <div className="flex items-center rounded-md border border-[var(--v-border)] bg-[var(--v-surface)] p-0.5 gap-0.5">
+                  <button
+                    onClick={() => setWorkspaceLayout('split')}
+                    className={`px-2 py-0.5 rounded text-[10px] font-mono font-semibold flex items-center gap-1 transition-all ${
+                      workspaceLayout === 'split'
+                        ? 'bg-[var(--v-elevated)] text-[var(--v-primary-yellow)] border border-[var(--v-primary-green)]/60'
+                        : 'text-[var(--v-muted)] hover:text-[var(--v-text)] border border-transparent'
+                    }`}
+                    title="Split View (Arrangement + Bottom Dock)"
+                  >
+                    <Columns2 className="w-3 h-3" /> Split
+                  </button>
+                  <button
+                    onClick={() => toggleWorkspaceFocus('arrangement')}
+                    className={`px-2 py-0.5 rounded text-[10px] font-mono font-semibold flex items-center gap-1 transition-all ${
+                      workspaceLayout === 'arrangement'
+                        ? 'bg-[var(--v-primary-green)]/20 text-[var(--v-primary-green)] border border-[var(--v-primary-green)]/60'
+                        : 'text-[var(--v-muted)] hover:text-[var(--v-text)] border border-transparent'
+                    }`}
+                    title="Full-Screen Arrangement (F5)"
+                  >
+                    <LayoutList className="w-3 h-3" /> F5
+                  </button>
+                  <button
+                    onClick={() => setShowChannelRack(!showChannelRack)}
+                    className={`px-2 py-0.5 rounded text-[10px] font-mono font-semibold flex items-center gap-1 transition-all ${
+                      showChannelRack
+                        ? 'bg-amber-400/20 text-amber-300 border border-amber-400/60'
+                        : 'text-[var(--v-muted)] hover:text-[var(--v-text)] border border-transparent'
+                    }`}
+                    title="Floating Channel Rack Overlay (F6)"
+                  >
+                    <Layers className="w-3 h-3" /> Rack F6
+                  </button>
+                  <button
+                    onClick={() => toggleWorkspaceFocus('piano_roll')}
+                    className={`px-2 py-0.5 rounded text-[10px] font-mono font-semibold flex items-center gap-1 transition-all ${
+                      workspaceLayout === 'piano_roll'
+                        ? 'bg-[var(--v-primary-green)]/20 text-[var(--v-primary-green)] border border-[var(--v-primary-green)]/60'
+                        : 'text-[var(--v-muted)] hover:text-[var(--v-text)] border border-transparent'
+                    }`}
+                    title="Full-Screen Piano Roll (F7)"
+                  >
+                    <Music2 className="w-3 h-3" /> F7
+                  </button>
+                  <button
+                    onClick={() => toggleWorkspaceFocus('mixer')}
+                    className={`px-2 py-0.5 rounded text-[10px] font-mono font-semibold flex items-center gap-1 transition-all ${
+                      workspaceLayout === 'mixer'
+                        ? 'bg-[var(--v-primary-green)]/20 text-[var(--v-primary-green)] border border-[var(--v-primary-green)]/60'
+                        : 'text-[var(--v-muted)] hover:text-[var(--v-text)] border border-transparent'
+                    }`}
+                    title="Full-Screen Console Mixer (F9)"
+                  >
+                    <Sliders className="w-3 h-3" /> F9
+                  </button>
+                </div>
+                <div className="hidden 2xl:block shrink-0 text-[10px] font-mono text-[var(--v-muted)] ml-1">
+                  {t('shortcut_hint')}
+                </div>
               </div>
             </div>
 
             {/* Active Editor Dock */}
-            <div data-tour="pro-editor" style={{ height: `${100 - splitPct}%` }} className="min-h-0 overflow-hidden">
-              {activeBottomTab === 'piano_roll' && <PianoRoll />}
-              {activeBottomTab === 'step_seq' && <StepSequencer />}
-              {activeBottomTab === 'mixer' && <MixerView />}
-              {activeBottomTab === 'vocal_studio' && <VocalStudio />}
-              {activeBottomTab === 'sfx_library' && <SfxLibraryPanel />}
-            </div>
+            {workspaceLayout !== 'arrangement' && (
+              <div
+                data-tour="pro-editor"
+                style={workspaceLayout === 'split' ? { height: `${100 - splitPct}%` } : undefined}
+                className={workspaceLayout === 'split' ? 'min-h-0 overflow-hidden' : 'flex-1 min-h-0 overflow-hidden'}
+              >
+                {activeBottomTab === 'piano_roll' && <PianoRoll />}
+                {activeBottomTab === 'step_seq' && <StepSequencer />}
+                {activeBottomTab === 'mixer' && <MixerView />}
+                {activeBottomTab === 'vocal_studio' && <VocalStudio />}
+                {activeBottomTab === 'sfx_library' && <SfxLibraryPanel />}
+              </div>
+            )}
           </div>
 
           {/* Right Panel: CapCut-Style Properties, Voice Changer, Speed & Instrument Inspector */}
@@ -413,6 +532,7 @@ export default function App() {
       )}
 
       {/* Overlays & Drawers */}
+      <ChannelRackOverlay />
       <BrainMemoryDrawer />
       <MixAnalyzerModal />
       <ProjectSessionModal />

@@ -162,7 +162,7 @@ export const TransportBar: React.FC = () => {
   if (!project) {
     return (
       <div className="h-14 virgo-header-bar flex items-center px-4 text-xs text-[var(--v-muted)]">
-        {isTr ? 'Virgo DAW Ses Motoruna bağlanılıyor...' : 'Connecting to Virgo DAW Audio Lab...'}
+        {isTr ? 'Virgo Studio Ses Motoruna bağlanılıyor...' : 'Connecting to Virgo Studio Audio Lab...'}
       </div>
     );
   }
@@ -176,20 +176,20 @@ export const TransportBar: React.FC = () => {
     <header className="shrink-0 select-none virgo-header-bar">
       <div className="virgo-accent-bar" />
       <div className="h-14 px-2.5 lg:px-3 flex flex-nowrap items-center justify-between gap-1.5 lg:gap-2 w-full overflow-x-auto">
-        {/* Left: Virgo DAW Emblem & Mode Switch (+ Pro Studio Session Controls) */}
+        {/* Left: Virgo Studio Emblem & Mode Switch (+ Pro Studio Session Controls) */}
         <div className="flex items-center gap-1.5 shrink-0">
           <div className="flex items-center gap-2 pr-2 border-r border-[var(--v-border)]">
             <img
               src={`./icons/${iconId}.svg`}
-              alt="Virgo DAW"
+              alt="Virgo Studio"
               onClick={() => setShowSettingsModal(true)}
               className="w-8 h-8 rounded-lg shadow cursor-pointer hover:scale-105 transition-transform shrink-0"
-              title="Virgo DAW — Click to customize theme & studio settings"
+              title="Virgo Studio — Click to customize theme & studio settings"
             />
             <div className="leading-tight hidden sm:block">
               <div className="flex items-center gap-1.5">
                 <span className="text-[11px] font-bold tracking-wide bg-gradient-to-r from-[var(--v-primary-green)] via-[var(--v-primary-yellow)] to-[var(--v-support-pink)] bg-clip-text text-transparent">
-                  VIRGO DAW
+                  VIRGO STUDIO
                 </span>
               </div>
               {uiMode === 'play' ? (

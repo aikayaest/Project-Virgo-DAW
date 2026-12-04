@@ -96,7 +96,7 @@ export const VocalStudio: React.FC = () => {
   const [elVoices, setElVoices] = useState<Array<{ voice_id: string; name: string; category: string; accent: string; gender: string }>>([]);
   const [elVoiceId, setElVoiceId] = useState('');
   const [elModelId, setElModelId] = useState('eleven_v3');
-  const [elText, setElText] = useState('Welcome to Virgo DAW. Drop your melody, shape your voice, and create.');
+  const [elText, setElText] = useState('Welcome to Virgo Studio. Drop your melody, shape your voice, and create.');
   const [elStability, setElStability] = useState(0.5);
   const [elSimilarity, setElSimilarity] = useState(0.75);
   const [elSpeed, setElSpeed] = useState(0.82);

@@ -1,9 +1,9 @@
 ﻿<#
 .SYNOPSIS
-  Fast, incremental updater for Virgo DAW (preserves projects, secrets, voicebanks, and SoundFonts).
+  Fast, incremental updater for Virgo Studio (preserves projects, secrets, voicebanks, and SoundFonts).
 .DESCRIPTION
   Pulls the latest code from GitHub, only reinstalls npm/Python deps if lockfiles changed,
-  rebuilds Virgo DAW.exe, and relaunches the app.
+  rebuilds Virgo Studio.exe, and relaunches the app.
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File .\update.ps1
 #>
@@ -17,7 +17,7 @@ $Root = $PSScriptRoot
 Set-Location $Root
 
 Write-Host "`n============================================================" -ForegroundColor DarkCyan
-Write-Host "  Virgo DAW — Fast Incremental Updater" -ForegroundColor Cyan
+Write-Host "  Virgo Studio - Fast Incremental Updater" -ForegroundColor Cyan
 Write-Host "============================================================`n" -ForegroundColor DarkCyan
 
 if (-not (Test-Path (Join-Path $Root ".git"))) {
@@ -36,8 +36,8 @@ if (-not $Force) {
 }
 
 $OldHead = (& git rev-parse HEAD).Trim()
-Write-Host "[1/5] Closing running Virgo DAW (if open)..." -ForegroundColor Cyan
-Get-Process "Virgo DAW" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Write-Host "[1/5] Closing running Virgo Studio (if open)..." -ForegroundColor Cyan
+Get-Process "Virgo Studio" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 Start-Sleep -Milliseconds 400
 
 Write-Host "[2/5] Pulling latest updates from GitHub..." -ForegroundColor Cyan
@@ -69,23 +69,23 @@ if ($ChangedFiles -contains "python/requirements.txt") {
   Write-Host "  Python dependencies unchanged (skipped)." -ForegroundColor Gray
 }
 
-Write-Host "[4/5] Rebuilding Virgo DAW frontend & Electron..." -ForegroundColor Cyan
+Write-Host "[4/5] Rebuilding Virgo Studio frontend & Electron..." -ForegroundColor Cyan
 & npm.cmd run build
 if ($LASTEXITCODE -ne 0) { throw "npm run build failed." }
 
-Write-Host "[5/5] Updating native Virgo DAW.exe..." -ForegroundColor Cyan
+Write-Host "[5/5] Updating native Virgo Studio.exe..." -ForegroundColor Cyan
 & powershell -ExecutionPolicy Bypass -File (Join-Path $Root "scripts\build-exe.ps1")
 if ($LASTEXITCODE -ne 0) { throw "build-exe.ps1 failed." }
 
 $PkgVer = (Get-Content (Join-Path $Root "package.json") -Raw | ConvertFrom-Json).version
 Write-Host "`n============================================================" -ForegroundColor Green
-Write-Host "  Virgo DAW updated to v$PkgVer!" -ForegroundColor Green
+Write-Host "  Virgo Studio updated to v$PkgVer!" -ForegroundColor Green
 Write-Host "============================================================`n" -ForegroundColor Green
 
 if (-not $NoLaunch) {
-  $AppExe = Join-Path $Root "app\Virgo DAW.exe"
+  $AppExe = Join-Path $Root "app\Virgo Studio.exe"
   if (Test-Path $AppExe) {
-    Write-Host "Relaunching Virgo DAW..." -ForegroundColor Cyan
+    Write-Host "Relaunching Virgo Studio..." -ForegroundColor Cyan
     Start-Process -FilePath $AppExe -WorkingDirectory $Root
   }
 }

@@ -75,7 +75,7 @@ export const VirgoTitleBar: React.FC = () => {
   const handleRunUpdate = async () => {
     if (!desktop?.runUpdate || !updateInfo) return;
     const ok = window.confirm(
-      `Update Virgo DAW from v${updateInfo.currentVersion} to v${updateInfo.latestVersion}?\n\nYour projects, voicebanks, and SoundFonts are preserved. Virgo DAW will close, pull the update, rebuild, and relaunch.`
+      `Update Virgo Studio from v${updateInfo.currentVersion} to v${updateInfo.latestVersion}?\n\nYour projects, voicebanks, and SoundFonts are preserved. Virgo Studio will close, pull the update, rebuild, and relaunch.`
     );
     if (!ok) return;
     await desktop.runUpdate();
@@ -171,7 +171,7 @@ export const VirgoTitleBar: React.FC = () => {
         <button
           onClick={() => setShowSettingsModal(true)}
           className="flex items-center gap-1.5 pr-2 border-r border-[var(--v-border)]/70 hover:opacity-90 transition-opacity"
-          title="Virgo DAW Studio Settings"
+          title="Virgo Studio Studio Settings"
         >
           <img
             src={`./icons/${iconId}.svg`}
@@ -179,7 +179,7 @@ export const VirgoTitleBar: React.FC = () => {
             className="w-4 h-4 rounded"
           />
           <span className="font-bold tracking-wider text-[10.5px] bg-gradient-to-r from-[var(--v-primary-green)] via-[var(--v-primary-yellow)] to-[var(--v-support-pink)] bg-clip-text text-transparent">
-            VIRGO DAW
+            VIRGO STUDIO
           </span>
           <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-white/5 text-[var(--v-primary-green)] border border-[var(--v-primary-green)]/30">
             v{appVersion}

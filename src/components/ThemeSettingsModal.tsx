@@ -370,7 +370,7 @@ export const ThemeSettingsModal: React.FC = () => {
         <div className="px-4 py-3 border-b border-[var(--v-border)] flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2">
             <Settings className="w-4 h-4 text-[var(--v-primary-yellow)]" />
-            <h2 className="text-sm font-semibold text-white">Virgo DAW · Studio Settings</h2>
+            <h2 className="text-sm font-semibold text-white">Virgo Studio · Studio Settings</h2>
           </div>
           <button
             onClick={() => setShowSettingsModal(false)}
@@ -413,7 +413,7 @@ export const ThemeSettingsModal: React.FC = () => {
                     Audio Hardware &amp; Routing
                   </div>
                   <p className="text-[11px] text-[var(--v-muted)] mt-0.5">
-                    Pick your headphones, studio monitors, or microphone directly inside Virgo DAW.
+                    Pick your headphones, studio monitors, or microphone directly inside Virgo Studio.
                   </p>
                 </div>
                 <div className="flex items-center gap-1.5">
@@ -622,7 +622,7 @@ export const ThemeSettingsModal: React.FC = () => {
                   <div>
                     <div className="text-slate-200 font-medium">Keyboard Media Keys (Play / Pause / Stop / Skip)</div>
                     <div className="text-[10.5px] text-[var(--v-muted)]">
-                      Routes your keyboard&apos;s hardware media keys to Virgo DAW while focused (never hijacks Spotify/browsers in background).
+                      Routes your keyboard&apos;s hardware media keys to Virgo Studio while focused (never hijacks Spotify/browsers in background).
                     </div>
                   </div>
                   <input
@@ -971,7 +971,7 @@ export const ThemeSettingsModal: React.FC = () => {
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <div>
                     <div className="font-semibold text-white flex items-center gap-2">
-                      <span>Virgo DAW</span>
+                      <span>Virgo Studio</span>
                       <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/15 text-[var(--v-primary-green)] border border-[var(--v-primary-green)]/30">
                         v{appVersion}
                       </span>
