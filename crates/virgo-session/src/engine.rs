@@ -388,6 +388,7 @@ impl Session {
                         | CommandCategory::Transport
                         | CommandCategory::History
                         | CommandCategory::Transaction
+                        | CommandCategory::Plugins
                 ) {
                     Ok(())
                 } else {
@@ -537,12 +538,16 @@ impl Session {
         Ok(())
     }
 
-    /// Unified execution entry point for UI, CLI, and MCP.
-    pub fn execute(
-        &mut self,
-        req: CommandRequest,
+    /// Validate a [`CommandRequest`] against `COMMAND_SPECS`, optimistic revision,
+    /// agent permission mode, and `ParamType::Path` confinement without executing it.
+    ///
+    /// Used both internally by [`Session::execute`] and by host-runtime command dispatchers
+    /// (`plugin.*`, `comp.flatten`, `vocal.*`, `ai_producer.*`, `project.import_external`).
+    pub fn validate_request(
+        &self,
+        req: &CommandRequest,
         source: CommandSource,
-    ) -> Result<CommandResponse, CommandError> {
+    ) -> Result<&'static crate::commands::CommandSpec, CommandError> {
         let Some(spec) = find_spec(&req.id) else {
             return Err(CommandError::new(
                 ErrorCode::UnknownCommand,
@@ -593,6 +598,16 @@ impl Session {
             source,
         )?;
         self.check_path_params(spec, &req.params)?;
+        Ok(spec)
+    }
+
+    /// Unified execution entry point for UI, CLI, and MCP.
+    pub fn execute(
+        &mut self,
+        req: CommandRequest,
+        source: CommandSource,
+    ) -> Result<CommandResponse, CommandError> {
+        let _spec = self.validate_request(&req, source)?;
 
         match req.id.as_str() {
             "project.inspect" => {
@@ -1022,6 +1037,26 @@ impl Session {
                 let res = assets::list_custom_assets(&self.workspace_root);
                 Ok(self.make_response("Listed custom assets", res))
             }
+            "plugin.list"
+            | "plugin.scan"
+            | "plugin.load"
+            | "plugin.remove"
+            | "plugin.get_params"
+            | "plugin.set_param"
+            | "plugin.save_state"
+            | "comp.flatten"
+            | "project.import_external"
+            | "vocal.list_voicebanks"
+            | "vocal.generate_harmony"
+            | "ai_producer.propose"
+            | "ai_producer.apply"
+            | "ai_producer.discard" => Err(CommandError::new(
+                ErrorCode::ValidationFailed,
+                format!(
+                    "Command '{}' requires the live Virgo Studio desktop runtime (connect MCP with `--attach`)",
+                    req.id
+                ),
+            )),
             // All project-mutating commands below execute against `tx.draft` when inside a transaction
             // or against a fresh clone committed atomically otherwise.
             _ => self.execute_project_mutation(req, source),
@@ -1084,6 +1119,62 @@ impl Session {
                 })?;
                 let data = json!({ "transport": working.transport });
                 ("Updated transport settings".to_string(), data, true)
+            }
+            "tempo.set_map" => {
+                if let Some(tm_val) = req.params.get("tempo_map").cloned() {
+                    let mut parsed: Vec<virgo_model::TempoChange> =
+                        serde_json::from_value(tm_val).map_err(|e| {
+                            CommandError::new(
+                                ErrorCode::ValidationFailed,
+                                format!("Invalid tempo_map: {e}"),
+                            )
+                        })?;
+                    for pt in &mut parsed {
+                        pt.beat = if pt.beat.is_finite() {
+                            pt.beat.max(0.0)
+                        } else {
+                            0.0
+                        };
+                        pt.bpm = if pt.bpm.is_finite() {
+                            pt.bpm.clamp(20.0, 300.0)
+                        } else {
+                            working.transport.bpm.clamp(20.0, 300.0)
+                        };
+                    }
+                    parsed.sort_by(|a, b| a.beat.total_cmp(&b.beat));
+                    working.transport.tempo_map = parsed;
+                }
+                if let Some(ts_val) = req.params.get("time_sig_map").cloned() {
+                    let mut parsed: Vec<virgo_model::TimeSignatureChange> =
+                        serde_json::from_value(ts_val).map_err(|e| {
+                            CommandError::new(
+                                ErrorCode::ValidationFailed,
+                                format!("Invalid time_sig_map: {e}"),
+                            )
+                        })?;
+                    for m in &mut parsed {
+                        m.bar = m.bar.max(1);
+                        m.numerator = m.numerator.clamp(1, 32);
+                        if !matches!(m.denominator, 1 | 2 | 4 | 8 | 16 | 32) {
+                            m.denominator = 4;
+                        }
+                    }
+                    parsed.sort_by_key(|m| m.bar);
+                    working.transport.time_sig_map = parsed;
+                }
+                let data = json!({
+                    "tempo_map": working.transport.tempo_map,
+                    "time_sig_map": working.transport.time_sig_map
+                });
+                (
+                    format!(
+                        "Updated tempo/meter map ({} tempo pts, {} meter pts)",
+                        working.transport.tempo_map.len(),
+                        working.transport.time_sig_map.len()
+                    ),
+                    data,
+                    true,
+                )
             }
             "track.add" => {
                 let name = req

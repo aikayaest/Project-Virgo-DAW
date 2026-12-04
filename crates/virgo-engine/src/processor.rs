@@ -2,11 +2,21 @@
 //! built-in metronome / silent processor.
 
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use std::f32::consts::TAU;
 use virgo_model::{SynthParams, TransportState};
 
+/// Heap-allocated FX slot parameter payload bounced back to the UI thread via reclaim ring
+/// so the real-time audio thread NEVER drops `String` or `serde_json::Map`.
+#[derive(Debug, Clone)]
+pub struct LiveFxModuleUpdate {
+    pub fx_id: String,
+    pub enabled: bool,
+    pub params: Map<String, Value>,
+}
+
 /// Lock-free, in-place live parameter update delivered to [`AudioGraphProcessor::apply_live_param`]
-/// so fader drags, pan knobs, mute/solo, send tweaks, master volume, and synth knob adjustments
+/// so fader drags, pan knobs, mute/solo, send tweaks, master volume, synth knobs, and FX knobs
 /// NEVER destroy/recreate the running audio graph or drop ringing voices/reverb tails.
 #[derive(Debug, Clone)]
 pub enum LiveParamUpdate {
@@ -30,6 +40,13 @@ pub enum LiveParamUpdate {
         track_index: usize,
         params: Box<SynthParams>,
     },
+    /// Update an existing track insert FX module in place; `Box` is returned via reclaim ring.
+    TrackFx {
+        track_index: usize,
+        module: Box<LiveFxModuleUpdate>,
+    },
+    /// Update an existing master insert FX module in place; `Box` is returned via reclaim ring.
+    MasterFx { module: Box<LiveFxModuleUpdate> },
 }
 
 /// Real-time live MIDI event routed directly into the active [`AudioGraphProcessor`].

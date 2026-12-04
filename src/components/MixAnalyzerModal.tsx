@@ -13,6 +13,7 @@ import {
   Wand2,
   X,
 } from 'lucide-react';
+import { useShallow } from 'zustand/react/shallow';
 import { useDawStore } from '../store/useDawStore';
 import { virgoBridge } from '../ipc/virgoBridge';
 import { MixAnalysis } from '../types/daw';
@@ -44,7 +45,26 @@ export const MixAnalyzerModal: React.FC = () => {
     undo,
     canUndo,
     busyLabel,
-  } = useDawStore();
+  } = useDawStore(
+    useShallow((s) => ({
+      project: s.project,
+      showAnalyzerModal: s.showAnalyzerModal,
+      setShowAnalyzerModal: s.setShowAnalyzerModal,
+      analyzerModalTab: s.analyzerModalTab,
+      setAnalyzerModalTab: s.setAnalyzerModalTab,
+      lastAnalysis: s.lastAnalysis,
+      runMixAnalysis: s.runMixAnalysis,
+      applyMixFixes: s.applyMixFixes,
+      exportSong: s.exportSong,
+      exportDawProject: s.exportDawProject,
+      isPlaying: s.isPlaying,
+      play: s.play,
+      pause: s.pause,
+      undo: s.undo,
+      canUndo: s.canUndo,
+      busyLabel: s.busyLabel,
+    }))
+  );
   const { lang } = useI18n();
   const tr = lang === 'tr';
 

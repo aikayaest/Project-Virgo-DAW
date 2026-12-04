@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Columns2, Grid3X3, LayoutList, Layers, Mic, Music2, Sliders, Volume2 } from 'lucide-react';
+import { useShallow } from 'zustand/react/shallow';
 import { BottomTab, useDawStore } from './store/useDawStore';
 import { usePlaybackStore } from './store/usePlaybackStore';
 import { virgoBridge } from './ipc/virgoBridge';
@@ -73,7 +74,48 @@ export default function App() {
     duplicateSelectedClip,
     deleteSelectedClip,
     project,
-  } = useDawStore();
+  } = useDawStore(
+    useShallow((s) => ({
+      init: s.init,
+      theme: s.theme,
+      iconId: s.iconId,
+      uiMode: s.uiMode,
+      setUiMode: s.setUiMode,
+      activeBottomTab: s.activeBottomTab,
+      setActiveBottomTab: s.setActiveBottomTab,
+      workspaceLayout: s.workspaceLayout,
+      setWorkspaceLayout: s.setWorkspaceLayout,
+      toggleWorkspaceFocus: s.toggleWorkspaceFocus,
+      showChannelRack: s.showChannelRack,
+      setShowChannelRack: s.setShowChannelRack,
+      arrangementTool: s.arrangementTool,
+      setArrangementTool: s.setArrangementTool,
+      showInspector: s.showInspector,
+      setShowInspector: s.setShowInspector,
+      showSettingsModal: s.showSettingsModal,
+      setShowSettingsModal: s.setShowSettingsModal,
+      setShowGuideModal: s.setShowGuideModal,
+      setShowProjectModal: s.setShowProjectModal,
+      toast: s.toast,
+      busyLabel: s.busyLabel,
+      isPlaying: s.isPlaying,
+      play: s.play,
+      pause: s.pause,
+      seek: s.seek,
+      toggleRecord: s.toggleRecord,
+      undo: s.undo,
+      redo: s.redo,
+      saveProject: s.saveProject,
+      updateTransport: s.updateTransport,
+      selectedTrackId: s.selectedTrackId,
+      updateTrackMixer: s.updateTrackMixer,
+      addTrack: s.addTrack,
+      splitSelectedClipAtPlayhead: s.splitSelectedClipAtPlayhead,
+      duplicateSelectedClip: s.duplicateSelectedClip,
+      deleteSelectedClip: s.deleteSelectedClip,
+      project: s.project,
+    }))
+  );
 
   const [keybinds, setKeybinds] = useState<KeybindMap>(() => loadKeybinds());
   const [showAiProducer, setShowAiProducer] = useState(false);

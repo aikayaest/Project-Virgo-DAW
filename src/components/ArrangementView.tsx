@@ -34,6 +34,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import { useShallow } from 'zustand/react/shallow';
 import { useDawStore } from '../store/useDawStore';
 import { usePlaybackStore } from '../store/usePlaybackStore';
 import { Clip, Track } from '../types/daw';
@@ -193,7 +194,38 @@ export const ArrangementView: React.FC = () => {
     splitSelectedClipAtPlayhead,
     duplicateSelectedClip: duplicateSelectedClipAction,
     deleteSelectedClip: deleteSelectedClipAction,
-  } = useDawStore();
+  } = useDawStore(
+    useShallow((s) => ({
+      project: s.project,
+      selectedTrackId: s.selectedTrackId,
+      selectedClipId: s.selectedClipId,
+      isPlaying: s.isPlaying,
+      selectTrack: s.selectTrack,
+      seek: s.seek,
+      addTrack: s.addTrack,
+      deleteTrack: s.deleteTrack,
+      updateTrackMixer: s.updateTrackMixer,
+      createTrackGroup: s.createTrackGroup,
+      assignTrackToGroup: s.assignTrackToGroup,
+      toggleGroupMute: s.toggleGroupMute,
+      toggleGroupSolo: s.toggleGroupSolo,
+      toggleGroupCollapsed: s.toggleGroupCollapsed,
+      deleteTrackGroup: s.deleteTrackGroup,
+      commitProject: s.commitProject,
+      setActiveBottomTab: s.setActiveBottomTab,
+      updateTransport: s.updateTransport,
+      setInspectorTab: s.setInspectorTab,
+      showInspector: s.showInspector,
+      setShowInspector: s.setShowInspector,
+      arrangementTool: s.arrangementTool,
+      setArrangementTool: s.setArrangementTool,
+      importExternalAudioFile: s.importExternalAudioFile,
+      bounceMidiClip: s.bounceMidiClip,
+      splitSelectedClipAtPlayhead: s.splitSelectedClipAtPlayhead,
+      duplicateSelectedClip: s.duplicateSelectedClip,
+      deleteSelectedClip: s.deleteSelectedClip,
+    }))
+  );
   const currentBeat = usePlaybackStore((s) => s.currentBeat);
   const meters = usePlaybackStore((s) => s.meters);
   const { lang } = useI18n();

@@ -22,6 +22,7 @@ import {
   Volume2,
   Wand2,
 } from 'lucide-react';
+import { useShallow } from 'zustand/react/shallow';
 import { useDawStore } from '../store/useDawStore';
 import { usePlaybackStore } from '../store/usePlaybackStore';
 import { audioEngine } from '../audio/AudioEngine';
@@ -71,7 +72,37 @@ export const TransportBar: React.FC = () => {
     showBrainDrawer,
     selectedTrackId,
     notify,
-  } = useDawStore();
+  } = useDawStore(
+    useShallow((s) => ({
+      project: s.project,
+      iconId: s.iconId,
+      uiMode: s.uiMode,
+      setUiMode: s.setUiMode,
+      isPlaying: s.isPlaying,
+      isRecording: s.isRecording,
+      wsConnected: s.wsConnected,
+      canUndo: s.canUndo,
+      canRedo: s.canRedo,
+      play: s.play,
+      pause: s.pause,
+      stop: s.stop,
+      toggleRecord: s.toggleRecord,
+      updateTransport: s.updateTransport,
+      undo: s.undo,
+      redo: s.redo,
+      saveProject: s.saveProject,
+      setShowBrainDrawer: s.setShowBrainDrawer,
+      setShowAnalyzerModal: s.setShowAnalyzerModal,
+      setShowProjectModal: s.setShowProjectModal,
+      setShowSettingsModal: s.setShowSettingsModal,
+      setShowGuideModal: s.setShowGuideModal,
+      helpTipsEnabled: s.helpTipsEnabled,
+      setHelpTipsEnabled: s.setHelpTipsEnabled,
+      showBrainDrawer: s.showBrainDrawer,
+      selectedTrackId: s.selectedTrackId,
+      notify: s.notify,
+    }))
+  );
   const currentBeat = usePlaybackStore((s) => s.currentBeat);
   const countInBeats = usePlaybackStore((s) => s.countInBeats);
   const meters = usePlaybackStore((s) => s.meters);

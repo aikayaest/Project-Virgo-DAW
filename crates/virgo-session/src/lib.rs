@@ -206,4 +206,64 @@ mod tests {
         let res = assets::read_allowed_audio_asset(tmp.path(), ".virgo-secrets.json");
         assert!(res.is_err());
     }
+
+    #[test]
+    fn tempo_set_map_and_unified_host_command_validation_work() {
+        let Some(tmp) = tempdir().ok() else { return };
+        let Ok(mut sess) = Session::open(tmp.path().to_path_buf()) else {
+            return;
+        };
+        let resp = sess.execute(
+            CommandRequest {
+                id: "tempo.set_map".into(),
+                params: map_of(json!({
+                    "tempo_map": [
+                        { "beat": 8.0, "bpm": 140.0, "curve": "ramp" },
+                        { "beat": 4.0, "bpm": 90.0, "curve": "step" }
+                    ],
+                    "time_sig_map": [
+                        { "bar": 3, "numerator": 3, "denominator": 4 }
+                    ]
+                })),
+                expected_revision: None,
+                request_id: None,
+            },
+            CommandSource::Mcp,
+        );
+        assert!(resp.is_ok());
+        assert_eq!(sess.project().transport.tempo_map.len(), 2);
+        // Auto-sorted by beat
+        assert!((sess.project().transport.tempo_map[0].beat - 4.0).abs() < 1e-9);
+        assert_eq!(sess.project().transport.time_sig_map.len(), 1);
+        assert_eq!(sess.project().transport.time_sig_map[0].bar, 3);
+
+        // Host-runtime commands are registered and validated with AgentPermissionMode
+        assert!(find_spec("plugin.load").is_some());
+        assert!(find_spec("comp.flatten").is_some());
+        assert!(find_spec("vocal.generate_harmony").is_some());
+        assert!(find_spec("ai_producer.propose").is_some());
+
+        let _ = sess.execute(
+            CommandRequest {
+                id: "project.set_permissions".into(),
+                params: map_of(json!({ "mode": "read_only" })),
+                expected_revision: None,
+                request_id: None,
+            },
+            CommandSource::Ui,
+        );
+        let blocked = sess.validate_request(
+            &CommandRequest {
+                id: "vocal.generate_harmony".into(),
+                params: map_of(json!({ "track_id": "trk_1" })),
+                expected_revision: None,
+                request_id: None,
+            },
+            CommandSource::Mcp,
+        );
+        assert_eq!(
+            blocked.err().map(|e| e.code),
+            Some(ErrorCode::PermissionDenied)
+        );
+    }
 }

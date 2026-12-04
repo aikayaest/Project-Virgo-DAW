@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, KeyRound, Mic, Pause, Play, Plus, Sparkles, Upload, Wand2, Waves } from 'lucide-react';
+import { useShallow } from 'zustand/react/shallow';
 import { useDawStore } from '../store/useDawStore';
 import { usePlaybackStore } from '../store/usePlaybackStore';
 import { virgoBridge, VoicebankInfo, VocalsRuntimeStatus } from '../ipc/virgoBridge';
@@ -66,7 +67,34 @@ export const VocalStudio: React.FC = () => {
     fetchElevenLabsVoices,
     generateElevenLabsTts,
     busyLabel,
-  } = useDawStore();
+  } = useDawStore(
+    useShallow((s) => ({
+      project: s.project,
+      catalog: s.catalog,
+      selectedTrackId: s.selectedTrackId,
+      selectedClipId: s.selectedClipId,
+      isPlaying: s.isPlaying,
+      play: s.play,
+      pause: s.pause,
+      seek: s.seek,
+      isRecording: s.isRecording,
+      micNoiseCancel: s.micNoiseCancel,
+      setMicNoiseCancel: s.setMicNoiseCancel,
+      toggleRecord: s.toggleRecord,
+      addTrack: s.addTrack,
+      uploadAudioFile: s.uploadAudioFile,
+      processVocalClip: s.processVocalClip,
+      generateVocaloid: s.generateVocaloid,
+      commitProject: s.commitProject,
+      selectTrack: s.selectTrack,
+      setInspectorTab: s.setInspectorTab,
+      getElevenLabsStatus: s.getElevenLabsStatus,
+      saveElevenLabsKey: s.saveElevenLabsKey,
+      fetchElevenLabsVoices: s.fetchElevenLabsVoices,
+      generateElevenLabsTts: s.generateElevenLabsTts,
+      busyLabel: s.busyLabel,
+    }))
+  );
   const currentBeat = usePlaybackStore((s) => s.currentBeat);
   const { lang } = useI18n();
   const tr = lang === 'tr';

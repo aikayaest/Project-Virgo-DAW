@@ -1,8 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import { Check, Edit3, FolderOpen, Plus, X } from 'lucide-react';
+import { useShallow } from 'zustand/react/shallow';
 import { useDawStore } from '../store/useDawStore';
 import { NOTE_NAMES, SCALE_LABELS } from '../audio/musicTheory';
 import { useI18n } from '../data/i18n';
+import { SnapshotHistoryPanel } from './SnapshotHistoryPanel';
 
 export const ProjectSessionModal: React.FC = () => {
   const {
@@ -15,7 +17,19 @@ export const ProjectSessionModal: React.FC = () => {
     commitProject,
     saveProject,
     notify,
-  } = useDawStore();
+  } = useDawStore(
+    useShallow((s) => ({
+      project: s.project,
+      showProjectModal: s.showProjectModal,
+      setShowProjectModal: s.setShowProjectModal,
+      createProject: s.createProject,
+      loadProject: s.loadProject,
+      listSavedProjects: s.listSavedProjects,
+      commitProject: s.commitProject,
+      saveProject: s.saveProject,
+      notify: s.notify,
+    }))
+  );
   const { lang, t } = useI18n();
   const tr = lang === 'tr';
 
@@ -316,6 +330,9 @@ export const ProjectSessionModal: React.FC = () => {
             </div>
           </div>
           </div>
+
+          {/* SQLite WAL Snapshot History (undoable version rollback) */}
+          <SnapshotHistoryPanel visible={showProjectModal} />
         </div>
       </div>
     </div>

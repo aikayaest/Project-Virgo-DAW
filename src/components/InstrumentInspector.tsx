@@ -1,5 +1,6 @@
 import React, { useMemo, useRef } from 'react';
 import { BookmarkPlus, Play, Upload } from 'lucide-react';
+import { useShallow } from 'zustand/react/shallow';
 import { useDawStore } from '../store/useDawStore';
 import { audioEngine } from '../audio/AudioEngine';
 import { virgoBridge } from '../ipc/virgoBridge';
@@ -21,7 +22,17 @@ export const InstrumentInspector: React.FC<{ embedded?: boolean }> = ({ embedded
     setSynthParams,
     saveToBrain,
     notify,
-  } = useDawStore();
+  } = useDawStore(
+    useShallow((s) => ({
+      project: s.project,
+      catalog: s.catalog,
+      selectedTrackId: s.selectedTrackId,
+      setTrackInstrument: s.setTrackInstrument,
+      setSynthParams: s.setSynthParams,
+      saveToBrain: s.saveToBrain,
+      notify: s.notify,
+    }))
+  );
   const sf2InputRef = useRef<HTMLInputElement | null>(null);
   const kitInputRef = useRef<HTMLInputElement | null>(null);
 

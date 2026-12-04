@@ -1418,6 +1418,29 @@ impl FxChain {
         self.processors.push(processor);
     }
 
+    /// Zero-allocation in-place parameter update for an existing FX slot on the real-time
+    /// audio thread (preserves reverb tails, delay lines, and compressor envelopes).
+    /// Returns `true` when a matching `fx_id` slot was updated.
+    pub fn update_module_rt(
+        &mut self,
+        fx_id: &str,
+        enabled: bool,
+        params: &Map<String, Value>,
+        bpm: f64,
+    ) -> bool {
+        let clamped_bpm = if bpm.is_finite() {
+            bpm.clamp(20.0, 300.0)
+        } else {
+            self.bpm
+        };
+        if let Some(proc) = self.processors.iter_mut().find(|p| p.id == fx_id) {
+            proc.enabled = enabled;
+            proc.update_params(params, clamped_bpm);
+            return true;
+        }
+        false
+    }
+
     pub fn set_bpm(&mut self, bpm: f64) {
         self.bpm = bpm.clamp(20.0, 300.0);
         for p in &mut self.processors {

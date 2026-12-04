@@ -258,6 +258,409 @@ impl TransportState {
         }
         sec
     }
+
+    /// Build a pre-sorted, allocation-free [`CompiledTempoMap`] for real-time and offline engines.
+    #[must_use]
+    pub fn compile_tempo_map(&self) -> CompiledTempoMap {
+        CompiledTempoMap::from_transport(self)
+    }
+
+    /// Exact analytical inverse of [`TransportState::beat_to_seconds`].
+    #[must_use]
+    pub fn seconds_to_beat(&self, target_sec: f64) -> f64 {
+        self.compile_tempo_map().seconds_to_beat(target_sec)
+    }
+
+    /// Convert a musical beat offset into an absolute audio sample index under `tempo_map`.
+    #[must_use]
+    pub fn beat_to_sample(&self, beat: f64, sample_rate: u32) -> u64 {
+        self.compile_tempo_map().beat_to_sample(beat, sample_rate)
+    }
+
+    /// Convert an absolute audio sample index into a musical beat offset under `tempo_map`.
+    #[must_use]
+    pub fn sample_to_beat(&self, sample: u64, sample_rate: u32) -> f64 {
+        self.compile_tempo_map().sample_to_beat(sample, sample_rate)
+    }
+
+    /// Active `(numerator, denominator)` time signature at `beat` under `time_sig_map`.
+    #[must_use]
+    pub fn time_sig_at_beat(&self, beat: f64) -> (u32, u32) {
+        self.compile_tempo_map().time_sig_at_beat(beat)
+    }
+
+    /// Quarter-note beat offset at the start of 1-based `bar` under `time_sig_map`.
+    #[must_use]
+    pub fn bar_to_beat(&self, bar_1based: u32) -> f64 {
+        self.compile_tempo_map().bar_to_beat(bar_1based)
+    }
+
+    /// Total quarter-note beats spanning `bars` full bars starting at bar 1.
+    #[must_use]
+    pub fn total_beats_for_bars(&self, bars: u32) -> f64 {
+        self.compile_tempo_map().total_beats_for_bars(bars)
+    }
+}
+
+fn sanitize_ts_den(den: u32) -> u32 {
+    match den {
+        1 | 2 | 4 | 8 | 16 | 32 => den,
+        _ => 4,
+    }
+}
+
+/// Pre-sorted, allocation-free tempo & time-signature map shared by live RT transport
+/// and `GraphRenderer` so step changes, linear BPM ramps, and mid-song meter changes stay
+/// sample-accurate with zero floating-point drift.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CompiledTempoMap {
+    base_bpm: f64,
+    base_num: u32,
+    base_den: u32,
+    tempo_points: Vec<TempoChange>,
+    /// Sorted `(start_beat, bar_1based, numerator, denominator)` segments.
+    meter_segments: Vec<(f64, u32, u32, u32)>,
+}
+
+impl Default for CompiledTempoMap {
+    fn default() -> Self {
+        Self::constant(default_bpm(), default_ts_num(), default_ts_den())
+    }
+}
+
+impl CompiledTempoMap {
+    /// Construct a constant-tempo, constant-meter map (zero heap allocations).
+    #[must_use]
+    pub fn constant(bpm: f64, num: u32, den: u32) -> Self {
+        Self {
+            base_bpm: if bpm.is_finite() {
+                bpm.clamp(20.0, 300.0)
+            } else {
+                default_bpm()
+            },
+            base_num: num.clamp(1, 32),
+            base_den: sanitize_ts_den(den),
+            tempo_points: Vec::new(),
+            meter_segments: Vec::new(),
+        }
+    }
+
+    /// Compile and sort a [`TransportState`]'s `tempo_map` and `time_sig_map`.
+    #[must_use]
+    pub fn from_transport(state: &TransportState) -> Self {
+        let base_bpm = if state.bpm.is_finite() {
+            state.bpm.clamp(20.0, 300.0)
+        } else {
+            default_bpm()
+        };
+        let base_num = state.time_signature_num.clamp(1, 32);
+        let base_den = sanitize_ts_den(state.time_signature_den);
+
+        let mut tempo_points: Vec<TempoChange> = state
+            .tempo_map
+            .iter()
+            .filter(|pt| pt.beat.is_finite() && pt.bpm.is_finite())
+            .map(|pt| TempoChange {
+                beat: pt.beat.max(0.0),
+                bpm: pt.bpm.clamp(20.0, 300.0),
+                curve: pt.curve,
+            })
+            .collect();
+        tempo_points.sort_by(|a, b| a.beat.total_cmp(&b.beat));
+        // Deduplicate identical beat breakpoints, keeping the latest point.
+        let mut dedup_tempo: Vec<TempoChange> = Vec::with_capacity(tempo_points.len());
+        for pt in tempo_points {
+            if let Some(last) = dedup_tempo.last_mut()
+                && (last.beat - pt.beat).abs() < 1e-9
+            {
+                *last = pt;
+            } else {
+                dedup_tempo.push(pt);
+            }
+        }
+
+        let mut meter_segments: Vec<(f64, u32, u32, u32)> = Vec::new();
+        if !state.time_sig_map.is_empty() {
+            let mut raw: Vec<TimeSignatureChange> = state
+                .time_sig_map
+                .iter()
+                .map(|m| TimeSignatureChange {
+                    bar: m.bar.max(1),
+                    numerator: m.numerator.clamp(1, 32),
+                    denominator: sanitize_ts_den(m.denominator),
+                })
+                .collect();
+            raw.sort_by_key(|m| m.bar);
+            let mut dedup_ts: Vec<TimeSignatureChange> = Vec::with_capacity(raw.len());
+            for m in raw {
+                if let Some(last) = dedup_ts.last_mut()
+                    && last.bar == m.bar
+                {
+                    *last = m;
+                } else {
+                    dedup_ts.push(m);
+                }
+            }
+
+            let mut cur_bar = 1_u32;
+            let mut cur_beat = 0.0_f64;
+            let mut cur_num = base_num;
+            let mut cur_den = base_den;
+            for m in dedup_ts {
+                if m.bar <= 1 {
+                    cur_num = m.numerator;
+                    cur_den = m.denominator;
+                    if meter_segments.is_empty() {
+                        meter_segments.push((0.0, 1, cur_num, cur_den));
+                    } else if let Some(first) = meter_segments.first_mut() {
+                        *first = (0.0, 1, cur_num, cur_den);
+                    }
+                    continue;
+                }
+                if meter_segments.is_empty() {
+                    meter_segments.push((0.0, 1, cur_num, cur_den));
+                }
+                let bpb = f64::from(cur_num) * (4.0 / f64::from(cur_den));
+                cur_beat += f64::from(m.bar - cur_bar) * bpb;
+                cur_bar = m.bar;
+                cur_num = m.numerator;
+                cur_den = m.denominator;
+                meter_segments.push((cur_beat, cur_bar, cur_num, cur_den));
+            }
+        }
+
+        Self {
+            base_bpm,
+            base_num,
+            base_den,
+            tempo_points: dedup_tempo,
+            meter_segments,
+        }
+    }
+
+    /// Update base scalar BPM and meter (used when scalar `SetTransport` arrives without a new map).
+    pub fn set_base(&mut self, bpm: f64, num: u32, den: u32) {
+        if bpm.is_finite() {
+            self.base_bpm = bpm.clamp(20.0, 300.0);
+        }
+        self.base_num = num.clamp(1, 32);
+        self.base_den = sanitize_ts_den(den);
+    }
+
+    /// True when no dynamic tempo breakpoints are active.
+    #[must_use]
+    pub fn is_constant_tempo(&self) -> bool {
+        self.tempo_points.is_empty()
+    }
+
+    /// Sorted, sanitized tempo breakpoints.
+    #[must_use]
+    pub fn tempo_points(&self) -> &[TempoChange] {
+        &self.tempo_points
+    }
+
+    /// Sorted `(start_beat, bar_1based, numerator, denominator)` meter segments.
+    #[must_use]
+    pub fn meter_segments(&self) -> &[(f64, u32, u32, u32)] {
+        &self.meter_segments
+    }
+
+    /// Base fallback BPM.
+    #[must_use]
+    pub fn base_bpm(&self) -> f64 {
+        self.base_bpm
+    }
+
+    /// Allocation-free instantaneous BPM at `beat`.
+    #[must_use]
+    pub fn bpm_at_beat(&self, beat: f64) -> f64 {
+        let b = if beat.is_finite() { beat.max(0.0) } else { 0.0 };
+        if self.tempo_points.is_empty() {
+            return self.base_bpm;
+        }
+        let first = &self.tempo_points[0];
+        if b <= first.beat {
+            return if first.beat <= 0.0 {
+                first.bpm
+            } else {
+                self.base_bpm
+            };
+        }
+        let mut prev_beat = 0.0_f64;
+        let mut prev_bpm = self.base_bpm;
+        for pt in &self.tempo_points {
+            if b < pt.beat {
+                if pt.curve == TempoCurve::Ramp && pt.beat > prev_beat {
+                    let t = ((b - prev_beat) / (pt.beat - prev_beat)).clamp(0.0, 1.0);
+                    return prev_bpm + (pt.bpm - prev_bpm) * t;
+                }
+                return prev_bpm;
+            }
+            prev_beat = pt.beat;
+            prev_bpm = pt.bpm;
+        }
+        prev_bpm
+    }
+
+    /// Exact allocation-free beat -> seconds integral (step + linear ramp BPM).
+    #[must_use]
+    pub fn beat_to_seconds(&self, target_beat: f64) -> f64 {
+        let b_end = if target_beat.is_finite() {
+            target_beat.max(0.0)
+        } else {
+            0.0
+        };
+        if self.tempo_points.is_empty() {
+            return b_end * 60.0 / self.base_bpm;
+        }
+        let mut sec = 0.0_f64;
+        let mut cur_b = 0.0_f64;
+        let mut cur_bpm = self.base_bpm;
+        for pt in &self.tempo_points {
+            let next_b = pt.beat.max(cur_b);
+            let next_bpm = pt.bpm;
+            if next_b <= 0.0 {
+                cur_bpm = next_bpm;
+                continue;
+            }
+            let seg_end = b_end.min(next_b);
+            let db = seg_end - cur_b;
+            if db > 0.0 {
+                if pt.curve == TempoCurve::Ramp
+                    && (next_bpm - cur_bpm).abs() > 1e-6
+                    && next_b > cur_b
+                {
+                    let frac = (seg_end - cur_b) / (next_b - cur_b);
+                    let end_bpm = cur_bpm + (next_bpm - cur_bpm) * frac;
+                    sec += 60.0 * db * (end_bpm / cur_bpm).ln() / (end_bpm - cur_bpm);
+                } else {
+                    sec += db * 60.0 / cur_bpm;
+                }
+            }
+            cur_b = seg_end;
+            if cur_b >= b_end {
+                return sec;
+            }
+            cur_bpm = next_bpm;
+        }
+        if b_end > cur_b {
+            sec += (b_end - cur_b) * 60.0 / cur_bpm;
+        }
+        sec
+    }
+
+    /// Exact allocation-free analytical inverse (`seconds -> beat`) for step & linear ramp BPM.
+    #[must_use]
+    pub fn seconds_to_beat(&self, target_sec: f64) -> f64 {
+        let s_end = if target_sec.is_finite() {
+            target_sec.max(0.0)
+        } else {
+            0.0
+        };
+        if self.tempo_points.is_empty() {
+            return s_end * self.base_bpm / 60.0;
+        }
+        let mut rem_sec = s_end;
+        let mut cur_b = 0.0_f64;
+        let mut cur_bpm = self.base_bpm;
+        for pt in &self.tempo_points {
+            let next_b = pt.beat.max(cur_b);
+            let next_bpm = pt.bpm;
+            if next_b <= 0.0 {
+                cur_bpm = next_bpm;
+                continue;
+            }
+            let span_b = next_b - cur_b;
+            if span_b > 0.0 {
+                let is_ramp = pt.curve == TempoCurve::Ramp && (next_bpm - cur_bpm).abs() > 1e-6;
+                let seg_sec = if is_ramp {
+                    60.0 * span_b * (next_bpm / cur_bpm).ln() / (next_bpm - cur_bpm)
+                } else {
+                    span_b * 60.0 / cur_bpm
+                };
+                if rem_sec < seg_sec {
+                    if is_ramp {
+                        let k = (next_bpm - cur_bpm) / span_b;
+                        let dx = (cur_bpm / k) * (k * rem_sec / 60.0).exp_m1();
+                        return cur_b + dx.clamp(0.0, span_b);
+                    }
+                    return cur_b + rem_sec * cur_bpm / 60.0;
+                }
+                rem_sec -= seg_sec;
+            }
+            cur_b = next_b;
+            cur_bpm = next_bpm;
+        }
+        cur_b + rem_sec * cur_bpm / 60.0
+    }
+
+    /// Allocation-free beat -> absolute sample index conversion.
+    #[must_use]
+    pub fn beat_to_sample(&self, beat: f64, sample_rate: u32) -> u64 {
+        let sr = f64::from(sample_rate.max(1));
+        let samples = self.beat_to_seconds(beat) * sr;
+        if samples.is_finite() && samples > 0.0 {
+            samples.round() as u64
+        } else {
+            0
+        }
+    }
+
+    /// Allocation-free absolute sample index -> beat conversion.
+    #[must_use]
+    pub fn sample_to_beat(&self, sample: u64, sample_rate: u32) -> f64 {
+        let sr = f64::from(sample_rate.max(1));
+        self.seconds_to_beat(sample as f64 / sr)
+    }
+
+    /// Active `(numerator, denominator)` time signature at `beat`.
+    #[must_use]
+    pub fn time_sig_at_beat(&self, beat: f64) -> (u32, u32) {
+        if self.meter_segments.is_empty() {
+            return (self.base_num, self.base_den);
+        }
+        let b = if beat.is_finite() { beat.max(0.0) } else { 0.0 };
+        let mut active = (self.base_num, self.base_den);
+        for &(seg_beat, _bar, num, den) in &self.meter_segments {
+            if b + 1e-9 >= seg_beat {
+                active = (num, den);
+            } else {
+                break;
+            }
+        }
+        active
+    }
+
+    /// Quarter-note beat at the start of 1-based `bar_1based`.
+    #[must_use]
+    pub fn bar_to_beat(&self, bar_1based: u32) -> f64 {
+        let target = bar_1based.max(1);
+        if self.meter_segments.is_empty() {
+            let bpb = f64::from(self.base_num) * (4.0 / f64::from(self.base_den));
+            return f64::from(target - 1) * bpb;
+        }
+        let mut last_beat = 0.0_f64;
+        let mut last_bar = 1_u32;
+        let mut last_num = self.base_num;
+        let mut last_den = self.base_den;
+        for &(seg_beat, seg_bar, num, den) in &self.meter_segments {
+            if seg_bar > target {
+                break;
+            }
+            last_beat = seg_beat;
+            last_bar = seg_bar;
+            last_num = num;
+            last_den = den;
+        }
+        let bpb = f64::from(last_num) * (4.0 / f64::from(last_den));
+        last_beat + f64::from(target - last_bar) * bpb
+    }
+
+    /// Total quarter-note beats spanning `bars` complete bars starting from bar 1.
+    #[must_use]
+    pub fn total_beats_for_bars(&self, bars: u32) -> f64 {
+        self.bar_to_beat(bars.saturating_add(1))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1129,5 +1532,52 @@ mod tests {
         assert!((tr.beat_to_seconds(8.0) - expected_8).abs() < 1e-5);
         // Beats 8..10 at 120 BPM = +1.0 s
         assert!((tr.beat_to_seconds(10.0) - (expected_8 + 1.0)).abs() < 1e-5);
+
+        // Inverse `seconds_to_beat` matches across constant, step, accelerando & ritardando ramps!
+        tr.tempo_map.push(TempoChange {
+            beat: 14.0,
+            bpm: 75.0,
+            curve: TempoCurve::Ramp,
+        });
+        let compiled = tr.compile_tempo_map();
+        for &b in &[0.0, 1.5, 4.0, 5.25, 6.0, 7.99, 8.0, 9.5, 11.75, 14.0, 18.25] {
+            let s = compiled.beat_to_seconds(b);
+            let roundtrip = compiled.seconds_to_beat(s);
+            assert!(
+                (roundtrip - b).abs() < 1e-9,
+                "seconds_to_beat roundtrip failed at beat {b}: s={s}, got={roundtrip}"
+            );
+        }
+    }
+
+    #[test]
+    fn compiled_time_sig_map_bar_offsets_are_exact() {
+        let tr = TransportState {
+            time_signature_num: 4,
+            time_signature_den: 4,
+            time_sig_map: vec![
+                TimeSignatureChange {
+                    bar: 2,
+                    numerator: 3,
+                    denominator: 4,
+                },
+                TimeSignatureChange {
+                    bar: 4,
+                    numerator: 6,
+                    denominator: 8,
+                },
+            ],
+            ..TransportState::default()
+        };
+        let map = tr.compile_tempo_map();
+        // Bar 1 (4/4): beats 0..4; Bar 2 (3/4): 4..7; Bar 3 (3/4): 7..10; Bar 4 (6/8 = 3 qtr beats): 10..13
+        assert!((map.bar_to_beat(1) - 0.0).abs() < 1e-9);
+        assert!((map.bar_to_beat(2) - 4.0).abs() < 1e-9);
+        assert!((map.bar_to_beat(3) - 7.0).abs() < 1e-9);
+        assert!((map.bar_to_beat(4) - 10.0).abs() < 1e-9);
+        assert!((map.total_beats_for_bars(4) - 13.0).abs() < 1e-9);
+        assert_eq!(map.time_sig_at_beat(0.5), (4, 4));
+        assert_eq!(map.time_sig_at_beat(4.0), (3, 4));
+        assert_eq!(map.time_sig_at_beat(10.0), (6, 8));
     }
 }

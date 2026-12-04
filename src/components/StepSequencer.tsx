@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Dices, RotateCcw } from 'lucide-react';
+import { useShallow } from 'zustand/react/shallow';
 import { useDawStore } from '../store/useDawStore';
 import { usePlaybackStore } from '../store/usePlaybackStore';
 import { audioEngine } from '../audio/AudioEngine';
@@ -7,8 +8,7 @@ import { HelpTip } from './HelpTip';
 import { useI18n } from '../data/i18n';
 
 export const StepSequencer: React.FC = () => {
-  const { project, catalog, selectedTrackId, isPlaying, commitProject, setTrackInstrument } =
-    useDawStore();
+  const { project, catalog, selectedTrackId, isPlaying, commitProject, setTrackInstrument } = useDawStore(useShallow((s) => ({ project: s.project, catalog: s.catalog, selectedTrackId: s.selectedTrackId, isPlaying: s.isPlaying, commitProject: s.commitProject, setTrackInstrument: s.setTrackInstrument })));
   const currentBeat = usePlaybackStore((s) => s.currentBeat);
   const { lang } = useI18n();
   const tr = lang === 'tr';

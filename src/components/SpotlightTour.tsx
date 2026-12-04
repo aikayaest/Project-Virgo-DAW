@@ -8,6 +8,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
+import { useShallow } from 'zustand/react/shallow';
 import { useDawStore } from '../store/useDawStore';
 import { useI18n } from '../data/i18n';
 
@@ -139,7 +140,7 @@ export const PRO_STUDIO_TOUR: TourStep[] = [
 ];
 
 export const SpotlightTour: React.FC = () => {
-  const { activeTour, stopTour, uiMode, setUiMode } = useDawStore();
+  const { activeTour, stopTour, uiMode, setUiMode } = useDawStore(useShallow((s) => ({ activeTour: s.activeTour, stopTour: s.stopTour, uiMode: s.uiMode, setUiMode: s.setUiMode })));
   const { lang } = useI18n();
   const [stepIdx, setStepIdx] = useState(0);
   const [rect, setRect] = useState<DOMRect | null>(null);

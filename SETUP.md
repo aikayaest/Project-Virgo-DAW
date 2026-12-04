@@ -56,6 +56,9 @@ npm.cmd install
 
 # 2. Build Vite frontend + 100% Pure-Rust Tauri v2 binaries (Virgo Studio.exe, virgo-cli.exe & virgo-plugin-host.exe)
 powershell -ExecutionPolicy Bypass -File .\scripts\build-exe.ps1
+
+# 3. Optional: Package standalone NSIS (.exe) & MSI (.msi) Windows installers (bundles sidecars automatically)
+npm.cmd run build:installer
 ```
 
 ---

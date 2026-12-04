@@ -37,15 +37,19 @@ use virgo_ipc::PluginFormat;
 use virgo_mcp::{bind_pipe_listener, pipe_identifier, serve_single_connection};
 use virgo_media::{
     AudioAssetCache, AudioExportOptions, ElevenLabsTtsRequest, GraphRenderer, OfflineRenderOptions,
-    WavBitDepth, bounce_midi_clip_to_wav, compute_waveform_peaks, decode_audio_file,
-    export_daw_package, export_project_audio, flatten_comp_clip, import_audio_bytes_to_project,
-    list_elevenlabs_voices, render_project_offline, synthesize_elevenlabs_tts, write_wav,
+    PluginSlotProcessor, WavBitDepth, bounce_midi_clip_to_wav, compute_waveform_peaks,
+    decode_audio_file, export_daw_package, export_project_audio_with_plugins, flatten_comp_clip,
+    import_audio_bytes_to_project, list_elevenlabs_voices, render_project_offline_with_plugins,
+    synthesize_elevenlabs_tts, write_wav,
 };
 use virgo_model::{
-    AutoTuneConfig, Clip, MidiNote, PluginSlot, ProjectState, Track, VocalChainConfig,
-    VoiceChangerConfig, new_id,
+    AutoTuneConfig, Clip, MidiNote, PluginSlot, ProjectState, TempoChange, TimeSignatureChange,
+    Track, VocalChainConfig, VoiceChangerConfig, new_id,
 };
-use virgo_plugins::{IsolationMode, PluginHostManager};
+use virgo_plugins::{
+    IsolationMode, ManagedPluginProcessor, PluginHostManager, hydrate_project_plugin_slots,
+    project_has_active_plugins,
+};
 use virgo_project::{ProjectWatcher, confine_path};
 use virgo_session::{
     CommandError, CommandRequest, CommandResponse, CommandSource, ErrorCode, Session, assets,
@@ -191,24 +195,45 @@ fn resolve_workspace_root() -> PathBuf {
     std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn sync_audio_graph(
     workspace_root: &Path,
     audio_engine: &AudioEngine,
     sf2_cache: &Sf2Cache,
     asset_cache: &AudioAssetCache,
+    plugin_manager: &Arc<Mutex<PluginHostManager>>,
     track_id_order: &Mutex<Vec<String>>,
     project: &ProjectState,
     project_dir: &Path,
 ) {
     let status = audio_engine.status();
     let sr = status.sample_rate.max(44_100);
-    let graph = GraphRenderer::compile_cached(
+    let plugin_host: Option<Arc<dyn PluginSlotProcessor>> = if project_has_active_plugins(project) {
+        if let Ok(mut mgr) = plugin_manager.lock() {
+            let _ = hydrate_project_plugin_slots(
+                &mut mgr,
+                workspace_root,
+                project,
+                project_dir,
+                f64::from(sr),
+            );
+        }
+        Some(Arc::new(ManagedPluginProcessor::new(
+            Arc::clone(plugin_manager),
+            project_dir.to_path_buf(),
+        )))
+    } else {
+        None
+    };
+    let graph = GraphRenderer::compile_with_plugins(
         project,
         project_dir,
         workspace_root,
         sr,
         Some(sf2_cache),
         Some(asset_cache),
+        plugin_host,
+        true,
     );
     let ids = graph.track_ids();
     if let Ok(mut guard) = track_id_order.lock() {
@@ -220,6 +245,95 @@ fn sync_audio_graph(
     let _ = audio_engine.reclaim_garbage();
 }
 
+fn build_offline_plugin_host(
+    state: &DesktopState,
+    project: &ProjectState,
+    project_dir: &Path,
+    sample_rate: u32,
+) -> Option<Arc<dyn PluginSlotProcessor>> {
+    if !project_has_active_plugins(project) {
+        return None;
+    }
+    if let Ok(mut mgr) = state.plugin_manager.lock() {
+        let _ = hydrate_project_plugin_slots(
+            &mut mgr,
+            &state.workspace_root,
+            project,
+            project_dir,
+            f64::from(sample_rate),
+        );
+    }
+    Some(Arc::new(ManagedPluginProcessor::new(
+        Arc::clone(&state.plugin_manager),
+        project_dir.to_path_buf(),
+    )))
+}
+
+struct PrevAudioSnapshot {
+    bpm: f64,
+    tempo_map: Vec<TempoChange>,
+    time_sig_map: Vec<TimeSignatureChange>,
+    prev_fx_count: Option<usize>,
+    prev_limiter_active: Option<bool>,
+}
+
+impl PrevAudioSnapshot {
+    fn capture(project: &ProjectState, cmd_id: &str, params: &Map<String, Value>) -> Self {
+        let (prev_fx_count, prev_limiter_active) = if cmd_id == "track.fx" {
+            let tid = params.get("track_id").and_then(Value::as_str);
+            let fx_id = params.get("fx_id").and_then(Value::as_str);
+            let fx_type = params.get("fx_type").and_then(Value::as_str).unwrap_or("");
+            let list = match tid {
+                Some("master") => Some(project.master_fx.as_slice()),
+                Some(id) => project
+                    .tracks
+                    .iter()
+                    .find(|t| t.id == id)
+                    .map(|t| t.fx.as_slice()),
+                None => None,
+            };
+            let count = list.map(<[_]>::len);
+            let lim_active = list.and_then(|mods| {
+                mods.iter()
+                    .find(|m| {
+                        if let Some(fid) = fx_id {
+                            m.id == fid
+                        } else {
+                            m.fx_type == fx_type
+                        }
+                    })
+                    .filter(|m| m.fx_type.eq_ignore_ascii_case("limiter"))
+                    .map(|m| {
+                        let bypass = m
+                            .params
+                            .get("bypass")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        m.enabled && !bypass
+                    })
+            });
+            (count, lim_active)
+        } else {
+            (None, None)
+        };
+        Self {
+            bpm: project.transport.bpm,
+            tempo_map: if cmd_id == "transport.update" {
+                project.transport.tempo_map.clone()
+            } else {
+                Vec::new()
+            },
+            time_sig_map: if cmd_id == "transport.update" {
+                project.transport.time_sig_map.clone()
+            } else {
+                Vec::new()
+            },
+            prev_fx_count,
+            prev_limiter_active,
+        }
+    }
+}
+
 /// Try to apply a UI/MCP mutation directly in place on the running real-time audio graph
 /// (zero rebuild, zero voice drop, zero reverb wipe). Returns `true` if handled in place.
 fn try_apply_live_audio_update(
@@ -227,7 +341,7 @@ fn try_apply_live_audio_update(
     track_id_order: &Mutex<Vec<String>>,
     cmd_id: &str,
     params: &Map<String, Value>,
-    prev_bpm: f64,
+    prev: &PrevAudioSnapshot,
     project: &ProjectState,
 ) -> bool {
     match cmd_id {
@@ -313,12 +427,98 @@ fn try_apply_live_audio_update(
             let _ = audio_engine.reclaim_garbage();
             ok
         }
+        "track.fx" => {
+            if params.get("remove").and_then(Value::as_bool).unwrap_or(false) {
+                return false;
+            }
+            // Sidechain routing changes alter topological pass_order -> require full rebuild.
+            if let Some(p) = params.get("params").and_then(Value::as_object)
+                && (p.contains_key("sidechain_track_id") || p.contains_key("sidechain_bus"))
+            {
+                return false;
+            }
+            let Some(tid) = params.get("track_id").and_then(Value::as_str) else {
+                return false;
+            };
+            let fx_id = params.get("fx_id").and_then(Value::as_str);
+            let fx_type = params.get("fx_type").and_then(Value::as_str).unwrap_or("");
+            let Some(prev_count) = prev.prev_fx_count else {
+                return false;
+            };
+            let find_mod = |mods: &[virgo_model::FXModule]| -> Option<virgo_model::FXModule> {
+                mods.iter()
+                    .find(|m| {
+                        if let Some(fid) = fx_id {
+                            m.id == fid
+                        } else {
+                            m.fx_type == fx_type
+                        }
+                    })
+                    .cloned()
+            };
+            if tid == "master" {
+                if project.master_fx.len() != prev_count {
+                    return false;
+                }
+                let Some(m) = find_mod(&project.master_fx) else {
+                    return false;
+                };
+                let ok = audio_engine
+                    .update_master_fx(m.id.clone(), m.enabled, m.params.clone())
+                    .is_ok();
+                let _ = audio_engine.reclaim_garbage();
+                return ok;
+            }
+            let order_matches = track_id_order
+                .lock()
+                .ok()
+                .is_some_and(|ids| {
+                    ids.len() == project.tracks.len()
+                        && ids.iter().zip(project.tracks.iter()).all(|(a, t)| a == &t.id)
+                });
+            if !order_matches {
+                return false;
+            }
+            let Some((idx, trk)) = project
+                .tracks
+                .iter()
+                .enumerate()
+                .find(|(_, t)| t.id == tid)
+            else {
+                return false;
+            };
+            if trk.fx.len() != prev_count {
+                return false;
+            }
+            let Some(m) = find_mod(&trk.fx) else {
+                return false;
+            };
+            // Toggling a track limiter changes lookahead PDC deficit -> require full rebuild.
+            if m.fx_type.eq_ignore_ascii_case("limiter") {
+                let bypass = m
+                    .params
+                    .get("bypass")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let next_active = m.enabled && !bypass;
+                if prev.prev_limiter_active != Some(next_active) {
+                    return false;
+                }
+            }
+            let ok = audio_engine
+                .update_track_fx(idx, m.id.clone(), m.enabled, m.params.clone())
+                .is_ok();
+            let _ = audio_engine.reclaim_garbage();
+            ok
+        }
         "transport.update" => {
             let _ = audio_engine.apply_project_transport(&project.transport);
             let _ = audio_engine
                 .update_master_volume(project.transport.master_volume.clamp(0.0, 2.0) as f32);
-            // Only BPM change shifts compiled note sample timestamps and requires a graph rebuild.
-            (project.transport.bpm - prev_bpm).abs() < 1e-4
+            // BPM or tempo/meter map changes shift compiled sample timestamps and require rebuild.
+            (project.transport.bpm - prev.bpm).abs() < 1e-4
+                && project.transport.tempo_map == prev.tempo_map
+                && project.transport.time_sig_map == prev.time_sig_map
         }
         _ => false,
     }
@@ -434,6 +634,479 @@ fn virgo_get_state(state: State<'_, DesktopState>) -> Result<Value, String> {
     }))
 }
 
+fn make_host_command_response(
+    state: &DesktopState,
+    summary: impl Into<String>,
+    data: Value,
+) -> Result<CommandResponse, CommandError> {
+    let sess = state
+        .session
+        .lock()
+        .map_err(|_| CommandError::new(ErrorCode::InternalError, "Session lock poisoned"))?;
+    Ok(CommandResponse {
+        ok: true,
+        revision: sess.project().version,
+        can_undo: sess.can_undo(),
+        can_redo: sess.can_redo(),
+        in_transaction: sess.in_transaction(),
+        summary: summary.into(),
+        data,
+    })
+}
+
+fn is_host_runtime_command(cmd_id: &str) -> bool {
+    matches!(
+        cmd_id,
+        "plugin.list"
+            | "plugin.scan"
+            | "plugin.load"
+            | "plugin.remove"
+            | "plugin.get_params"
+            | "plugin.set_param"
+            | "plugin.save_state"
+            | "comp.flatten"
+            | "project.import_external"
+            | "vocal.list_voicebanks"
+            | "vocal.generate_harmony"
+            | "ai_producer.propose"
+            | "ai_producer.apply"
+            | "ai_producer.discard"
+    )
+}
+
+/// Shared typed command dispatcher invoked identically by BOTH the desktop UI (`virgo_execute`)
+/// and external MCP agents connected over the local Windows named pipe (`--attach`).
+fn execute_desktop_command(
+    app: &AppHandle,
+    st: &DesktopState,
+    request: CommandRequest,
+    source: CommandSource,
+) -> Result<CommandResponse, CommandError> {
+    let cmd_id = request.id.clone();
+    let cmd_params = request.params.clone();
+
+    if is_host_runtime_command(&cmd_id) {
+        {
+            let sess = st.session.lock().map_err(|_| {
+                CommandError::new(ErrorCode::InternalError, "Session lock poisoned")
+            })?;
+            let _ = sess.validate_request(&request, source)?;
+        }
+        let map_err = |msg: String| CommandError::new(ErrorCode::InternalError, msg);
+        return match cmd_id.as_str() {
+            "plugin.list" => {
+                let mgr = st.plugin_manager.lock().map_err(|_| {
+                    CommandError::new(ErrorCode::InternalError, "Plugin manager lock poisoned")
+                })?;
+                let data = json!({
+                    "plugins": mgr.registry().plugins(),
+                    "stats": format_plugin_stats(&mgr),
+                    "quarantined": mgr.quarantine().entries()
+                });
+                drop(mgr);
+                make_host_command_response(st, "Listed isolated CLAP/VST3 plugins", data)
+            }
+            "plugin.scan" => {
+                let dirs: Vec<PathBuf> = cmd_params
+                    .get("extra_dirs")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .filter(|s| !s.trim().is_empty())
+                            .map(PathBuf::from)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let mut mgr = st.plugin_manager.lock().map_err(|_| {
+                    CommandError::new(ErrorCode::InternalError, "Plugin manager lock poisoned")
+                })?;
+                let _ = mgr.scan_all(&dirs).map_err(|e| map_err(e.to_string()))?;
+                let data = json!({
+                    "plugins": mgr.registry().plugins(),
+                    "stats": format_plugin_stats(&mgr),
+                    "quarantined": mgr.quarantine().entries()
+                });
+                drop(mgr);
+                make_host_command_response(st, "Scanned 64-bit CLAP/VST3 plugins", data)
+            }
+            "plugin.load" => {
+                let plugin_id = cmd_params
+                    .get("plugin_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let payload = LoadPluginSlotPayload {
+                    track_id: cmd_params
+                        .get("track_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                    format: cmd_params
+                        .get("format")
+                        .and_then(Value::as_str)
+                        .unwrap_or("clap")
+                        .to_string(),
+                    path: cmd_params
+                        .get("path")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                    name: cmd_params
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or(&plugin_id)
+                        .to_string(),
+                    vendor: cmd_params
+                        .get("vendor")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                    plugin_id,
+                };
+                let label = payload.name.clone();
+                let data = virgo_plugins_load_slot_sync(app.clone(), st, payload).map_err(map_err)?;
+                make_host_command_response(st, format!("Loaded isolated plugin '{label}'"), data)
+            }
+            "plugin.remove" => {
+                let track_id = cmd_params
+                    .get("track_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let slot_id = cmd_params
+                    .get("slot_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                virgo_plugins_remove_slot_sync(app.clone(), st, track_id, slot_id.clone())
+                    .map_err(map_err)?;
+                make_host_command_response(
+                    st,
+                    format!("Removed plugin slot '{slot_id}'"),
+                    json!({ "ok": true, "slot_id": slot_id }),
+                )
+            }
+            "plugin.get_params" => {
+                let slot_id = cmd_params
+                    .get("slot_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let mut mgr = st.plugin_manager.lock().map_err(|_| {
+                    CommandError::new(ErrorCode::InternalError, "Plugin manager lock poisoned")
+                })?;
+                let params = mgr.get_params(slot_id).map_err(|e| map_err(e.to_string()))?;
+                drop(mgr);
+                let data = serde_json::to_value(params).map_err(|e| map_err(e.to_string()))?;
+                make_host_command_response(st, format!("Read parameters for '{slot_id}'"), data)
+            }
+            "plugin.set_param" => {
+                let slot_id = cmd_params
+                    .get("slot_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let param_id = cmd_params
+                    .get("param_id")
+                    .and_then(Value::as_u64)
+                    .ok_or_else(|| {
+                        CommandError::new(ErrorCode::InvalidParams, "param_id must be integer >= 0")
+                    })? as u32;
+                let value = cmd_params
+                    .get("value")
+                    .and_then(Value::as_f64)
+                    .ok_or_else(|| {
+                        CommandError::new(ErrorCode::InvalidParams, "value must be number")
+                    })?;
+                let mut mgr = st.plugin_manager.lock().map_err(|_| {
+                    CommandError::new(ErrorCode::InternalError, "Plugin manager lock poisoned")
+                })?;
+                mgr.set_param(slot_id, param_id, value)
+                    .map_err(|e| map_err(e.to_string()))?;
+                drop(mgr);
+                make_host_command_response(
+                    st,
+                    format!("Set plugin '{slot_id}' param {param_id} = {value:.4}"),
+                    json!({ "ok": true, "slot_id": slot_id, "param_id": param_id, "value": value }),
+                )
+            }
+            "plugin.save_state" => {
+                let track_id = cmd_params
+                    .get("track_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let slot_id = cmd_params
+                    .get("slot_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let data = virgo_plugins_save_state_sync(app.clone(), st, track_id, slot_id.clone())
+                    .map_err(map_err)?;
+                make_host_command_response(
+                    st,
+                    format!("Saved plugin preset state for '{slot_id}'"),
+                    data,
+                )
+            }
+            "comp.flatten" => {
+                let track_id = cmd_params
+                    .get("track_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let clip_id = cmd_params
+                    .get("clip_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let data = virgo_comp_flatten_sync(app.clone(), st, track_id, clip_id.clone())
+                    .map_err(map_err)?;
+                make_host_command_response(st, format!("Flattened comp clip '{clip_id}'"), data)
+            }
+            "project.import_external" => {
+                let src = cmd_params
+                    .get("source_path")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let p = PathBuf::from(src);
+                let meta = fs::metadata(&p).map_err(|e| {
+                    CommandError::new(ErrorCode::NotFound, format!("Cannot read '{src}': {e}"))
+                })?;
+                if meta.len() > 256 * 1024 * 1024 {
+                    return Err(CommandError::new(
+                        ErrorCode::ValidationFailed,
+                        "External project file exceeds 256 MB safety limit",
+                    ));
+                }
+                let filename = p
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("import.mid")
+                    .to_string();
+                let bytes = fs::read(&p).map_err(|e| {
+                    CommandError::new(ErrorCode::IoError, format!("Failed to read '{src}': {e}"))
+                })?;
+                let data = virgo_import_external_project_sync(app.clone(), st, filename.clone(), bytes)
+                    .map_err(map_err)?;
+                make_host_command_response(st, format!("Imported external project '{filename}'"), data)
+            }
+            "vocal.list_voicebanks" => {
+                let runtime = st.vocals_engine.runtime_status();
+                let list: Vec<Value> = st
+                    .vocals_engine
+                    .list_voicebanks()
+                    .into_iter()
+                    .map(|vb| {
+                        json!({
+                            "id": vb.id,
+                            "name": vb.name,
+                            "path": vb.root_dir.to_string_lossy(),
+                            "languages": vb.languages,
+                            "speakers": vb.speakers,
+                            "diffsinger_ready": vb.valid,
+                            "portrait_path": vb.portrait_path.map(|p| p.to_string_lossy().to_string())
+                        })
+                    })
+                    .collect();
+                make_host_command_response(
+                    st,
+                    "Listed DiffSinger voicebanks",
+                    json!({ "runtime": runtime, "voicebanks": list }),
+                )
+            }
+            "vocal.generate_harmony" => {
+                let mut val = Value::Object(cmd_params);
+                if let Some(obj) = val.as_object_mut()
+                    && !obj.contains_key("preset")
+                {
+                    obj.insert("preset".into(), Value::String("pop_duo".into()));
+                }
+                let payload: HarmonyPayload = serde_json::from_value(val).map_err(|e| {
+                    CommandError::new(ErrorCode::InvalidParams, format!("Invalid harmony params: {e}"))
+                })?;
+                let data = virgo_vocals_generate_harmony_sync(app.clone(), st, payload)
+                    .map_err(map_err)?;
+                make_host_command_response(st, "Generated diatonic vocal harmony", data)
+            }
+            "ai_producer.propose" => {
+                let payload: ai_producer::AiProducerRequest =
+                    serde_json::from_value(Value::Object(cmd_params)).map_err(|e| {
+                        CommandError::new(
+                            ErrorCode::InvalidParams,
+                            format!("Invalid ai_producer params: {e}"),
+                        )
+                    })?;
+                st.self_write.mark_self_write();
+                let (proposal, branch, proj_clone, proj_dir) = {
+                    let mut sess = st.session.lock().map_err(|_| {
+                        CommandError::new(ErrorCode::InternalError, "Session lock poisoned")
+                    })?;
+                    let (prop, br) = ai_producer::propose_branch(
+                        &mut sess,
+                        &st.workspace_root,
+                        &st.sf2_cache,
+                        &st.vocals_engine,
+                        &payload,
+                    )
+                    .map_err(map_err)?;
+                    st.self_write.mark_self_write();
+                    emit_state_sync(
+                        app,
+                        &sess,
+                        source.as_str(),
+                        &format!("AI Producer staged '{}'", prop.title),
+                    );
+                    (
+                        prop,
+                        br,
+                        sess.project().clone(),
+                        sess.project_dir().to_path_buf(),
+                    )
+                };
+                if let Ok(mut guard) = st.ai_producer_branch.lock() {
+                    *guard = Some(branch);
+                }
+                st.graph_scheduler.schedule(proj_clone, proj_dir, false);
+                let title = proposal.title.clone();
+                let data = serde_json::to_value(&proposal).map_err(|e| map_err(e.to_string()))?;
+                make_host_command_response(st, format!("AI Producer staged '{title}'"), data)
+            }
+            "ai_producer.apply" => {
+                let branch_title = st
+                    .ai_producer_branch
+                    .lock()
+                    .ok()
+                    .and_then(|mut g| g.take())
+                    .map(|b| b.title)
+                    .unwrap_or_else(|| "AI Producer Edit".to_string());
+                let summary = format!("Applied AI Producer: {branch_title} (1 Undo step)");
+                st.self_write.mark_self_write();
+                let (proj_clone, proj_dir) = {
+                    let mut sess = st.session.lock().map_err(|_| {
+                        CommandError::new(ErrorCode::InternalError, "Session lock poisoned")
+                    })?;
+                    let mut p = Map::new();
+                    p.insert("summary".into(), Value::String(summary.clone()));
+                    sess.execute(
+                        CommandRequest {
+                            id: "tx.commit".into(),
+                            params: p,
+                            expected_revision: None,
+                            request_id: None,
+                        },
+                        source,
+                    )?;
+                    st.self_write.mark_self_write();
+                    emit_state_sync(app, &sess, source.as_str(), &summary);
+                    (sess.project().clone(), sess.project_dir().to_path_buf())
+                };
+                st.graph_scheduler.schedule(proj_clone, proj_dir, false);
+                make_host_command_response(
+                    st,
+                    summary.clone(),
+                    json!({ "ok": true, "summary": summary }),
+                )
+            }
+            "ai_producer.discard" => {
+                let branch_title = st
+                    .ai_producer_branch
+                    .lock()
+                    .ok()
+                    .and_then(|mut g| g.take())
+                    .map(|b| b.title)
+                    .unwrap_or_else(|| "AI Producer Edit".to_string());
+                let summary = format!("Discarded AI Producer branch: {branch_title}");
+                st.self_write.mark_self_write();
+                let (proj_clone, proj_dir) = {
+                    let mut sess = st.session.lock().map_err(|_| {
+                        CommandError::new(ErrorCode::InternalError, "Session lock poisoned")
+                    })?;
+                    if sess.in_transaction() {
+                        sess.execute(
+                            CommandRequest {
+                                id: "tx.rollback".into(),
+                                params: Map::new(),
+                                expected_revision: None,
+                                request_id: None,
+                            },
+                            source,
+                        )?;
+                    }
+                    st.self_write.mark_self_write();
+                    emit_state_sync(app, &sess, source.as_str(), &summary);
+                    (sess.project().clone(), sess.project_dir().to_path_buf())
+                };
+                st.graph_scheduler.schedule(proj_clone, proj_dir, false);
+                make_host_command_response(
+                    st,
+                    summary.clone(),
+                    json!({ "ok": true, "summary": summary }),
+                )
+            }
+            _ => Err(CommandError::new(
+                ErrorCode::UnknownCommand,
+                format!("Unknown host command '{cmd_id}'"),
+            )),
+        };
+    }
+
+    let mutates = find_spec(&cmd_id).is_none_or(|s| s.mutates);
+    let defer_disk = matches!(source, CommandSource::Ui) && mutates && is_rapid_ui_param_command(&cmd_id);
+    let switches_project = matches!(cmd_id.as_str(), "project.load" | "project.create");
+
+    let (resp, prev_snap, proj_clone, proj_dir) = {
+        let mut sess = st.session.lock().map_err(|_| {
+            CommandError::new(ErrorCode::InternalError, "Session lock poisoned")
+        })?;
+        let prev_snap = PrevAudioSnapshot::capture(sess.project(), &cmd_id, &cmd_params);
+        if switches_project && sess.is_dirty() {
+            st.self_write.mark_self_write();
+            let _ = sess.flush_to_disk();
+            st.self_write.mark_self_write();
+        }
+        if !defer_disk && (mutates || cmd_id == "project.save") {
+            st.self_write.mark_self_write();
+        }
+        let resp = if defer_disk {
+            sess.execute_deferred(request, source)?
+        } else {
+            sess.execute(request, source)?
+        };
+        if defer_disk {
+            st.self_write.mark_dirty();
+        } else if mutates || cmd_id == "project.save" {
+            st.self_write.mark_self_write();
+        }
+        if mutates {
+            emit_state_sync(app, &sess, source.as_str(), &resp.summary);
+            (
+                resp,
+                prev_snap,
+                Some(sess.project().clone()),
+                sess.project_dir().to_path_buf(),
+            )
+        } else {
+            (resp, prev_snap, None, sess.project_dir().to_path_buf())
+        }
+    };
+
+    if let Some(proj) = proj_clone {
+        if switches_project {
+            st.graph_scheduler.schedule(proj, proj_dir, true);
+        } else if !try_apply_live_audio_update(
+            &st.audio_engine,
+            &st.track_id_order,
+            &cmd_id,
+            &cmd_params,
+            &prev_snap,
+            &proj,
+        ) {
+            st.graph_scheduler.schedule(proj, proj_dir, false);
+        }
+    }
+    Ok(resp)
+}
+
 #[tauri::command]
 async fn virgo_execute(
     app: AppHandle,
@@ -442,63 +1115,7 @@ async fn virgo_execute(
 ) -> Result<CommandResponse, CommandError> {
     let st = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let cmd_id = request.id.clone();
-        let cmd_params = request.params.clone();
-        let mutates = find_spec(&cmd_id).is_none_or(|s| s.mutates);
-        let defer_disk = mutates && is_rapid_ui_param_command(&cmd_id);
-        let switches_project = matches!(cmd_id.as_str(), "project.load" | "project.create");
-
-        let (resp, prev_bpm, proj_clone, proj_dir) = {
-            let mut sess = st.session.lock().map_err(|_| {
-                CommandError::new(ErrorCode::InternalError, "Session lock poisoned")
-            })?;
-            let prev_bpm = sess.project().transport.bpm;
-            if switches_project && sess.is_dirty() {
-                st.self_write.mark_self_write();
-                let _ = sess.flush_to_disk();
-                st.self_write.mark_self_write();
-            }
-            if !defer_disk && (mutates || cmd_id == "project.save") {
-                st.self_write.mark_self_write();
-            }
-            let resp = if defer_disk {
-                sess.execute_deferred(request, CommandSource::Ui)?
-            } else {
-                sess.execute(request, CommandSource::Ui)?
-            };
-            if defer_disk {
-                st.self_write.mark_dirty();
-            } else if mutates || cmd_id == "project.save" {
-                st.self_write.mark_self_write();
-            }
-            if mutates {
-                emit_state_sync(&app, &sess, "ui", &resp.summary);
-                (
-                    resp,
-                    prev_bpm,
-                    Some(sess.project().clone()),
-                    sess.project_dir().to_path_buf(),
-                )
-            } else {
-                (resp, prev_bpm, None, sess.project_dir().to_path_buf())
-            }
-        };
-
-        if let Some(proj) = proj_clone {
-            if switches_project {
-                st.graph_scheduler.schedule(proj, proj_dir, true);
-            } else if !try_apply_live_audio_update(
-                &st.audio_engine,
-                &st.track_id_order,
-                &cmd_id,
-                &cmd_params,
-                prev_bpm,
-                &proj,
-            ) {
-                st.graph_scheduler.schedule(proj, proj_dir, false);
-            }
-        }
-        Ok(resp)
+        execute_desktop_command(&app, &st, request, CommandSource::Ui)
     })
     .await
     .map_err(|e| CommandError::new(ErrorCode::InternalError, format!("Task join error: {e}")))?
@@ -1434,12 +2051,14 @@ fn virgo_dsp_bridge_sync(
                 sample_rate: 44_100,
                 collect_stems: true,
             };
-            let res = render_project_offline(
+            let plg_host = build_offline_plugin_host(state, &proj, &proj_dir, opts.sample_rate);
+            let res = render_project_offline_with_plugins(
                 &proj,
                 &proj_dir,
                 &ws_root,
                 &opts,
                 Some(&state.sf2_cache),
+                plg_host,
             );
             let preview_path = out_dir.join("preview_mix.wav");
             write_wav(
@@ -1479,13 +2098,15 @@ fn virgo_dsp_bridge_sync(
                 end_beat: payload.get("end_beat").and_then(Value::as_f64),
                 export_name: exp_name,
             };
-            let res = export_project_audio(
+            let plg_host = build_offline_plugin_host(state, &proj, &proj_dir, 44_100);
+            let res = export_project_audio_with_plugins(
                 &proj,
                 &proj_dir,
                 &ws_root,
                 &out_dir,
                 &exp_opts,
                 Some(&state.sf2_cache),
+                plg_host,
             )
             .map_err(|e| e.to_string())?;
             Ok(json!({
@@ -1519,12 +2140,14 @@ fn virgo_dsp_bridge_sync(
 
         "auto_fix_mix" => {
             let opts = OfflineRenderOptions::default();
-            let before = render_project_offline(
+            let plg_host = build_offline_plugin_host(state, &proj, &proj_dir, opts.sample_rate);
+            let before = render_project_offline_with_plugins(
                 &proj,
                 &proj_dir,
                 &ws_root,
                 &opts,
                 Some(&state.sf2_cache),
+                plg_host.clone(),
             )
             .analysis;
             let (fixed_proj, applied) = compute_and_apply_mix_fixes(&proj, &before);
@@ -1536,12 +2159,13 @@ fn virgo_dsp_bridge_sync(
                     "after_analysis": before
                 }));
             }
-            let after = render_project_offline(
+            let after = render_project_offline_with_plugins(
                 &fixed_proj,
                 &proj_dir,
                 &ws_root,
                 &opts,
                 Some(&state.sf2_cache),
+                plg_host,
             )
             .analysis;
             let summary = format!("Mix Doctor applied {} fix(es)", applied.len());
@@ -2656,26 +3280,19 @@ fn virgo_plugins_remove_slot_sync(
 
 struct BackgroundServicesCtx {
     app: AppHandle,
-    workspace_root: PathBuf,
-    session: Arc<Mutex<Session>>,
-    audio_engine: Arc<AudioEngine>,
-    sf2_cache: Arc<Sf2Cache>,
+    state: DesktopState,
     asset_cache: Arc<AudioAssetCache>,
-    graph_scheduler: Arc<GraphCompileScheduler>,
-    self_write: Arc<SelfWriteTracker>,
-    track_id_order: Arc<Mutex<Vec<String>>>,
-    approved: Arc<Mutex<HashSet<String>>>,
-    pending: Arc<Mutex<HashSet<String>>>,
 }
 
 fn spawn_background_services(ctx: BackgroundServicesCtx) {
     // 0. Coalescing Background Audio Graph Compiler Thread (latest-wins; never stalls UI thread!)
-    let gc_sched = Arc::clone(&ctx.graph_scheduler);
-    let gc_root = ctx.workspace_root.clone();
-    let gc_audio = Arc::clone(&ctx.audio_engine);
-    let gc_sf2 = Arc::clone(&ctx.sf2_cache);
+    let gc_sched = Arc::clone(&ctx.state.graph_scheduler);
+    let gc_root = ctx.state.workspace_root.clone();
+    let gc_audio = Arc::clone(&ctx.state.audio_engine);
+    let gc_sf2 = Arc::clone(&ctx.state.sf2_cache);
     let gc_assets = Arc::clone(&ctx.asset_cache);
-    let gc_order = Arc::clone(&ctx.track_id_order);
+    let gc_plugins = Arc::clone(&ctx.state.plugin_manager);
+    let gc_order = Arc::clone(&ctx.state.track_id_order);
     let _ = thread::Builder::new()
         .name("virgo-graph-compiler".into())
         .spawn(move || {
@@ -2688,6 +3305,7 @@ fn spawn_background_services(ctx: BackgroundServicesCtx) {
                     &gc_audio,
                     &gc_sf2,
                     &gc_assets,
+                    &gc_plugins,
                     &gc_order,
                     &job.project,
                     &job.project_dir,
@@ -2696,8 +3314,8 @@ fn spawn_background_services(ctx: BackgroundServicesCtx) {
         });
 
     // 0b. Debounced Background Autosave Flusher (450 ms quiet window after rapid slider/knob edits)
-    let as_sess = Arc::clone(&ctx.session);
-    let as_sw = Arc::clone(&ctx.self_write);
+    let as_sess = Arc::clone(&ctx.state.session);
+    let as_sw = Arc::clone(&ctx.state.self_write);
     let _ = thread::Builder::new()
         .name("virgo-autosave".into())
         .spawn(move || loop {
@@ -2714,16 +3332,10 @@ fn spawn_background_services(ctx: BackgroundServicesCtx) {
             }
         });
 
-    // 1. Local Named Pipe MCP Attach Server (zero TCP ports!)
+    // 1. Local Named Pipe MCP Attach Server (zero TCP ports, shares exact same unified dispatcher!)
     let pipe_app = ctx.app.clone();
-    let pipe_sess = Arc::clone(&ctx.session);
-    let pipe_audio = Arc::clone(&ctx.audio_engine);
-    let pipe_sched = Arc::clone(&ctx.graph_scheduler);
-    let pipe_sw = Arc::clone(&ctx.self_write);
-    let pipe_order = Arc::clone(&ctx.track_id_order);
-    let pipe_root = ctx.workspace_root.clone();
-    let approved = Arc::clone(&ctx.approved);
-    let pending = Arc::clone(&ctx.pending);
+    let pipe_state = ctx.state.clone();
+    let pipe_root = ctx.state.workspace_root.clone();
     thread::spawn(move || {
         let Ok(listener) = bind_pipe_listener(&pipe_root) else {
             return;
@@ -2733,20 +3345,15 @@ fn spawn_background_services(ctx: BackgroundServicesCtx) {
                 continue;
             };
             let app_ref = pipe_app.clone();
-            let sess_ref = Arc::clone(&pipe_sess);
-            let audio_ref = Arc::clone(&pipe_audio);
-            let sched_ref = Arc::clone(&pipe_sched);
-            let sw_ref = Arc::clone(&pipe_sw);
-            let order_ref = Arc::clone(&pipe_order);
-            let appr_ref = Arc::clone(&approved);
-            let pend_ref = Arc::clone(&pending);
+            let st_ref = pipe_state.clone();
             let _ = serve_single_connection(stream, move |env| {
-                let is_approved = appr_ref
+                let is_approved = st_ref
+                    .approved_mcp_clients
                     .lock()
                     .map(|set| set.contains(&env.client_name))
                     .unwrap_or(false);
                 if !is_approved {
-                    if let Ok(mut pset) = pend_ref.lock() {
+                    if let Ok(mut pset) = st_ref.pending_mcp_clients.lock() {
                         pset.insert(env.client_name.clone());
                     }
                     let _ = app_ref.emit(
@@ -2766,56 +3373,16 @@ fn spawn_background_services(ctx: BackgroundServicesCtx) {
                     ));
                 }
 
-                let cmd_id = env.request.id.clone();
-                let cmd_params = env.request.params.clone();
-                let mutates = find_spec(&cmd_id).is_none_or(|s| s.mutates);
-                let (resp, prev_bpm, proj_clone, proj_dir) = {
-                    let mut sess = sess_ref.lock().map_err(|_| {
-                        CommandError::new(ErrorCode::InternalError, "Session lock poisoned")
-                    })?;
-                    let prev_bpm = sess.project().transport.bpm;
-                    if mutates || cmd_id == "project.save" {
-                        sw_ref.mark_self_write();
-                    }
-                    let resp = sess.execute(env.request, CommandSource::Mcp)?;
-                    if mutates || cmd_id == "project.save" {
-                        sw_ref.mark_self_write();
-                    }
-                    if mutates {
-                        emit_state_sync(&app_ref, &sess, "mcp", &resp.summary);
-                        (
-                            resp,
-                            prev_bpm,
-                            Some(sess.project().clone()),
-                            sess.project_dir().to_path_buf(),
-                        )
-                    } else {
-                        (resp, prev_bpm, None, sess.project_dir().to_path_buf())
-                    }
-                };
-                if let Some(proj) = proj_clone
-                    && !try_apply_live_audio_update(
-                        &audio_ref,
-                        &order_ref,
-                        &cmd_id,
-                        &cmd_params,
-                        prev_bpm,
-                        &proj,
-                    )
-                {
-                    let clear = matches!(cmd_id.as_str(), "project.load" | "project.create");
-                    sched_ref.schedule(proj, proj_dir, clear);
-                }
-                Ok(resp)
+                execute_desktop_command(&app_ref, &st_ref, env.request, CommandSource::Mcp)
             });
         }
     });
 
     // 2. Live Split-Folder Project File Watcher (ignores Virgo's own writes to prevent reload races!)
     let watch_app = ctx.app.clone();
-    let watch_sess = Arc::clone(&ctx.session);
-    let watch_sched = Arc::clone(&ctx.graph_scheduler);
-    let watch_sw = Arc::clone(&ctx.self_write);
+    let watch_sess = Arc::clone(&ctx.state.session);
+    let watch_sched = Arc::clone(&ctx.state.graph_scheduler);
+    let watch_sw = Arc::clone(&ctx.state.self_write);
     thread::spawn(move || {
         let mut active_dir = PathBuf::new();
         let mut watcher: Option<ProjectWatcher> = None;
@@ -2871,8 +3438,8 @@ fn spawn_background_services(ctx: BackgroundServicesCtx) {
 
     // 3. 30 Hz Lock-Free Native MeterBank & Playhead Emitter (smooth meters, low WebView IPC load)
     let meter_app = ctx.app;
-    let meter_audio = ctx.audio_engine;
-    let meter_order = ctx.track_id_order;
+    let meter_audio = ctx.state.audio_engine;
+    let meter_order = ctx.state.track_id_order;
     thread::spawn(move || {
         let mut was_active = false;
         loop {
@@ -2976,12 +3543,8 @@ fn main() {
         pending_mcp_clients: Arc::clone(&pending_mcp_clients),
     };
 
-    let bg_audio = Arc::clone(&audio_engine);
-    let bg_sf2 = Arc::clone(&sf2_cache);
+    let bg_state = state.clone();
     let bg_assets = Arc::clone(&asset_cache);
-    let bg_sched = Arc::clone(&graph_scheduler);
-    let bg_sw = Arc::clone(&self_write);
-    let bg_order = Arc::clone(&track_id_order);
     let exit_sess = Arc::clone(&session);
     let res = tauri::Builder::default()
         .manage(state)
@@ -2999,16 +3562,8 @@ fn main() {
             }
             spawn_background_services(BackgroundServicesCtx {
                 app: app.handle().clone(),
-                workspace_root: workspace_root.clone(),
-                session: Arc::clone(&session),
-                audio_engine: Arc::clone(&bg_audio),
-                sf2_cache: Arc::clone(&bg_sf2),
+                state: bg_state.clone(),
                 asset_cache: Arc::clone(&bg_assets),
-                graph_scheduler: Arc::clone(&bg_sched),
-                self_write: Arc::clone(&bg_sw),
-                track_id_order: Arc::clone(&bg_order),
-                approved: Arc::clone(&approved_mcp_clients),
-                pending: Arc::clone(&pending_mcp_clients),
             });
             Ok(())
         })

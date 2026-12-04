@@ -15,6 +15,7 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
+import { useShallow } from 'zustand/react/shallow';
 import { useDawStore, VirgoThemeId } from '../store/useDawStore';
 import {
   NativeAudioDeviceInfo,
@@ -92,7 +93,15 @@ export const ThemeSettingsModal: React.FC = () => {
     theme,
     setTheme,
     notify,
-  } = useDawStore();
+  } = useDawStore(
+    useShallow((s) => ({
+      showSettingsModal: s.showSettingsModal,
+      setShowSettingsModal: s.setShowSettingsModal,
+      theme: s.theme,
+      setTheme: s.setTheme,
+      notify: s.notify,
+    }))
+  );
   const { lang, setLang, t } = useI18n();
 
   const [activeTab, setActiveTab] = useState<SettingsTab>('audio');

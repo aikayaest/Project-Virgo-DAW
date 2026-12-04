@@ -42,6 +42,7 @@ import {
   NOTE_NAMES,
   SCALE_LABELS,
 } from '../audio/musicTheory';
+import { useShallow } from 'zustand/react/shallow';
 import { useDawStore } from '../store/useDawStore';
 import { Track } from '../types/daw';
 import { useI18n } from '../data/i18n';
@@ -60,7 +61,7 @@ const OFFSET_TO_KEY_LABEL: Record<number, string> = Object.fromEntries(
 const EXTRA_TRACK_COLORS = ['#f472b6', '#fb923c', '#2dd4bf', '#a78bfa', '#f87171'];
 
 export const PlayModeView: React.FC = () => {
-  const { project, commitProject, setUiMode, notify, pause: pauseMainTransport, startTour } = useDawStore();
+  const { project, commitProject, setUiMode, notify, pause: pauseMainTransport, startTour } = useDawStore(useShallow((s) => ({ project: s.project, commitProject: s.commitProject, setUiMode: s.setUiMode, notify: s.notify, pause: s.pause, startTour: s.startTour })));
   const { lang } = useI18n();
   const tr = lang === 'tr';
 

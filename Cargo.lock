@@ -5281,6 +5281,7 @@ dependencies = [
  "thiserror 2.0.21",
  "uuid",
  "virgo-ipc",
+ "virgo-media",
  "virgo-model",
  "virgo-project",
 ]

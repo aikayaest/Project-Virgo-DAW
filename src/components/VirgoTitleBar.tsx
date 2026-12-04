@@ -11,6 +11,7 @@ import {
   Trophy,
   X,
 } from 'lucide-react';
+import { useShallow } from 'zustand/react/shallow';
 import { useDawStore } from '../store/useDawStore';
 import { virgoBridge } from '../ipc/virgoBridge';
 import { useI18n } from '../data/i18n';
@@ -49,7 +50,27 @@ export const VirgoTitleBar: React.FC = () => {
     splitSelectedClipAtPlayhead,
     duplicateSelectedClip,
     notify,
-  } = useDawStore();
+  } = useDawStore(
+    useShallow((s) => ({
+      project: s.project,
+      iconId: s.iconId,
+      uiMode: s.uiMode,
+      setUiMode: s.setUiMode,
+      showInspector: s.showInspector,
+      setShowInspector: s.setShowInspector,
+      setShowProjectModal: s.setShowProjectModal,
+      setShowAnalyzerModal: s.setShowAnalyzerModal,
+      setShowSettingsModal: s.setShowSettingsModal,
+      setShowGuideModal: s.setShowGuideModal,
+      startTour: s.startTour,
+      saveProject: s.saveProject,
+      undo: s.undo,
+      redo: s.redo,
+      splitSelectedClipAtPlayhead: s.splitSelectedClipAtPlayhead,
+      duplicateSelectedClip: s.duplicateSelectedClip,
+      notify: s.notify,
+    }))
+  );
 
   const [openMenu, setOpenMenu] = useState<MenuKey>(null);
   const [isMaximized, setIsMaximized] = useState(false);

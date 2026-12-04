@@ -18,6 +18,7 @@ import {
   Waves,
   X,
 } from 'lucide-react';
+import { useShallow } from 'zustand/react/shallow';
 import { InspectorTab, useDawStore } from '../store/useDawStore';
 import { Clip, FXModule, FXType, VoiceChangerPresetMeta } from '../types/daw';
 import { BUILTIN_VOICE_CHANGER_PRESETS } from '../data/presetsFallback';
@@ -122,7 +123,32 @@ export const ClipPropertiesInspector: React.FC = () => {
     undo,
     canUndo,
     busyLabel,
-  } = useDawStore();
+  } = useDawStore(
+    useShallow((s) => ({
+      project: s.project,
+      catalog: s.catalog,
+      selectedTrackId: s.selectedTrackId,
+      selectedClipId: s.selectedClipId,
+      inspectorTab: s.inspectorTab,
+      setInspectorTab: s.setInspectorTab,
+      showInspector: s.showInspector,
+      setShowInspector: s.setShowInspector,
+      commitProject: s.commitProject,
+      updateTrackMixer: s.updateTrackMixer,
+      processVocalClip: s.processVocalClip,
+      bounceMidiClip: s.bounceMidiClip,
+      humanizeMidi: s.humanizeMidi,
+      splitSelectedClipAtPlayhead: s.splitSelectedClipAtPlayhead,
+      duplicateSelectedClip: s.duplicateSelectedClip,
+      deleteSelectedClip: s.deleteSelectedClip,
+      isPlaying: s.isPlaying,
+      play: s.play,
+      pause: s.pause,
+      undo: s.undo,
+      canUndo: s.canUndo,
+      busyLabel: s.busyLabel,
+    }))
+  );
   const { lang } = useI18n();
   const tr = lang === 'tr';
 

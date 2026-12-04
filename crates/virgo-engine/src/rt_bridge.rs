@@ -8,21 +8,23 @@
 use crate::error::{EngineError, EngineResult};
 use crate::meters::{MAX_TRACK_METERS, MeterBank};
 use crate::processor::{
-    AudioGraphProcessor, LiveMidiEvent, LiveParamUpdate, MetronomeGenerator, SilentProcessor,
-    TransportSnapshot,
+    AudioGraphProcessor, LiveFxModuleUpdate, LiveMidiEvent, LiveParamUpdate, MetronomeGenerator,
+    SilentProcessor, TransportSnapshot,
 };
 use rtrb::{Consumer, Producer, RingBuffer};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::sync::Arc;
 use std::time::Instant;
-use virgo_model::{SynthParams, TransportState};
+use virgo_model::{CompiledTempoMap, SynthParams, TransportState};
 
 /// Heap-owning objects bounced back from the RT thread to the UI thread for off-RT deallocation.
 #[allow(dead_code)]
 enum ReclaimItem {
     Processor(Box<dyn AudioGraphProcessor>),
     SynthParams(Box<SynthParams>),
+    FxUpdate(Box<LiveFxModuleUpdate>),
+    TempoMap(Box<CompiledTempoMap>),
 }
 
 /// Default capacity of the UI -> RT command ring buffer.
@@ -116,6 +118,8 @@ pub enum RtCommand {
     LiveMidi(LiveMidiEvent),
     /// Apply an in-place live parameter update without replacing the active audio graph.
     LiveParam(LiveParamUpdate),
+    /// Hot-swap the active dynamic tempo & time-signature map (previous map reclaimed off-RT).
+    SetTempoMap(Box<CompiledTempoMap>),
 }
 
 impl fmt::Debug for RtCommand {
@@ -152,6 +156,7 @@ impl fmt::Debug for RtCommand {
             Self::StopRecording => f.write_str("RtCommand::StopRecording"),
             Self::LiveMidi(ev) => f.debug_tuple("RtCommand::LiveMidi").field(ev).finish(),
             Self::LiveParam(upd) => f.debug_tuple("RtCommand::LiveParam").field(upd).finish(),
+            Self::SetTempoMap(_) => f.write_str("RtCommand::SetTempoMap(<CompiledTempoMap>)"),
         }
     }
 }
@@ -246,6 +251,7 @@ pub struct RtRenderCore {
     meters: Arc<MeterBank>,
     processor: Box<dyn AudioGraphProcessor>,
     transport: TransportSnapshot,
+    tempo_map: CompiledTempoMap,
     sample_rate: u32,
     buffer_frames: u32,
     count_in_samples_remaining: u64,
@@ -304,11 +310,18 @@ impl RtRenderCore {
             0
         };
 
+        let initial_tempo_map = CompiledTempoMap::constant(
+            initial_transport.bpm,
+            u32::from(initial_transport.time_sig_num),
+            u32::from(initial_transport.time_sig_den),
+        );
+
         Self {
             receiver,
             meters,
             processor: initial_processor,
             transport: initial_transport,
+            tempo_map: initial_tempo_map,
             sample_rate: sr,
             buffer_frames: bf,
             count_in_samples_remaining,
@@ -353,12 +366,21 @@ impl RtRenderCore {
 
     #[inline]
     fn beats_to_samples(&self, beats: f64) -> u64 {
-        let samples = beats.max(0.0) * self.transport.samples_per_beat(self.sample_rate);
-        if samples.is_finite() && samples > 0.0 {
-            samples.round() as u64
-        } else {
-            0
+        self.tempo_map.beat_to_sample(beats, self.sample_rate)
+    }
+
+    #[inline]
+    fn sync_instantaneous_tempo_and_meter(&mut self) {
+        let inst_bpm = self.tempo_map.bpm_at_beat(self.transport.beat_pos);
+        if inst_bpm.is_finite() {
+            self.transport.bpm = inst_bpm.clamp(20.0, 300.0);
         }
+        let (num, den) = self.tempo_map.time_sig_at_beat(self.transport.beat_pos);
+        self.transport.time_sig_num = num.clamp(1, 16) as u8;
+        self.transport.time_sig_den = match den {
+            1 | 2 | 4 | 8 | 16 => den as u8,
+            _ => 4,
+        };
     }
 
     /// Drain all queued UI -> RT commands without allocating or dropping heap objects on RT thread.
@@ -367,7 +389,12 @@ impl RtRenderCore {
             let needs_reclaim_slot = matches!(
                 next_cmd,
                 RtCommand::SwapProcessor(_)
-                    | RtCommand::LiveParam(LiveParamUpdate::TrackSynth { .. })
+                    | RtCommand::SetTempoMap(_)
+                    | RtCommand::LiveParam(
+                        LiveParamUpdate::TrackSynth { .. }
+                            | LiveParamUpdate::TrackFx { .. }
+                            | LiveParamUpdate::MasterFx { .. }
+                    )
             );
             if needs_reclaim_slot && self.receiver.reclaim_tx.is_full() {
                 // Leave swap/boxed-param queued until the UI thread frees space in the reclaim ring,
@@ -436,20 +463,34 @@ impl RtRenderCore {
                 loop_end_beat,
                 metronome_enabled,
             } => {
+                let clamped_num = time_sig_num.clamp(1, 16);
+                let clamped_den = match time_sig_den {
+                    1 | 2 | 4 | 8 | 16 => time_sig_den,
+                    _ => 4,
+                };
                 if bpm.is_finite() {
-                    self.transport.bpm = bpm.clamp(20.0, 300.0);
+                    let prev_base = self.tempo_map.base_bpm();
+                    let next_base = bpm.clamp(20.0, 300.0);
+                    self.tempo_map
+                        .set_base(next_base, u32::from(clamped_num), u32::from(clamped_den));
+                    self.sync_instantaneous_tempo_and_meter();
+                    if (next_base - prev_base).abs() > 1e-6 && self.transport.beat_pos > 0.0 {
+                        self.transport.sample_pos = self.beats_to_samples(self.transport.beat_pos);
+                    }
                     if self.transport.count_in_beats_remaining > 0.0 {
                         self.count_in_samples_remaining = (self.transport.count_in_beats_remaining
                             * self.transport.samples_per_beat(self.sample_rate))
                         .round()
                         .max(0.0) as u64;
                     }
+                } else {
+                    self.tempo_map.set_base(
+                        self.tempo_map.base_bpm(),
+                        u32::from(clamped_num),
+                        u32::from(clamped_den),
+                    );
+                    self.sync_instantaneous_tempo_and_meter();
                 }
-                self.transport.time_sig_num = time_sig_num.clamp(1, 16);
-                self.transport.time_sig_den = match time_sig_den {
-                    1 | 2 | 4 | 8 | 16 => time_sig_den,
-                    _ => 4,
-                };
                 self.transport.loop_enabled = loop_enabled;
                 let start = if loop_start_beat.is_finite() {
                     loop_start_beat.max(0.0)
@@ -498,13 +539,35 @@ impl RtRenderCore {
             }
             RtCommand::LiveParam(update) => {
                 self.processor.apply_live_param(&update);
-                if let LiveParamUpdate::TrackSynth { params, .. } = update {
-                    // Bounce boxed `SynthParams` back to UI thread so strings never drop on RT thread.
-                    let _ = self
-                        .receiver
-                        .reclaim_tx
-                        .push(ReclaimItem::SynthParams(params));
+                match update {
+                    LiveParamUpdate::TrackSynth { params, .. } => {
+                        // Bounce boxed `SynthParams` back to UI thread so strings never drop on RT thread.
+                        let _ = self
+                            .receiver
+                            .reclaim_tx
+                            .push(ReclaimItem::SynthParams(params));
+                    }
+                    LiveParamUpdate::TrackFx { module, .. }
+                    | LiveParamUpdate::MasterFx { module } => {
+                        // Bounce boxed FX payload back to UI thread so `String`/`Map` never drop on RT thread.
+                        let _ = self
+                            .receiver
+                            .reclaim_tx
+                            .push(ReclaimItem::FxUpdate(module));
+                    }
+                    LiveParamUpdate::TrackMixer { .. }
+                    | LiveParamUpdate::TrackAudible { .. }
+                    | LiveParamUpdate::MasterVolume(_) => {}
                 }
+            }
+            RtCommand::SetTempoMap(mut new_map) => {
+                std::mem::swap(&mut self.tempo_map, &mut *new_map);
+                let _ = self
+                    .receiver
+                    .reclaim_tx
+                    .push(ReclaimItem::TempoMap(new_map));
+                self.sync_instantaneous_tempo_and_meter();
+                self.transport.sample_pos = self.beats_to_samples(self.transport.beat_pos);
             }
         }
     }
@@ -596,13 +659,20 @@ impl RtRenderCore {
                 let sub_frames = if loop_active
                     && self.transport.beat_pos < self.transport.loop_end_beat
                 {
-                    let beats_to_end = self.transport.loop_end_beat - self.transport.beat_pos;
-                    let frames_to_end =
-                        (beats_to_end * samples_per_beat - 1e-7).ceil().max(1.0) as usize;
+                    let loop_end_sample_f = self
+                        .tempo_map
+                        .beat_to_seconds(self.transport.loop_end_beat)
+                        * f64::from(self.sample_rate);
+                    let frames_to_end = (loop_end_sample_f - (self.transport.sample_pos as f64)
+                        - 1e-7)
+                        .ceil()
+                        .max(1.0) as usize;
                     remaining.min(frames_to_end)
                 } else {
                     remaining
                 };
+
+                self.sync_instantaneous_tempo_and_meter();
 
                 let sub_l = &mut left[offset..offset + sub_frames];
                 let sub_r = &mut right[offset..offset + sub_frames];
@@ -622,9 +692,12 @@ impl RtRenderCore {
                         .process_add(sub_l, sub_r, self.sample_rate, &self.transport);
                 }
 
-                self.transport.beat_pos += (sub_frames as f64) * beats_per_sample;
                 self.transport.sample_pos =
                     self.transport.sample_pos.saturating_add(sub_frames as u64);
+                self.transport.beat_pos = self
+                    .tempo_map
+                    .sample_to_beat(self.transport.sample_pos, self.sample_rate);
+                self.sync_instantaneous_tempo_and_meter();
 
                 if loop_active && self.transport.beat_pos >= self.transport.loop_end_beat - 1e-12 {
                     let loop_len = self.transport.loop_end_beat - self.transport.loop_start_beat;
