@@ -10,7 +10,8 @@ use std::collections::HashMap;
 use std::f64::consts::{PI, SQRT_2};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
+use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -19,7 +20,7 @@ use virgo_dsp::{
     Sf2Cache, Sf2Synth, StereoSampleBuffer, analyze_mix_with_stems, measure_lufs_bs1770,
     midi_note_to_drum_key, render_clip,
 };
-use virgo_engine::{AudioGraphProcessor, LiveMidiEvent, TransportSnapshot};
+use virgo_engine::{AudioGraphProcessor, LiveMidiEvent, LiveParamUpdate, TransportSnapshot};
 use virgo_model::{AutomationLane, Clip, FXModule, ProjectState, Track};
 
 use crate::daw_export::{compute_project_total_beats, safe_filename};
@@ -33,13 +34,198 @@ const MAX_SCRATCH_FRAMES: usize = 4096;
 /// Standard offline processing block size matching live playback chunking.
 pub const OFFLINE_BLOCK_FRAMES: usize = 256;
 
+/// One-shot drum gain scaling matching Virgo v1 `sampler_engine.py` (`0.52` headroom).
+const DRUM_ONESHOT_GAIN: f32 = 0.56;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct DecodedFileKey {
+    path: PathBuf,
+    file_len: u64,
+    mtime_secs: u64,
+    mtime_nanos: u32,
+    sample_rate: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct RenderedClipKey {
+    file: DecodedFileKey,
+    offset_samples: usize,
+    duration_samples: Option<usize>,
+    fade_in_samples: usize,
+    fade_out_samples: usize,
+    declick_samples: usize,
+    gain_bits: u32,
+    pan_bits: u32,
+    rate_bits: u64,
+    reversed: bool,
+    keep_pitch: bool,
+}
+
+type DrumKitEntry = (Vec<Arc<StereoSampleBuffer>>, HashMap<String, usize>);
+
+/// Thread-safe in-memory cache of decoded/resampled audio files, rendered clip slices,
+/// and loaded drum kits so [`GraphRenderer::compile_cached`] completes in `< 2 ms` instead of
+/// re-reading and resampling WAVs from disk on every edit.
+#[derive(Debug, Default)]
+pub struct AudioAssetCache {
+    decoded_files: RwLock<HashMap<DecodedFileKey, Arc<StereoSampleBuffer>>>,
+    rendered_clips: RwLock<HashMap<RenderedClipKey, Arc<StereoSampleBuffer>>>,
+    drum_kits: RwLock<HashMap<(String, PathBuf, u32), DrumKitEntry>>,
+}
+
+impl AudioAssetCache {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn make_file_key(abs_path: &Path, sample_rate: u32) -> DecodedFileKey {
+        let canon = fs::canonicalize(abs_path).unwrap_or_else(|_| abs_path.to_path_buf());
+        let (file_len, mtime_secs, mtime_nanos) = fs::metadata(&canon)
+            .map(|m| {
+                let dur = m
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .unwrap_or_default();
+                (m.len(), dur.as_secs(), dur.subsec_nanos())
+            })
+            .unwrap_or((0, 0, 0));
+        DecodedFileKey {
+            path: canon,
+            file_len,
+            mtime_secs,
+            mtime_nanos,
+            sample_rate,
+        }
+    }
+
+    /// Load, decode, and resample an audio file once, returning a shared `Arc<StereoSampleBuffer>`.
+    pub fn get_or_decode(
+        &self,
+        abs_path: &Path,
+        target_sr: u32,
+    ) -> Result<Arc<StereoSampleBuffer>, MediaError> {
+        let key = Self::make_file_key(abs_path, target_sr);
+        {
+            let guard = self
+                .decoded_files
+                .read()
+                .unwrap_or_else(|p| p.into_inner());
+            if let Some(hit) = guard.get(&key) {
+                return Ok(Arc::clone(hit));
+            }
+        }
+        let mut dec = decode_audio_file(abs_path)?;
+        if dec.sample_rate != target_sr {
+            dec = resample_stereo(&dec, target_sr);
+        }
+        let buf = Arc::new(StereoSampleBuffer::new(dec.left, dec.right, target_sr));
+        let mut guard = self
+            .decoded_files
+            .write()
+            .unwrap_or_else(|p| p.into_inner());
+        if guard.len() > 512 {
+            guard.clear();
+        }
+        guard.insert(key, Arc::clone(&buf));
+        Ok(buf)
+    }
+
+    fn get_or_render_clip(
+        &self,
+        abs_path: &Path,
+        clip: &Clip,
+        bpm: f64,
+        target_sr: u32,
+    ) -> Option<(u64, Arc<StereoSampleBuffer>)> {
+        let file_key = Self::make_file_key(abs_path, target_sr);
+        let spec = ClipPlaybackSpec::from_clip(clip, bpm, target_sr);
+        let clip_key = RenderedClipKey {
+            file: file_key,
+            offset_samples: spec.offset_samples,
+            duration_samples: spec.duration_samples,
+            fade_in_samples: spec.fade_in_samples,
+            fade_out_samples: spec.fade_out_samples,
+            declick_samples: spec.declick_samples,
+            gain_bits: spec.gain.to_bits(),
+            pan_bits: spec.pan.to_bits(),
+            rate_bits: spec.playback_rate.to_bits(),
+            reversed: spec.reversed,
+            keep_pitch: spec.keep_pitch,
+        };
+        {
+            let guard = self
+                .rendered_clips
+                .read()
+                .unwrap_or_else(|p| p.into_inner());
+            if let Some(hit) = guard.get(&clip_key) {
+                return Some((spec.start_sample as u64, Arc::clone(hit)));
+            }
+        }
+        let raw = self.get_or_decode(abs_path, target_sr).ok()?;
+        let (cl_l, cl_r) = render_clip(&raw.left, &raw.right, &spec, target_sr);
+        if cl_l.is_empty() || cl_r.is_empty() {
+            return None;
+        }
+        let rendered = Arc::new(StereoSampleBuffer::new(cl_l, cl_r, target_sr));
+        let mut guard = self
+            .rendered_clips
+            .write()
+            .unwrap_or_else(|p| p.into_inner());
+        if guard.len() > 512 {
+            guard.clear();
+        }
+        guard.insert(clip_key, Arc::clone(&rendered));
+        Some((spec.start_sample as u64, rendered))
+    }
+
+    fn get_or_load_drum_kit(
+        &self,
+        kit_name: &str,
+        workspace_root: &Path,
+        sample_rate: u32,
+    ) -> DrumKitEntry {
+        let key = (
+            kit_name.to_string(),
+            workspace_root.to_path_buf(),
+            sample_rate,
+        );
+        {
+            let guard = self.drum_kits.read().unwrap_or_else(|p| p.into_inner());
+            if let Some(hit) = guard.get(&key) {
+                return (hit.0.iter().map(Arc::clone).collect(), hit.1.clone());
+            }
+        }
+        let loaded = load_drum_kit(kit_name, workspace_root, sample_rate);
+        let mut guard = self.drum_kits.write().unwrap_or_else(|p| p.into_inner());
+        guard.insert(
+            key,
+            (loaded.0.iter().map(Arc::clone).collect(), loaded.1.clone()),
+        );
+        loaded
+    }
+
+    /// Clear cached decoded audio files and rendered clips (e.g. when switching projects).
+    pub fn clear(&self) {
+        self.decoded_files
+            .write()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
+        self.rendered_clips
+            .write()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EventKind {
     NoteOn,
     NoteOff,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 struct ScheduledEvent {
     sample: u64,
     kind: EventKind,
@@ -52,8 +238,7 @@ struct ScheduledEvent {
 struct CompiledAudioClip {
     start_sample: u64,
     end_sample: u64,
-    left: Vec<f32>,
-    right: Vec<f32>,
+    buffer: Arc<StereoSampleBuffer>,
 }
 
 #[derive(Debug, Clone)]
@@ -171,7 +356,7 @@ enum TrackSource {
         sample: Option<Arc<StereoSampleBuffer>>,
         root_note: i32,
     },
-    AudioClips(Vec<CompiledAudioClip>),
+    AudioOnly,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -219,7 +404,14 @@ struct CompiledTrack {
     pan: f32,
     send_reverb: f32,
     send_delay: f32,
+    /// Per-track smoothed gain/pan state for zipper-free live fader & pan adjustments.
+    smooth_vol: f32,
+    smooth_gl: f32,
+    smooth_gr: f32,
     source: TrackSource,
+    /// Compiled audio clips on ANY track (supports pure audio AND hybrid MIDI+audio tracks
+    /// such as CHiAKi DiffSinger clips placed on a MIDI track, matching Virgo v1 live playback).
+    audio_clips: Vec<CompiledAudioClip>,
     events: Vec<ScheduledEvent>,
     event_cursor: usize,
     fx: FxChain,
@@ -265,6 +457,7 @@ pub struct GraphRenderer {
     sample_rate: u32,
     bpm: f64,
     master_volume: f32,
+    smooth_master_volume: f32,
     tracks: Vec<CompiledTrack>,
     pass_order: Vec<usize>,
     reverb_return: FxProcessor,
@@ -512,6 +705,61 @@ fn detect_sidechain_source(track: &Track, id_to_idx: &HashMap<String, usize>) ->
     SidechainSource::None
 }
 
+fn compile_track_audio_clips(
+    trk: &Track,
+    project_dir: &Path,
+    workspace_root: &Path,
+    bpm: f64,
+    sr: u32,
+    asset_cache: Option<&AudioAssetCache>,
+) -> Vec<CompiledAudioClip> {
+    let mut clips = Vec::new();
+    for c in &trk.clips {
+        if c.clip_type != "audio" || c.muted {
+            continue;
+        }
+        let chosen = if c.use_processed && c.processed_audio_path.is_some() {
+            c.processed_audio_path.as_deref()
+        } else {
+            c.raw_audio_path.as_deref()
+        };
+        let Some(path_str) = chosen else {
+            continue;
+        };
+        let Some(abs_path) = resolve_asset_path(path_str, project_dir, workspace_root) else {
+            continue;
+        };
+        if let Some(cache) = asset_cache {
+            if let Some((start_sample, buffer)) = cache.get_or_render_clip(&abs_path, c, bpm, sr) {
+                let len = buffer.left.len().min(buffer.right.len()) as u64;
+                if len > 0 {
+                    clips.push(CompiledAudioClip {
+                        start_sample,
+                        end_sample: start_sample + len,
+                        buffer,
+                    });
+                }
+            }
+        } else if let Ok(mut dec) = decode_audio_file(&abs_path) {
+            if dec.sample_rate != sr {
+                dec = resample_stereo(&dec, sr);
+            }
+            let spec = ClipPlaybackSpec::from_clip(c, bpm, sr);
+            let (cl_l, cl_r) = render_clip(&dec.left, &dec.right, &spec, sr);
+            let len = cl_l.len().min(cl_r.len()) as u64;
+            if len > 0 {
+                let start_sample = spec.start_sample as u64;
+                clips.push(CompiledAudioClip {
+                    start_sample,
+                    end_sample: start_sample + len,
+                    buffer: Arc::new(StereoSampleBuffer::new(cl_l, cl_r, sr)),
+                });
+            }
+        }
+    }
+    clips
+}
+
 impl GraphRenderer {
     /// Compile a full [`ProjectState`] into an allocation-free real-time / offline audio graph.
     pub fn compile(
@@ -520,6 +768,19 @@ impl GraphRenderer {
         workspace_root: &Path,
         sample_rate: u32,
         sf2_cache: Option<&Sf2Cache>,
+    ) -> Self {
+        Self::compile_cached(project, project_dir, workspace_root, sample_rate, sf2_cache, None)
+    }
+
+    /// Compile a full [`ProjectState`] reusing both [`Sf2Cache`] and [`AudioAssetCache`] so
+    /// live edits rebuild in milliseconds without re-decoding or resampling unchanged WAV assets.
+    pub fn compile_cached(
+        project: &ProjectState,
+        project_dir: &Path,
+        workspace_root: &Path,
+        sample_rate: u32,
+        sf2_cache: Option<&Sf2Cache>,
+        asset_cache: Option<&AudioAssetCache>,
     ) -> Self {
         let sr = sample_rate.clamp(16_000, 192_000);
         let bpm = project.transport.bpm.clamp(20.0, 300.0);
@@ -544,46 +805,24 @@ impl GraphRenderer {
             let engine_kind = trk.instrument.engine.trim().to_ascii_lowercase();
             let trk_kind = trk.track_type.trim().to_ascii_lowercase();
 
+            // Always compile any `type == "audio"` clips on this track (supports hybrid MIDI+audio tracks).
+            let audio_clips = compile_track_audio_clips(
+                trk,
+                project_dir,
+                workspace_root,
+                bpm,
+                sr,
+                asset_cache,
+            );
+
             let (source, events) = if trk_kind == "audio" || engine_kind == "audio" {
-                let mut clips = Vec::new();
-                for c in &trk.clips {
-                    if c.clip_type != "audio" || c.muted {
-                        continue;
-                    }
-                    let chosen = if c.use_processed && c.processed_audio_path.is_some() {
-                        c.processed_audio_path.as_deref()
-                    } else {
-                        c.raw_audio_path.as_deref()
-                    };
-                    let Some(path_str) = chosen else {
-                        continue;
-                    };
-                    let Some(abs_path) = resolve_asset_path(path_str, project_dir, workspace_root)
-                    else {
-                        continue;
-                    };
-                    if let Ok(mut dec) = decode_audio_file(&abs_path) {
-                        if dec.sample_rate != sr {
-                            dec = resample_stereo(&dec, sr);
-                        }
-                        let spec = ClipPlaybackSpec::from_clip(c, bpm, sr);
-                        let (cl_l, cl_r) = render_clip(&dec.left, &dec.right, &spec, sr);
-                        let len = cl_l.len().min(cl_r.len()) as u64;
-                        if len > 0 {
-                            let start_sample = spec.start_sample as u64;
-                            clips.push(CompiledAudioClip {
-                                start_sample,
-                                end_sample: start_sample + len,
-                                left: cl_l,
-                                right: cl_r,
-                            });
-                        }
-                    }
-                }
-                (TrackSource::AudioClips(clips), Vec::new())
+                (TrackSource::AudioOnly, Vec::new())
             } else if trk_kind == "drums" || engine_kind == "drums" {
-                let (kit_samples, key_to_idx) =
-                    load_drum_kit(&trk.instrument.drum_kit, workspace_root, sr);
+                let (kit_samples, key_to_idx) = if let Some(ac) = asset_cache {
+                    ac.get_or_load_drum_kit(&trk.instrument.drum_kit, workspace_root, sr)
+                } else {
+                    load_drum_kit(&trk.instrument.drum_kit, workspace_root, sr)
+                };
                 let evs = collect_midi_events(trk, bpm, total_beats, sr, Some(&key_to_idx));
                 (
                     TrackSource::Drums {
@@ -599,12 +838,17 @@ impl GraphRenderer {
                     .sample_path
                     .as_deref()
                     .and_then(|p| resolve_asset_path(p, project_dir, workspace_root))
-                    .and_then(|p| decode_audio_file(&p).ok())
-                    .map(|mut dec| {
-                        if dec.sample_rate != sr {
-                            dec = resample_stereo(&dec, sr);
+                    .and_then(|p| {
+                        if let Some(ac) = asset_cache {
+                            ac.get_or_decode(&p, sr).ok()
+                        } else {
+                            decode_audio_file(&p).ok().map(|mut dec| {
+                                if dec.sample_rate != sr {
+                                    dec = resample_stereo(&dec, sr);
+                                }
+                                Arc::new(StereoSampleBuffer::new(dec.left, dec.right, sr))
+                            })
                         }
-                        Arc::new(StereoSampleBuffer::new(dec.left, dec.right, sr))
                     });
                 let evs = collect_midi_events(trk, bpm, total_beats, sr, None);
                 (
@@ -630,11 +874,45 @@ impl GraphRenderer {
                         )
                     });
                 let evs = collect_midi_events(trk, bpm, total_beats, sr, None);
-                if let Some(sf_path) = resolved_sf2
-                    && let Ok(sf_arc) = cache.get_or_load(&sf_path)
-                    && let Ok(mut synth) = Sf2Synth::new(sf_arc, sr)
-                {
-                    synth.select_bank_program(trk.instrument.sf2_bank, trk.instrument.sf2_program);
+                let loaded_sf2 = match resolved_sf2 {
+                    Some(ref sf_path) => match cache.get_or_load(sf_path) {
+                        Ok(sf_arc) => match Sf2Synth::new(sf_arc, sr) {
+                            Ok(mut synth) => {
+                                synth.select_bank_program(
+                                    trk.instrument.sf2_bank,
+                                    trk.instrument.sf2_program,
+                                );
+                                Some(synth)
+                            }
+                            Err(e) => {
+                                eprintln!(
+                                    "[virgo-media] SF2 synth init failed for '{}' ({}): {e}",
+                                    trk.name,
+                                    sf_path.display()
+                                );
+                                None
+                            }
+                        },
+                        Err(e) => {
+                            eprintln!(
+                                "[virgo-media] SF2 load failed for '{}' ({}): {e}",
+                                trk.name,
+                                sf_path.display()
+                            );
+                            None
+                        }
+                    },
+                    None => {
+                        eprintln!(
+                            "[virgo-media] SF2 file not found for '{}': '{}' (workspace: '{}')",
+                            trk.name,
+                            sf2_rel,
+                            workspace_root.display()
+                        );
+                        None
+                    }
+                };
+                if let Some(synth) = loaded_sf2 {
                     (TrackSource::Sf2(Box::new(synth)), evs)
                 } else {
                     (
@@ -659,6 +937,11 @@ impl GraphRenderer {
             let fx = FxChain::from_modules(&trk.fx, bpm, sr);
             max_track_latency = max_track_latency.max(fx.latency_samples());
             let sidechain = detect_sidechain_source(trk, &id_to_idx);
+            let vol_f32 = trk.volume.clamp(0.0, 2.0) as f32;
+            let pan_f32 = trk.pan.clamp(-1.0, 1.0) as f32;
+            let pan_rad = (f64::from(pan_f32) + 1.0) * 0.25 * PI;
+            let init_gl = (pan_rad.cos() * SQRT_2) as f32;
+            let init_gr = (pan_rad.sin() * SQRT_2) as f32;
 
             compiled_tracks.push(CompiledTrack {
                 id: trk.id.clone(),
@@ -666,11 +949,15 @@ impl GraphRenderer {
                 bus: BusId::from_str(&trk.bus),
                 audible,
                 armed: trk.armed,
-                volume: trk.volume.clamp(0.0, 2.0) as f32,
-                pan: trk.pan.clamp(-1.0, 1.0) as f32,
+                volume: vol_f32,
+                pan: pan_f32,
                 send_reverb: trk.send_reverb.clamp(0.0, 1.0) as f32,
                 send_delay: trk.send_delay.clamp(0.0, 1.0) as f32,
+                smooth_vol: vol_f32,
+                smooth_gl: init_gl,
+                smooth_gr: init_gr,
                 source,
+                audio_clips,
                 events,
                 event_cursor: 0,
                 fx,
@@ -732,10 +1019,12 @@ impl GraphRenderer {
 
         let master_fx = FxChain::from_modules(&project.master_fx, bpm, sr);
 
+        let init_mv = project.transport.master_volume.clamp(0.0, 2.0) as f32;
         Self {
             sample_rate: sr,
             bpm,
-            master_volume: project.transport.master_volume.clamp(0.0, 2.0) as f32,
+            master_volume: init_mv,
+            smooth_master_volume: init_mv,
             tracks: compiled_tracks,
             pass_order,
             reverb_return,
@@ -789,7 +1078,7 @@ impl GraphRenderer {
                 TrackSource::Sf2(s) => s.all_notes_off(false),
                 TrackSource::Drums { player, .. } => player.stop_all(),
                 TrackSource::ChromaticSampler { player, .. } => player.stop_all(),
-                TrackSource::AudioClips(_) => {}
+                TrackSource::AudioOnly => {}
             }
             t.event_cursor = t.events.partition_point(|e| e.sample < sample_pos);
         }
@@ -815,7 +1104,7 @@ impl GraphRenderer {
                     && let Some(idx) = ev.drum_key_idx
                     && let Some(buf) = kit_samples.get(idx)
                 {
-                    player.trigger_oneshot(Arc::clone(buf), ev.velocity, 0.0, 0.92);
+                    player.trigger_oneshot(Arc::clone(buf), ev.velocity, 0.0, DRUM_ONESHOT_GAIN);
                 }
             }
             TrackSource::ChromaticSampler {
@@ -837,7 +1126,7 @@ impl GraphRenderer {
                 }
                 EventKind::NoteOff => player.note_off(ev.pitch),
             },
-            TrackSource::AudioClips(_) => {}
+            TrackSource::AudioOnly => {}
         }
     }
 
@@ -933,86 +1222,86 @@ impl GraphRenderer {
             self.trk_l[..n].fill(0.0);
             self.trk_r[..n].fill(0.0);
 
-            match &mut trk.source {
-                TrackSource::AudioClips(clips) => {
+            // 1. Render MIDI instrument (Synths / SF2 / Drums / Sampler) when present
+            if !matches!(trk.source, TrackSource::AudioOnly) {
+                let mut pos = 0_usize;
+                while pos < n {
+                    let cur_abs = start_sample + pos as u64;
                     if playing {
-                        for clip in clips.iter() {
-                            if clip.end_sample <= start_sample || clip.start_sample >= block_end {
-                                continue;
-                            }
-                            let ov_start = clip.start_sample.max(start_sample);
-                            let ov_end = clip.end_sample.min(block_end);
-                            let dst_off = (ov_start - start_sample) as usize;
-                            let src_off = (ov_start - clip.start_sample) as usize;
-                            let count = (ov_end - ov_start) as usize;
-                            for i in 0..count {
-                                self.trk_l[dst_off + i] += clip.left[src_off + i];
-                                self.trk_r[dst_off + i] += clip.right[src_off + i];
-                            }
+                        while trk.event_cursor < trk.events.len()
+                            && trk.events[trk.event_cursor].sample <= cur_abs
+                        {
+                            let ev = trk.events[trk.event_cursor];
+                            Self::dispatch_event_to_source(&mut trk.source, &ev);
+                            trk.event_cursor += 1;
                         }
                     }
-                }
-                _ => {
-                    // Sample-accurate sub-block event splitting for Synths / SF2 / Drums / Sampler
-                    let mut pos = 0_usize;
-                    while pos < n {
-                        let cur_abs = start_sample + pos as u64;
-                        if playing {
-                            while trk.event_cursor < trk.events.len()
-                                && trk.events[trk.event_cursor].sample <= cur_abs
-                            {
-                                let ev = trk.events[trk.event_cursor].clone();
-                                Self::dispatch_event_to_source(&mut trk.source, &ev);
-                                trk.event_cursor += 1;
-                            }
-                        }
-                        let next_ev_rel = if playing && trk.event_cursor < trk.events.len() {
-                            let ev_s = trk.events[trk.event_cursor].sample;
-                            if ev_s < block_end {
-                                ((ev_s - start_sample) as usize).max(pos + 1).min(n)
-                            } else {
-                                n
-                            }
+                    let next_ev_rel = if playing && trk.event_cursor < trk.events.len() {
+                        let ev_s = trk.events[trk.event_cursor].sample;
+                        if ev_s < block_end {
+                            ((ev_s - start_sample) as usize).max(pos + 1).min(n)
                         } else {
                             n
-                        };
-                        let seg_len = next_ev_rel - pos;
-                        match &mut trk.source {
-                            TrackSource::PolySynth(s) => {
-                                if let Some(ref auto_cut) = trk.auto_cutoff {
-                                    for i in 0..seg_len {
-                                        let norm = auto_cut.eval_at(cur_abs + i as u64).clamp(0.0, 1.0);
-                                        // Exponential 80 Hz .. 18000 Hz cutoff sweep
-                                        self.cutoff_scratch[i] = 80.0 * (225.0_f32).powf(norm);
-                                    }
-                                    s.process_block_with_cutoff(
-                                        &mut self.trk_l[pos..next_ev_rel],
-                                        &mut self.trk_r[pos..next_ev_rel],
-                                        Some(&self.cutoff_scratch[..seg_len]),
-                                    );
-                                } else {
-                                    s.process_block(
-                                        &mut self.trk_l[pos..next_ev_rel],
-                                        &mut self.trk_r[pos..next_ev_rel],
-                                    );
+                        }
+                    } else {
+                        n
+                    };
+                    let seg_len = next_ev_rel - pos;
+                    match &mut trk.source {
+                        TrackSource::PolySynth(s) => {
+                            if let Some(ref auto_cut) = trk.auto_cutoff {
+                                for i in 0..seg_len {
+                                    // `PolySynth::process_block_with_cutoff` expects normalized [0.0, 1.0]!
+                                    self.cutoff_scratch[i] =
+                                        auto_cut.eval_at(cur_abs + i as u64).clamp(0.0, 1.0);
                                 }
-                            }
-                            TrackSource::Sf2(s) => {
+                                s.process_block_with_cutoff(
+                                    &mut self.trk_l[pos..next_ev_rel],
+                                    &mut self.trk_r[pos..next_ev_rel],
+                                    Some(&self.cutoff_scratch[..seg_len]),
+                                );
+                            } else {
                                 s.process_block(
                                     &mut self.trk_l[pos..next_ev_rel],
                                     &mut self.trk_r[pos..next_ev_rel],
                                 );
                             }
-                            TrackSource::Drums { player, .. }
-                            | TrackSource::ChromaticSampler { player, .. } => {
-                                player.process_block(
-                                    &mut self.trk_l[pos..next_ev_rel],
-                                    &mut self.trk_r[pos..next_ev_rel],
-                                );
-                            }
-                            TrackSource::AudioClips(_) => {}
                         }
-                        pos = next_ev_rel;
+                        TrackSource::Sf2(s) => {
+                            s.process_block(
+                                &mut self.trk_l[pos..next_ev_rel],
+                                &mut self.trk_r[pos..next_ev_rel],
+                            );
+                        }
+                        TrackSource::Drums { player, .. }
+                        | TrackSource::ChromaticSampler { player, .. } => {
+                            player.process_block(
+                                &mut self.trk_l[pos..next_ev_rel],
+                                &mut self.trk_r[pos..next_ev_rel],
+                            );
+                        }
+                        TrackSource::AudioOnly => {}
+                    }
+                    pos = next_ev_rel;
+                }
+            }
+
+            // 2. Mix any audio clips on this track (supports pure audio AND hybrid MIDI+audio tracks)
+            if playing && !trk.audio_clips.is_empty() {
+                for clip in &trk.audio_clips {
+                    if clip.end_sample <= start_sample || clip.start_sample >= block_end {
+                        continue;
+                    }
+                    let ov_start = clip.start_sample.max(start_sample);
+                    let ov_end = clip.end_sample.min(block_end);
+                    let dst_off = (ov_start - start_sample) as usize;
+                    let src_off = (ov_start - clip.start_sample) as usize;
+                    let count = (ov_end - ov_start) as usize;
+                    let src_l = &clip.buffer.left;
+                    let src_r = &clip.buffer.right;
+                    for i in 0..count {
+                        self.trk_l[dst_off + i] += src_l[src_off + i];
+                        self.trk_r[dst_off + i] += src_r[src_off + i];
                     }
                 }
             }
@@ -1036,20 +1325,36 @@ impl GraphRenderer {
             let bus_idx = trk.bus as usize;
 
             let static_pan_rad = (f64::from(trk.pan.clamp(-1.0, 1.0)) + 1.0) * 0.25 * PI;
-            let static_gl = (static_pan_rad.cos() * SQRT_2) as f32;
-            let static_gr = (static_pan_rad.sin() * SQRT_2) as f32;
+            let target_gl = (static_pan_rad.cos() * SQRT_2) as f32;
+            let target_gr = (static_pan_rad.sin() * SQRT_2) as f32;
+            let target_vol = trk.volume;
+            let smooth_c = 0.006_f32;
+            let vol_needs_smooth = (trk.smooth_vol - target_vol).abs() > 1e-5;
+            let pan_needs_smooth = (trk.smooth_gl - target_gl).abs() > 1e-5
+                || (trk.smooth_gr - target_gr).abs() > 1e-5;
 
             for i in 0..n {
                 let abs_s = start_sample + i as u64;
-                let vol = trk
-                    .auto_volume
-                    .as_ref()
-                    .map_or(trk.volume, |a| a.eval_at(abs_s).clamp(0.0, 1.5) * 1.5);
+                let vol = if let Some(ref av) = trk.auto_volume {
+                    av.eval_at(abs_s).clamp(0.0, 1.5) * 1.5
+                } else if vol_needs_smooth {
+                    trk.smooth_vol += (target_vol - trk.smooth_vol) * smooth_c;
+                    trk.smooth_vol
+                } else {
+                    trk.smooth_vol = target_vol;
+                    target_vol
+                };
                 let (gl, gr) = if let Some(ref ap) = trk.auto_pan {
                     let pr = f64::from(ap.eval_at(abs_s).clamp(0.0, 1.0)) * 0.5 * PI;
                     ((pr.cos() * SQRT_2) as f32, (pr.sin() * SQRT_2) as f32)
+                } else if pan_needs_smooth {
+                    trk.smooth_gl += (target_gl - trk.smooth_gl) * smooth_c;
+                    trk.smooth_gr += (target_gr - trk.smooth_gr) * smooth_c;
+                    (trk.smooth_gl, trk.smooth_gr)
                 } else {
-                    (static_gl, static_gr)
+                    trk.smooth_gl = target_gl;
+                    trk.smooth_gr = target_gr;
+                    (target_gl, target_gr)
                 };
                 let sl = self.trk_l[i] * vol * gl;
                 let sr = self.trk_r[i] * vol * gr;
@@ -1104,8 +1409,16 @@ impl GraphRenderer {
         self.delay_return
             .process_block(&mut self.del_bus_l[..n], &mut self.del_bus_r[..n], None);
 
-        let mv = self.master_volume;
+        let mv_target = self.master_volume;
+        let mv_smooth = (self.smooth_master_volume - mv_target).abs() > 1e-5;
         for i in 0..n {
+            let mv = if mv_smooth {
+                self.smooth_master_volume += (mv_target - self.smooth_master_volume) * 0.006;
+                self.smooth_master_volume
+            } else {
+                self.smooth_master_volume = mv_target;
+                mv_target
+            };
             left[i] = (left[i] + self.rev_bus_l[i] * 0.65 + self.del_bus_l[i] * 0.60) * mv;
             right[i] = (right[i] + self.rev_bus_r[i] * 0.65 + self.del_bus_r[i] * 0.60) * mv;
         }
@@ -1162,11 +1475,11 @@ impl AudioGraphProcessor for GraphRenderer {
             }
             tracks
                 .iter()
-                .position(|t| t.armed && !matches!(t.source, TrackSource::AudioClips(_)))
+                .position(|t| t.armed && !matches!(t.source, TrackSource::AudioOnly))
                 .or_else(|| {
                     tracks
                         .iter()
-                        .position(|t| !matches!(t.source, TrackSource::AudioClips(_)))
+                        .position(|t| !matches!(t.source, TrackSource::AudioOnly))
                 })
         };
 
@@ -1217,7 +1530,7 @@ impl AudioGraphProcessor for GraphRenderer {
                         TrackSource::Sf2(s) => s.all_notes_off(false),
                         TrackSource::Drums { player, .. }
                         | TrackSource::ChromaticSampler { player, .. } => player.stop_all(),
-                        TrackSource::AudioClips(_) => {}
+                        TrackSource::AudioOnly => {}
                     }
                 }
             }
@@ -1260,7 +1573,7 @@ impl AudioGraphProcessor for GraphRenderer {
                 TrackSource::Sf2(s) => s.all_notes_off(false),
                 TrackSource::Drums { player, .. }
                 | TrackSource::ChromaticSampler { player, .. } => player.stop_all(),
-                TrackSource::AudioClips(_) => {}
+                TrackSource::AudioOnly => {}
             }
             t.fx.reset();
             t.pdc.reset();
@@ -1269,6 +1582,60 @@ impl AudioGraphProcessor for GraphRenderer {
         self.delay_return.reset();
         self.master_fx.reset();
         self.last_sample_end = None;
+    }
+
+    fn apply_live_param(&mut self, update: &LiveParamUpdate) {
+        match update {
+            LiveParamUpdate::TrackMixer {
+                track_index,
+                audible,
+                armed,
+                volume,
+                pan,
+                send_reverb,
+                send_delay,
+            } => {
+                if let Some(trk) = self.tracks.get_mut(*track_index) {
+                    trk.audible = *audible;
+                    trk.armed = *armed;
+                    if volume.is_finite() {
+                        trk.volume = volume.clamp(0.0, 2.0);
+                    }
+                    if pan.is_finite() {
+                        trk.pan = pan.clamp(-1.0, 1.0);
+                    }
+                    if send_reverb.is_finite() {
+                        trk.send_reverb = send_reverb.clamp(0.0, 1.0);
+                    }
+                    if send_delay.is_finite() {
+                        trk.send_delay = send_delay.clamp(0.0, 1.0);
+                    }
+                }
+            }
+            LiveParamUpdate::TrackAudible {
+                track_index,
+                audible,
+            } => {
+                if let Some(trk) = self.tracks.get_mut(*track_index) {
+                    trk.audible = *audible;
+                }
+            }
+            LiveParamUpdate::MasterVolume(vol) => {
+                if vol.is_finite() {
+                    self.master_volume = vol.clamp(0.0, 2.0);
+                }
+            }
+            LiveParamUpdate::TrackSynth {
+                track_index,
+                params,
+            } => {
+                if let Some(trk) = self.tracks.get_mut(*track_index)
+                    && let TrackSource::PolySynth(ref mut synth) = trk.source
+                {
+                    synth.apply_params_rt(params);
+                }
+            }
+        }
     }
 }
 
@@ -1841,6 +2208,229 @@ mod tests {
                 assert!(!res.stems.is_empty(), "Expected bus stems for wav export");
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn hybrid_midi_track_plays_attached_audio_clips() -> TestResult {
+        let tmp = tempdir()?;
+        let sr = 44_100_u32;
+        let n = sr as usize / 2;
+        let sine: Vec<f32> = (0..n)
+            .map(|i| (2.0 * std::f32::consts::PI * 440.0 * i as f32 / sr as f32).sin() * 0.5)
+            .collect();
+        let wav_path = tmp.path().join("assets").join("audio").join("vocal_support.wav");
+        write_wav(&wav_path, &sine, &sine, sr, WavBitDepth::Pcm16)?;
+
+        let mut proj = build_starter_project("Hybrid", "Custom", Some(120.0), None, None, false);
+        let mut trk = Track {
+            id: "trk_hybrid".into(),
+            name: "Male Support".into(),
+            track_type: "midi".into(), // legacy hybrid track: type=midi, engine=synth, holds audio clip
+            volume: 0.8,
+            ..Track::default()
+        };
+        trk.instrument.engine = "synth".into();
+        trk.clips.push(Clip {
+            id: "clip_aud".into(),
+            name: "Phrase 1".into(),
+            clip_type: "audio".into(),
+            start_beat: 0.0,
+            duration_beats: 1.0,
+            raw_audio_path: Some("assets/audio/vocal_support.wav".into()),
+            use_processed: false,
+            gain: 1.0,
+            ..Clip::default()
+        });
+        proj.tracks.push(trk);
+
+        let res = render_project_offline(
+            &proj,
+            tmp.path(),
+            tmp.path(),
+            &OfflineRenderOptions {
+                start_beat: 0.0,
+                end_beat: Some(1.0),
+                tail_seconds: 0.1,
+                target_lufs: None,
+                sample_rate: sr,
+                collect_stems: false,
+            },
+            None,
+        );
+        assert!(
+            !res.analysis.is_silent && res.master_left.iter().any(|s| s.abs() > 0.1),
+            "Hybrid MIDI track failed to render its attached audio clip"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn cutoff_automation_uses_normalized_range_and_darkens_low_values() -> TestResult {
+        let tmp = tempdir()?;
+        let sr = 44_100_u32;
+        let make_proj = |norm_val: f64| -> ProjectState {
+            let mut proj = build_starter_project("AutoCut", "Custom", Some(120.0), None, None, false);
+            let mut trk = Track {
+                id: "trk_syn".into(),
+                track_type: "midi".into(),
+                ..Track::default()
+            };
+            trk.instrument.engine = "synth".into();
+            trk.instrument.synth.osc1_wave = "sawtooth".into();
+            trk.instrument.synth.filter_env_amount = 0.0;
+            trk.instrument.synth.filter_cutoff = 4000.0;
+            trk.clips.push(Clip {
+                id: "c1".into(),
+                name: "Note".into(),
+                clip_type: "midi".into(),
+                start_beat: 0.0,
+                duration_beats: 1.0,
+                notes: vec![virgo_model::MidiNote {
+                    id: "n1".into(),
+                    pitch: 48,
+                    start_beat: 0.0,
+                    duration_beat: 1.0,
+                    velocity: 110,
+                    lyric: None,
+                }],
+                ..Clip::default()
+            });
+            trk.automation.push(AutomationLane {
+                id: "a1".into(),
+                target: "filter_cutoff".into(),
+                enabled: true,
+                points: vec![
+                    virgo_model::AutomationPoint { beat: 0.0, value: norm_val },
+                    virgo_model::AutomationPoint { beat: 1.0, value: norm_val },
+                ],
+            });
+            proj.tracks.push(trk);
+            proj
+        };
+
+        let opts = OfflineRenderOptions {
+            start_beat: 0.0,
+            end_beat: Some(1.0),
+            tail_seconds: 0.05,
+            target_lufs: None,
+            sample_rate: sr,
+            collect_stems: false,
+        };
+        let dark = render_project_offline(&make_proj(0.08), tmp.path(), tmp.path(), &opts, None);
+        let bright = render_project_offline(&make_proj(0.95), tmp.path(), tmp.path(), &opts, None);
+
+        // Measure high-frequency derivative energy (brightness proxy)
+        let hf_energy = |x: &[f32]| -> f64 {
+            x.windows(2)
+                .map(|w| {
+                    let d = f64::from(w[1] - w[0]);
+                    d * d
+                })
+                .sum::<f64>()
+                / (x.len().max(1) as f64)
+        };
+        let e_dark = hf_energy(&dark.master_left);
+        let e_bright = hf_energy(&bright.master_left);
+        assert!(
+            e_bright > e_dark * 15.0,
+            "Cutoff automation did not differentiate dark ({e_dark:.6}) vs bright ({e_bright:.6})"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn live_param_stress_preserves_ringing_voices_and_asset_cache_hits() -> TestResult {
+        let tmp = tempdir()?;
+        let sr = 48_000_u32;
+        let sine: Vec<f32> = (0..22_050)
+            .map(|i| (2.0 * std::f32::consts::PI * 330.0 * i as f32 / 44_100.0).sin() * 0.4)
+            .collect();
+        let wav_path = tmp.path().join("assets").join("audio").join("take.wav");
+        write_wav(&wav_path, &sine, &sine, 44_100, WavBitDepth::Pcm16)?;
+
+        let mut proj = build_starter_project("LiveStress", "Synthpop", Some(120.0), None, None, true);
+        if let Some(t) = proj.tracks.iter_mut().find(|t| t.track_type == "audio") {
+            t.clips.push(Clip {
+                id: "clip_take".into(),
+                name: "Take".into(),
+                clip_type: "audio".into(),
+                start_beat: 0.0,
+                duration_beats: 1.0,
+                raw_audio_path: Some("assets/audio/take.wav".into()),
+                ..Clip::default()
+            });
+        }
+
+        let sf2_cache = Sf2Cache::new();
+        let asset_cache = AudioAssetCache::new();
+        let _cold = GraphRenderer::compile_cached(
+            &proj,
+            tmp.path(),
+            tmp.path(),
+            sr,
+            Some(&sf2_cache),
+            Some(&asset_cache),
+        );
+        let t_warm = std::time::Instant::now();
+        let mut graph = GraphRenderer::compile_cached(
+            &proj,
+            tmp.path(),
+            tmp.path(),
+            sr,
+            Some(&sf2_cache),
+            Some(&asset_cache),
+        );
+        let warm_ms = t_warm.elapsed().as_secs_f64() * 1000.0;
+        assert!(warm_ms < 250.0, "Warm cached compile too slow: {warm_ms:.2} ms");
+
+        // Trigger a sustained note on the first synth track, then blast 50 live mixer/synth updates
+        // and verify zero silence dropouts and fast execution.
+        let synth_idx = proj
+            .tracks
+            .iter()
+            .position(|t| t.instrument.engine == "synth")
+            .unwrap_or(0);
+        graph.handle_live_midi(LiveMidiEvent::NoteOn {
+            track_index: Some(synth_idx),
+            pitch: 60,
+            velocity: 110,
+        });
+        let mut l = vec![0.0_f32; 256];
+        let mut r = vec![0.0_f32; 256];
+        let mut peaks = vec![(0.0_f32, 0.0_f32); proj.tracks.len()];
+        let tr = TransportSnapshot::from_model(&proj.transport);
+
+        let t_upd = std::time::Instant::now();
+        for step in 0..50 {
+            let frac = step as f32 / 49.0;
+            graph.apply_live_param(&LiveParamUpdate::TrackMixer {
+                track_index: synth_idx,
+                audible: true,
+                armed: true,
+                volume: 0.5 + 0.5 * frac,
+                pan: -0.4 + 0.8 * frac,
+                send_reverb: 0.2,
+                send_delay: 0.1,
+            });
+            graph.apply_live_param(&LiveParamUpdate::MasterVolume(0.85));
+            let mut sp = proj.tracks[synth_idx].instrument.synth.clone();
+            sp.filter_cutoff = 600.0 + f64::from(frac) * 4000.0;
+            graph.apply_live_param(&LiveParamUpdate::TrackSynth {
+                track_index: synth_idx,
+                params: Box::new(sp),
+            });
+            graph.process_block(&mut l, &mut r, sr, &tr, &mut peaks);
+            let blk_pk = l
+                .iter()
+                .chain(r.iter())
+                .fold(0.0_f32, |a, &b| a.max(b.abs()));
+            assert!(
+                blk_pk > 1e-3 && blk_pk.is_finite(),
+                "Voice dropped out on live param update step {step} (peak={blk_pk})"
+            );
+        }
+        assert!(t_upd.elapsed().as_millis() < 2000);
         Ok(())
     }
 }

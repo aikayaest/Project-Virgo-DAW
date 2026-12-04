@@ -163,9 +163,22 @@ fn format_problems_txt(problems: &[ProjectProblem]) -> String {
     out
 }
 
+/// Skip atomic temp-create + fsync + rename when an existing file already contains identical bytes.
+fn write_atomic_if_changed(path: &Path, bytes: &[u8]) -> Result<(), LayoutError> {
+    if let Ok(meta) = fs::metadata(path)
+        && meta.len() == bytes.len() as u64
+        && let Ok(existing) = fs::read(path)
+        && existing == bytes
+    {
+        return Ok(());
+    }
+    write_atomic(path, bytes)?;
+    Ok(())
+}
+
 pub fn write_problems_txt(project_dir: &Path, problems: &[ProjectProblem]) -> Result<(), LayoutError> {
     let content = format_problems_txt(problems);
-    write_atomic(&project_dir.join("problems.txt"), content.as_bytes())?;
+    write_atomic_if_changed(&project_dir.join("problems.txt"), content.as_bytes())?;
     Ok(())
 }
 
@@ -235,7 +248,7 @@ pub fn write_split_project(project_dir: &Path, project: &ProjectState) -> Result
                         message: e.to_string(),
                     }
                 })?;
-                write_atomic(&wf_dir.join(&fname), &wf_bytes)?;
+                write_atomic_if_changed(&wf_dir.join(&fname), &wf_bytes)?;
             }
 
             let mut slim_clip = clip.clone();
@@ -246,7 +259,7 @@ pub fn write_split_project(project_dir: &Path, project: &ProjectState) -> Result
                     message: e.to_string(),
                 }
             })?;
-            write_atomic(&clips_dir.join(&fname), &clip_bytes)?;
+            write_atomic_if_changed(&clips_dir.join(&fname), &clip_bytes)?;
             live_clip_files.insert(fname);
         }
 
@@ -258,7 +271,7 @@ pub fn write_split_project(project_dir: &Path, project: &ProjectState) -> Result
                 file: format!("automation/{fname}"),
                 message: e.to_string(),
             })?;
-            write_atomic(&auto_dir.join(&fname), &lane_bytes)?;
+            write_atomic_if_changed(&auto_dir.join(&fname), &lane_bytes)?;
             live_auto_files.insert(fname);
         }
 
@@ -288,7 +301,7 @@ pub fn write_split_project(project_dir: &Path, project: &ProjectState) -> Result
             file: format!("tracks/{tf_name}"),
             message: e.to_string(),
         })?;
-        write_atomic(&tracks_dir.join(&tf_name), &tf_bytes)?;
+        write_atomic_if_changed(&tracks_dir.join(&tf_name), &tf_bytes)?;
         live_track_files.insert(tf_name);
     }
 
@@ -313,14 +326,14 @@ pub fn write_split_project(project_dir: &Path, project: &ProjectState) -> Result
         file: "project.json".into(),
         message: e.to_string(),
     })?;
-    write_atomic(&project_dir.join("project.json"), &manifest_bytes)?;
+    write_atomic_if_changed(&project_dir.join("project.json"), &manifest_bytes)?;
 
     // Remove stale orphaned JSON files for deleted tracks/clips/automation.
     prune_orphans(&tracks_dir, &live_track_files);
     prune_orphans(&clips_dir, &live_clip_files);
     prune_orphans(&auto_dir, &live_auto_files);
 
-    write_atomic(
+    write_atomic_if_changed(
         &project_dir.join("AGENTS.md"),
         render_project_agents_md(project).as_bytes(),
     )?;

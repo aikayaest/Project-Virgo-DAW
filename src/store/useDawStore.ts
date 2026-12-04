@@ -182,6 +182,75 @@ interface DawStore {
 
 let toastCounter = 0;
 let listenersBound = false;
+let latestSyncedRevision = -1;
+
+// Coalescing 25 ms trailing-edge IPC queues for high-frequency slider/knob drags.
+// Prevents IPC flooding AND keeps dragged faders/knobs from snapping back on stale echoes.
+const pendingMixer = new Map<string, Record<string, any>>();
+const mixerTimers = new Map<string, number>();
+let inFlightMixer = new Set<string>();
+
+const pendingSynth = new Map<string, Record<string, any>>();
+const synthTimers = new Map<string, number>();
+let inFlightSynth = new Set<string>();
+
+let pendingTransport: Record<string, any> | null = null;
+let transportTimer: number | null = null;
+let inFlightTransport = false;
+
+function overlayPendingLocalParams(incoming: ProjectState, current: ProjectState | null): ProjectState {
+  if (!current) return incoming;
+  const hasMixer = pendingMixer.size > 0 || inFlightMixer.size > 0;
+  const hasSynth = pendingSynth.size > 0 || inFlightSynth.size > 0;
+  const hasTrans = pendingTransport !== null || inFlightTransport;
+  if (!hasMixer && !hasSynth && !hasTrans) return incoming;
+
+  const curById = new Map(current.tracks.map((t) => [t.id, t]));
+  const nextTracks = hasMixer || hasSynth
+    ? incoming.tracks.map((t) => {
+        const cur = curById.get(t.id);
+        if (!cur) return t;
+        let patched = t;
+        if (pendingMixer.has(t.id) || inFlightMixer.has(t.id)) {
+          const pend = pendingMixer.get(t.id) || {};
+          patched = {
+            ...patched,
+            volume: cur.volume,
+            pan: cur.pan,
+            send_reverb: cur.send_reverb,
+            send_delay: cur.send_delay,
+            ...pend,
+          };
+        }
+        if (pendingSynth.has(t.id) || inFlightSynth.has(t.id)) {
+          const pend = pendingSynth.get(t.id) || {};
+          patched = {
+            ...patched,
+            instrument: {
+              ...patched.instrument,
+              synth: { ...cur.instrument.synth, ...pend },
+            },
+          };
+        }
+        return patched;
+      })
+    : incoming.tracks;
+
+  const nextTransport = hasTrans
+    ? {
+        ...incoming.transport,
+        bpm: current.transport.bpm,
+        master_volume: current.transport.master_volume,
+        ...(pendingTransport || {}),
+      }
+    : incoming.transport;
+
+  return {
+    ...incoming,
+    transport: nextTransport,
+    tracks: nextTracks,
+  };
+}
 
 export const useDawStore = create<DawStore>((set, get) => ({
   project: null,
@@ -282,8 +351,19 @@ export const useDawStore = create<DawStore>((set, get) => ({
       listenersBound = true;
       virgoBridge.onStateSync((msg) => {
         if (!msg?.project) return;
-        const incoming = msg.project;
+        const rev = typeof msg.revision === 'number' ? msg.revision : msg.project.version ?? 0;
+        // Drop strictly older out-of-order UI echoes (always accept project switches, mcp, or watcher).
         const prevProj = get().project;
+        const sameProject = prevProj && prevProj.id === msg.project.id;
+        if (sameProject && msg.source === 'ui' && rev < latestSyncedRevision) {
+          return;
+        }
+        latestSyncedRevision = rev;
+
+        const incoming =
+          sameProject && msg.source === 'ui'
+            ? overlayPendingLocalParams(msg.project, prevProj)
+            : msg.project;
         const prevSel = get().selectedTrackId;
         const stillExists = incoming.tracks.some((t) => t.id === prevSel);
         const nextTrackId = stillExists ? prevSel : incoming.tracks[0]?.id || null;
@@ -532,12 +612,14 @@ export const useDawStore = create<DawStore>((set, get) => ({
   },
 
   stop: () => {
-    if (virgoBridge.isDesktop()) {
-      void virgoBridge.audioStop().catch(() => {});
-    }
-    audioEngine.stop();
     const proj = get().project;
     const startB = proj?.transport.loop_enabled ? proj.transport.loop_start_beat : 0;
+    if (virgoBridge.isDesktop()) {
+      void virgoBridge.audioStop().then(() => {
+        if (startB > 0) void virgoBridge.audioSeek(startB).catch(() => {});
+      }).catch(() => {});
+    }
+    audioEngine.stop();
     usePlaybackStore.getState().setPlayhead(startB, 0);
     set({ isPlaying: false });
   },
@@ -720,6 +802,9 @@ export const useDawStore = create<DawStore>((set, get) => ({
     const cleanBpm = Math.max(20, Math.min(300, Number(bpm) || 115));
     set({ busyLabel: `Creating '${cleanName}'...` });
     try {
+      if (virgoBridge.isDesktop()) {
+        void virgoBridge.audioStop().catch(() => {});
+      }
       audioEngine.pause();
       audioEngine.clearProjectAudioCache();
       const params: Record<string, any> = {
@@ -765,6 +850,9 @@ export const useDawStore = create<DawStore>((set, get) => ({
   loadProject: async (path) => {
     set({ busyLabel: 'Loading session...' });
     try {
+      if (virgoBridge.isDesktop()) {
+        void virgoBridge.audioStop().catch(() => {});
+      }
       audioEngine.pause();
       audioEngine.clearProjectAudioCache();
       const res = await virgoBridge.execute('project.load', { project_path: path });
@@ -802,7 +890,38 @@ export const useDawStore = create<DawStore>((set, get) => ({
       set({ project: next });
       audioEngine.syncProject(next);
     }
-    await virgoBridge.execute('transport.update', { updates });
+    const isDiscreteToggle =
+      'loop_enabled' in updates ||
+      'metronome_enabled' in updates ||
+      'time_signature_num' in updates ||
+      'time_signature_den' in updates ||
+      'key' in updates ||
+      'scale' in updates ||
+      'song_length_bars' in updates;
+    pendingTransport = { ...(pendingTransport || {}), ...updates };
+    const flush = async () => {
+      if (transportTimer !== null) {
+        window.clearTimeout(transportTimer);
+        transportTimer = null;
+      }
+      const batch = pendingTransport;
+      if (!batch) return;
+      pendingTransport = null;
+      inFlightTransport = true;
+      try {
+        await virgoBridge.execute('transport.update', { updates: batch });
+      } finally {
+        inFlightTransport = false;
+        if (pendingTransport && transportTimer === null) {
+          transportTimer = window.setTimeout(() => void flush(), 24);
+        }
+      }
+    };
+    if (isDiscreteToggle) {
+      await flush();
+    } else if (transportTimer === null) {
+      transportTimer = window.setTimeout(() => void flush(), 24);
+    }
   },
 
   addTrack: async (name, trackType, presetName) => {
@@ -853,7 +972,48 @@ export const useDawStore = create<DawStore>((set, get) => ({
       set({ project: next });
       audioEngine.syncProject(next);
     }
-    await virgoBridge.execute('track.mixer', { track_id: trackId, updates });
+    const isDiscrete =
+      'mute' in updates ||
+      'solo' in updates ||
+      'armed' in updates ||
+      'name' in updates ||
+      'color' in updates ||
+      'bus' in updates ||
+      'group_id' in updates;
+    const prev = pendingMixer.get(trackId) || {};
+    pendingMixer.set(trackId, { ...prev, ...updates });
+
+    const flush = async () => {
+      const t = mixerTimers.get(trackId);
+      if (t !== undefined) {
+        window.clearTimeout(t);
+        mixerTimers.delete(trackId);
+      }
+      const batch = pendingMixer.get(trackId);
+      if (!batch) return;
+      pendingMixer.delete(trackId);
+      inFlightMixer.add(trackId);
+      try {
+        await virgoBridge.execute('track.mixer', { track_id: trackId, updates: batch });
+      } finally {
+        inFlightMixer.delete(trackId);
+        if (pendingMixer.has(trackId) && !mixerTimers.has(trackId)) {
+          mixerTimers.set(
+            trackId,
+            window.setTimeout(() => void flush(), 24)
+          );
+        }
+      }
+    };
+
+    if (isDiscrete) {
+      await flush();
+    } else if (!mixerTimers.has(trackId)) {
+      mixerTimers.set(
+        trackId,
+        window.setTimeout(() => void flush(), 24)
+      );
+    }
   },
 
   setTrackInstrument: async (trackId, body) => {
@@ -874,7 +1034,38 @@ export const useDawStore = create<DawStore>((set, get) => ({
       set({ project: next });
       audioEngine.syncProject(next);
     }
-    await virgoBridge.execute('track.synth', { track_id: trackId, updates });
+    const prev = pendingSynth.get(trackId) || {};
+    pendingSynth.set(trackId, { ...prev, ...updates });
+
+    const flush = async () => {
+      const t = synthTimers.get(trackId);
+      if (t !== undefined) {
+        window.clearTimeout(t);
+        synthTimers.delete(trackId);
+      }
+      const batch = pendingSynth.get(trackId);
+      if (!batch) return;
+      pendingSynth.delete(trackId);
+      inFlightSynth.add(trackId);
+      try {
+        await virgoBridge.execute('track.synth', { track_id: trackId, updates: batch });
+      } finally {
+        inFlightSynth.delete(trackId);
+        if (pendingSynth.has(trackId) && !synthTimers.has(trackId)) {
+          synthTimers.set(
+            trackId,
+            window.setTimeout(() => void flush(), 24)
+          );
+        }
+      }
+    };
+
+    if (!synthTimers.has(trackId)) {
+      synthTimers.set(
+        trackId,
+        window.setTimeout(() => void flush(), 24)
+      );
+    }
   },
 
   addOrUpdateFX: async (trackId, fxType, params, enabled = true, fxId, remove = false) => {
@@ -918,7 +1109,7 @@ export const useDawStore = create<DawStore>((set, get) => ({
     const clip: Clip | null = res.clip || null;
     if (clip) {
       set({ selectedTrackId: trackId, selectedClipId: clip.id });
-      if (clip.raw_audio_path) {
+      if (clip.raw_audio_path && !virgoBridge.isDesktop()) {
         await audioEngine.loadAudioBuffer(clip.raw_audio_path, true);
       }
     }
@@ -973,7 +1164,9 @@ export const useDawStore = create<DawStore>((set, get) => ({
       const clip: Clip | null = res.clip || null;
       if (clip?.processed_audio_path) {
         audioEngine.invalidateAudioCache(clip.processed_audio_path);
-        await audioEngine.loadAudioBuffer(clip.processed_audio_path, true);
+        if (!virgoBridge.isDesktop()) {
+          await audioEngine.loadAudioBuffer(clip.processed_audio_path, true);
+        }
       }
       get().notify(
         payload.apply_to_all
@@ -1015,7 +1208,7 @@ export const useDawStore = create<DawStore>((set, get) => ({
     set({ busyLabel: 'Rendering MIDI clip to editable waveform...' });
     try {
       const res = await virgoBridge.dspBridge('bounce_midi', { track_id: trackId, clip_id: clipId });
-      if (res.clip?.raw_audio_path) {
+      if (res.clip?.raw_audio_path && !virgoBridge.isDesktop()) {
         await audioEngine.loadAudioBuffer(res.clip.raw_audio_path, true);
       }
       if (res.track && res.clip) {
@@ -1192,7 +1385,7 @@ export const useDawStore = create<DawStore>((set, get) => ({
     set({ busyLabel: 'Generating ElevenLabs voice...' });
     try {
       const res = await virgoBridge.dspBridge('elevenlabs_tts', payload);
-      if (res.clip?.raw_audio_path) {
+      if (res.clip?.raw_audio_path && !virgoBridge.isDesktop()) {
         await audioEngine.loadAudioBuffer(res.clip.raw_audio_path, true);
       }
       if (res.clip) {

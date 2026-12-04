@@ -131,12 +131,45 @@ fn load_project_and_dir(path: &Path) -> Result<(ProjectState, PathBuf), String> 
     }
 }
 
+fn is_virgo_workspace(dir: &Path) -> bool {
+    dir.join("assets").join("soundfonts").is_dir()
+        || dir.join("assets").join("samples").is_dir()
+        || (dir.join("assets").is_dir() && dir.join("projects").is_dir())
+}
+
+fn resolve_cli_workspace(explicit: Option<PathBuf>) -> PathBuf {
+    if let Some(p) = explicit {
+        return p;
+    }
+    if let Ok(env_root) = std::env::var("VIRGO_WORKSPACE_ROOT") {
+        let p = PathBuf::from(env_root);
+        if p.is_dir() {
+            return p;
+        }
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(app_dir) = exe.parent()
+    {
+        if let Some(parent) = app_dir.parent()
+            && is_virgo_workspace(parent)
+        {
+            return parent.to_path_buf();
+        }
+        if is_virgo_workspace(app_dir) {
+            return app_dir.to_path_buf();
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir()
+        && is_virgo_workspace(&cwd)
+    {
+        return cwd;
+    }
+    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    let workspace = cli
-        .workspace
-        .or_else(|| std::env::current_dir().ok())
-        .unwrap_or_else(|| PathBuf::from("."));
+    let workspace = resolve_cli_workspace(cli.workspace);
 
     match cli.command {
         CliAction::Inspect { path, full } => {

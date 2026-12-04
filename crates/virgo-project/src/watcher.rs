@@ -63,6 +63,13 @@ impl ProjectWatcher {
         matches!(first, "project.json" | "tracks" | "clips" | "automation")
     }
 
+    /// Discard any queued filesystem events (used to ignore Virgo's own atomic writes).
+    pub fn drain_and_clear(&mut self) {
+        while self.rx.try_recv().is_ok() {}
+        self.dirty.clear();
+        self.last_event_at = None;
+    }
+
     /// Drain pending watcher events; returns `Some(changed_paths)` once quiet for `GROUPING_WINDOW`.
     pub fn poll_ready(&mut self) -> Option<Vec<PathBuf>> {
         while let Ok(res) = self.rx.try_recv() {

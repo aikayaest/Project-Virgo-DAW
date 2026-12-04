@@ -31,7 +31,7 @@ pub use encode::{
 };
 pub use error::MediaError;
 pub use renderer::{
-    AudioExportOptions, AudioExportResult, GraphRenderer, OFFLINE_BLOCK_FRAMES,
+    AudioAssetCache, AudioExportOptions, AudioExportResult, GraphRenderer, OFFLINE_BLOCK_FRAMES,
     OfflineRenderOptions, OfflineRenderResult, StemCollector, bounce_midi_clip_to_wav,
     export_project_audio, render_project_offline,
 };

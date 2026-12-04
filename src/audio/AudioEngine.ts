@@ -283,6 +283,10 @@ class VirgoAudioEngine {
 
   public syncProject(project: ProjectState) {
     this.project = project;
+    // When running in Tauri desktop mode, native pure-Rust WASAPI (`virgo-engine` + `GraphRenderer`)
+    // drives all playback & metering. Skipping Web Audio graph construction avoids redundant
+    // AudioWorklet allocation and prevents Chromium from re-fetching/decoding WAV & SF2 files.
+    if (virgoBridge.isDesktop()) return;
     if (!this.ctx || !this.masterBus || !this.masterVolumeNode) return;
 
     const now = this.ctx.currentTime;
@@ -586,6 +590,30 @@ class VirgoAudioEngine {
   }
 
   public async previewDrumPad(track: Track, sampleKey: string, velocity = 110) {
+    if (virgoBridge.isDesktop()) {
+      const keyToMidi: Record<string, number> = {
+        kick: 36,
+        snare: 38,
+        clap: 39,
+        chh: 42,
+        tom: 45,
+        ohh: 46,
+        perc: 48,
+        crash: 49,
+      };
+      const pitch = keyToMidi[sampleKey.trim().toLowerCase()] ?? 36;
+      try {
+        await virgoBridge.audioLiveMidi({
+          kind: 'note_on',
+          track_id: track.id,
+          pitch,
+          velocity,
+        });
+        return;
+      } catch {
+        // Fallback to Web Audio if native audio engine is unavailable
+      }
+    }
     const ctx = await this.ensureContext();
     if (this.project) this.syncProject(this.project);
     const g = this.ensureTrackGraph(track);

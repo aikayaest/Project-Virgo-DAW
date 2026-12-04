@@ -9,7 +9,7 @@ use crate::error::{EngineError, EngineResult};
 use crate::meters::{MeterBank, MeterSnapshot};
 use crate::midi::{MidiInputManager, MidiPortInfo, RecordedMidiEvent};
 use crate::processor::{
-    AudioGraphProcessor, LiveMidiEvent, SilentProcessor, TransportSnapshot,
+    AudioGraphProcessor, LiveMidiEvent, LiveParamUpdate, SilentProcessor, TransportSnapshot,
 };
 use crate::recorder::{AudioRecorder, RecordingResult};
 use crate::rt_bridge::{
@@ -19,7 +19,7 @@ use crate::rt_bridge::{
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use virgo_model::TransportState;
+use virgo_model::{SynthParams, TransportState};
 
 /// Serializable high-level runtime status of [`AudioEngine`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -301,6 +301,56 @@ impl AudioEngine {
     /// Forward a live MIDI event immediately into the active audio graph.
     pub fn send_live_midi(&self, event: LiveMidiEvent) -> EngineResult<()> {
         self.send_command(RtCommand::LiveMidi(event))
+    }
+
+    /// Apply a lock-free in-place parameter update to the active audio graph without
+    /// rebuilding/swapping the graph or dropping ringing voices and FX tails.
+    pub fn send_live_param(&self, update: LiveParamUpdate) -> EngineResult<()> {
+        self.send_command(RtCommand::LiveParam(update))
+    }
+
+    /// Update a track's mixer settings in place on the audio thread.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_track_mixer(
+        &self,
+        track_index: usize,
+        audible: bool,
+        armed: bool,
+        volume: f32,
+        pan: f32,
+        send_reverb: f32,
+        send_delay: f32,
+    ) -> EngineResult<()> {
+        self.send_live_param(LiveParamUpdate::TrackMixer {
+            track_index,
+            audible,
+            armed,
+            volume,
+            pan,
+            send_reverb,
+            send_delay,
+        })
+    }
+
+    /// Update a track's audibility flag in place (e.g. after mute/solo toggle).
+    pub fn update_track_audible(&self, track_index: usize, audible: bool) -> EngineResult<()> {
+        self.send_live_param(LiveParamUpdate::TrackAudible {
+            track_index,
+            audible,
+        })
+    }
+
+    /// Update master output volume scalar in place on the audio thread.
+    pub fn update_master_volume(&self, volume: f32) -> EngineResult<()> {
+        self.send_live_param(LiveParamUpdate::MasterVolume(volume))
+    }
+
+    /// Update a synth track's parameters in place on the audio thread (zero RT drop).
+    pub fn update_track_synth(&self, track_index: usize, params: SynthParams) -> EngineResult<()> {
+        self.send_live_param(LiveParamUpdate::TrackSynth {
+            track_index,
+            params: Box::new(params),
+        })
     }
 
     /// Enumerate all available native host MIDI input ports.

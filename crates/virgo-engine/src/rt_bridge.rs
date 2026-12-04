@@ -8,14 +8,22 @@
 use crate::error::{EngineError, EngineResult};
 use crate::meters::{MAX_TRACK_METERS, MeterBank};
 use crate::processor::{
-    AudioGraphProcessor, LiveMidiEvent, MetronomeGenerator, SilentProcessor, TransportSnapshot,
+    AudioGraphProcessor, LiveMidiEvent, LiveParamUpdate, MetronomeGenerator, SilentProcessor,
+    TransportSnapshot,
 };
 use rtrb::{Consumer, Producer, RingBuffer};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::sync::Arc;
 use std::time::Instant;
-use virgo_model::TransportState;
+use virgo_model::{SynthParams, TransportState};
+
+/// Heap-owning objects bounced back from the RT thread to the UI thread for off-RT deallocation.
+#[allow(dead_code)]
+enum ReclaimItem {
+    Processor(Box<dyn AudioGraphProcessor>),
+    SynthParams(Box<SynthParams>),
+}
 
 /// Default capacity of the UI -> RT command ring buffer.
 pub const DEFAULT_COMMAND_RING_CAPACITY: usize = 1024;
@@ -106,6 +114,8 @@ pub enum RtCommand {
     StopRecording,
     /// Deliver a live MIDI event immediately into the active audio graph.
     LiveMidi(LiveMidiEvent),
+    /// Apply an in-place live parameter update without replacing the active audio graph.
+    LiveParam(LiveParamUpdate),
 }
 
 impl fmt::Debug for RtCommand {
@@ -141,6 +151,7 @@ impl fmt::Debug for RtCommand {
                 .finish(),
             Self::StopRecording => f.write_str("RtCommand::StopRecording"),
             Self::LiveMidi(ev) => f.debug_tuple("RtCommand::LiveMidi").field(ev).finish(),
+            Self::LiveParam(upd) => f.debug_tuple("RtCommand::LiveParam").field(upd).finish(),
         }
     }
 }
@@ -148,7 +159,7 @@ impl fmt::Debug for RtCommand {
 /// Non-RT side of the dual wait-free bridge (owned by the controller / UI side).
 pub struct RtSender {
     cmd_tx: Producer<RtCommand>,
-    reclaim_rx: Consumer<Box<dyn AudioGraphProcessor>>,
+    reclaim_rx: Consumer<ReclaimItem>,
 }
 
 impl fmt::Debug for RtSender {
@@ -198,7 +209,7 @@ impl RtSender {
 /// RT-thread side of the dual wait-free bridge (owned exclusively by [`RtRenderCore`]).
 pub struct RtReceiver {
     cmd_rx: Consumer<RtCommand>,
-    reclaim_tx: Producer<Box<dyn AudioGraphProcessor>>,
+    reclaim_tx: Producer<ReclaimItem>,
 }
 
 impl fmt::Debug for RtReceiver {
@@ -353,10 +364,14 @@ impl RtRenderCore {
     /// Drain all queued UI -> RT commands without allocating or dropping heap objects on RT thread.
     fn drain_commands(&mut self) {
         while let Ok(next_cmd) = self.receiver.cmd_rx.peek() {
-            if matches!(next_cmd, RtCommand::SwapProcessor(_)) && self.receiver.reclaim_tx.is_full()
-            {
-                // Leave swap queued until the UI thread frees space in the reclaim ring,
-                // guaranteeing the audio thread NEVER invokes `Drop` on a graph processor.
+            let needs_reclaim_slot = matches!(
+                next_cmd,
+                RtCommand::SwapProcessor(_)
+                    | RtCommand::LiveParam(LiveParamUpdate::TrackSynth { .. })
+            );
+            if needs_reclaim_slot && self.receiver.reclaim_tx.is_full() {
+                // Leave swap/boxed-param queued until the UI thread frees space in the reclaim ring,
+                // guaranteeing the audio thread NEVER invokes `Drop` on heap objects.
                 break;
             }
 
@@ -372,7 +387,10 @@ impl RtRenderCore {
             RtCommand::SwapProcessor(new_processor) => {
                 let old_processor = std::mem::replace(&mut self.processor, new_processor);
                 // Safe: we verified `!reclaim_tx.is_full()` immediately before popping.
-                let _ = self.receiver.reclaim_tx.push(old_processor);
+                let _ = self
+                    .receiver
+                    .reclaim_tx
+                    .push(ReclaimItem::Processor(old_processor));
                 self.processor
                     .on_seek(self.transport.beat_pos, self.transport.sample_pos);
             }
@@ -477,6 +495,16 @@ impl RtRenderCore {
             }
             RtCommand::LiveMidi(event) => {
                 self.processor.handle_live_midi(event);
+            }
+            RtCommand::LiveParam(update) => {
+                self.processor.apply_live_param(&update);
+                if let LiveParamUpdate::TrackSynth { params, .. } = update {
+                    // Bounce boxed `SynthParams` back to UI thread so strings never drop on RT thread.
+                    let _ = self
+                        .receiver
+                        .reclaim_tx
+                        .push(ReclaimItem::SynthParams(params));
+                }
             }
         }
     }

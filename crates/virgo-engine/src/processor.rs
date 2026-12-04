@@ -3,7 +3,34 @@
 
 use serde::{Deserialize, Serialize};
 use std::f32::consts::TAU;
-use virgo_model::TransportState;
+use virgo_model::{SynthParams, TransportState};
+
+/// Lock-free, in-place live parameter update delivered to [`AudioGraphProcessor::apply_live_param`]
+/// so fader drags, pan knobs, mute/solo, send tweaks, master volume, and synth knob adjustments
+/// NEVER destroy/recreate the running audio graph or drop ringing voices/reverb tails.
+#[derive(Debug, Clone)]
+pub enum LiveParamUpdate {
+    /// Update a track's mixer channel state in place by track index.
+    TrackMixer {
+        track_index: usize,
+        audible: bool,
+        armed: bool,
+        volume: f32,
+        pan: f32,
+        send_reverb: f32,
+        send_delay: f32,
+    },
+    /// Update only a track's effective audibility (after mute/solo toggles).
+    TrackAudible { track_index: usize, audible: bool },
+    /// Update master output volume scalar.
+    MasterVolume(f32),
+    /// Update a `PolySynth` track's parameters in place; caller's `Box` is returned via reclaim ring
+    /// so zero deallocation ever occurs on the real-time audio thread.
+    TrackSynth {
+        track_index: usize,
+        params: Box<SynthParams>,
+    },
+}
 
 /// Real-time live MIDI event routed directly into the active [`AudioGraphProcessor`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -157,6 +184,9 @@ pub trait AudioGraphProcessor: Send + 'static {
 
     /// Called when transport playback pauses or stops; implementations must silence hanging notes.
     fn on_stop(&mut self);
+
+    /// Apply a lock-free in-place parameter update without resetting voices or FX tails.
+    fn apply_live_param(&mut self, _update: &LiveParamUpdate) {}
 }
 
 /// Zero-allocation, sample-accurate stereo metronome click synthesizer.

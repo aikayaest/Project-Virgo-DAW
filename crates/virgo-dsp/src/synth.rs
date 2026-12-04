@@ -1018,6 +1018,169 @@ impl PolySynth {
         self.params = params;
     }
 
+    /// Zero-allocation, zero-drop real-time parameter update (safe for audio callback thread).
+    ///
+    /// Updates all numeric synthesis parameters, unison tuning/pan tables, and parsed `Copy`
+    /// oscillator/filter/LFO mode enums without touching or dropping heap `String` fields.
+    pub fn apply_params_rt(&mut self, params: &SynthParams) {
+        let mode_s = params.mode.trim();
+        let w1_s = params.osc1_wave.trim();
+        self.mode = if mode_s.eq_ignore_ascii_case("fm") {
+            SynthMode::Fm
+        } else if mode_s.eq_ignore_ascii_case("wavetable") {
+            SynthMode::Wavetable
+        } else if mode_s.eq_ignore_ascii_case("808") {
+            SynthMode::Bass808
+        } else if mode_s.eq_ignore_ascii_case("acid_303")
+            || mode_s.eq_ignore_ascii_case("acid")
+            || mode_s.eq_ignore_ascii_case("303")
+        {
+            SynthMode::Acid303
+        } else if mode_s.eq_ignore_ascii_case("piano") {
+            SynthMode::Piano
+        } else if w1_s.eq_ignore_ascii_case("808") {
+            SynthMode::Bass808
+        } else if w1_s.eq_ignore_ascii_case("acid_303") {
+            SynthMode::Acid303
+        } else if w1_s.eq_ignore_ascii_case("piano") {
+            SynthMode::Piano
+        } else if w1_s.eq_ignore_ascii_case("fm") {
+            SynthMode::Fm
+        } else if w1_s.eq_ignore_ascii_case("wavetable") {
+            SynthMode::Wavetable
+        } else {
+            SynthMode::Subtractive
+        };
+
+        let parse_wave = |raw: &str| -> OscWave {
+            let s = raw.trim();
+            if s.eq_ignore_ascii_case("sine")
+                || s.eq_ignore_ascii_case("sin")
+                || s.eq_ignore_ascii_case("sub_bass")
+                || s.eq_ignore_ascii_case("808")
+                || s.eq_ignore_ascii_case("rhodes")
+            {
+                OscWave::Sine
+            } else if s.eq_ignore_ascii_case("triangle") || s.eq_ignore_ascii_case("tri") {
+                OscWave::Triangle
+            } else if s.eq_ignore_ascii_case("square")
+                || s.eq_ignore_ascii_case("sqr")
+                || s.eq_ignore_ascii_case("pulse")
+            {
+                OscWave::Square
+            } else if s.eq_ignore_ascii_case("warm_saw")
+                || s.eq_ignore_ascii_case("warmsaw")
+                || s.eq_ignore_ascii_case("pad")
+                || s.eq_ignore_ascii_case("warm_pad")
+            {
+                OscWave::WarmSaw
+            } else if s.eq_ignore_ascii_case("glass") {
+                OscWave::Glass
+            } else if s.eq_ignore_ascii_case("organ") {
+                OscWave::Organ
+            } else if s.eq_ignore_ascii_case("choir") || s.eq_ignore_ascii_case("vox") {
+                OscWave::Choir
+            } else if s.eq_ignore_ascii_case("bell") || s.eq_ignore_ascii_case("piano") {
+                OscWave::Bell
+            } else if s.eq_ignore_ascii_case("brass") {
+                OscWave::Brass
+            } else if s.eq_ignore_ascii_case("strings") {
+                OscWave::Strings
+            } else if s.eq_ignore_ascii_case("noise") || s.eq_ignore_ascii_case("white_noise") {
+                OscWave::Noise
+            } else if s.eq_ignore_ascii_case("wavetable") {
+                OscWave::Wavetable
+            } else {
+                OscWave::Saw
+            }
+        };
+        self.osc1_wave = parse_wave(&params.osc1_wave);
+        self.osc2_wave = parse_wave(&params.osc2_wave);
+
+        let ft = params.filter_type.trim();
+        self.filter_mode = if ft.eq_ignore_ascii_case("highpass") || ft.eq_ignore_ascii_case("hp") {
+            SvfMode::Highpass
+        } else if ft.eq_ignore_ascii_case("bandpass") || ft.eq_ignore_ascii_case("bp") {
+            SvfMode::Bandpass
+        } else if ft.eq_ignore_ascii_case("notch") {
+            SvfMode::Notch
+        } else {
+            SvfMode::Lowpass
+        };
+
+        let ls = params.lfo_shape.trim();
+        self.lfo_shape = if ls.eq_ignore_ascii_case("triangle") || ls.eq_ignore_ascii_case("tri") {
+            LfoShape::Triangle
+        } else if ls.eq_ignore_ascii_case("square") || ls.eq_ignore_ascii_case("sqr") {
+            LfoShape::Square
+        } else if ls.eq_ignore_ascii_case("saw") || ls.eq_ignore_ascii_case("sawtooth") {
+            LfoShape::Sawtooth
+        } else {
+            LfoShape::Sine
+        };
+
+        let lt = params.lfo_target.trim();
+        self.lfo_target = if lt.eq_ignore_ascii_case("pitch") || lt.eq_ignore_ascii_case("vibrato") {
+            LfoTarget::Pitch
+        } else if lt.eq_ignore_ascii_case("amp") || lt.eq_ignore_ascii_case("tremolo") {
+            LfoTarget::Amp
+        } else if lt.eq_ignore_ascii_case("pan") {
+            LfoTarget::Pan
+        } else {
+            LfoTarget::Filter
+        };
+
+        let u_cnt = (params.unison_voices as usize).clamp(1, MAX_UNISON_VOICES);
+        self.unison_count = u_cnt;
+        self.unison_norm = 1.0 / (u_cnt as f64).sqrt();
+        if u_cnt == 1 {
+            self.unison_ratios[0] = 1.0;
+            let rad = 0.25 * PI;
+            self.unison_pan_l[0] = rad.cos();
+            self.unison_pan_r[0] = rad.sin();
+        } else {
+            let detune_max = params.unison_detune_cents.clamp(0.0, 120.0);
+            for i in 0..u_cnt {
+                let t = (i as f64) / ((u_cnt - 1) as f64);
+                let cents = -detune_max + 2.0 * detune_max * t;
+                let pan = -0.78 + 1.56 * t;
+                let pan_rad = (pan + 1.0) * 0.25 * PI;
+                self.unison_ratios[i] = 2.0_f64.powf(cents / 1200.0);
+                self.unison_pan_l[i] = pan_rad.cos();
+                self.unison_pan_r[i] = pan_rad.sin();
+            }
+        }
+
+        self.osc2_pitch_ratio = 2.0_f64.powf(f64::from(params.osc2_semitones) / 12.0)
+            * 2.0_f64.powf(params.osc2_detune_cents / 1200.0);
+
+        // Copy scalar numeric parameters without allocating/dropping any String fields.
+        self.params.osc2_mix = params.osc2_mix;
+        self.params.osc2_semitones = params.osc2_semitones;
+        self.params.osc2_detune_cents = params.osc2_detune_cents;
+        self.params.unison_voices = params.unison_voices;
+        self.params.unison_detune_cents = params.unison_detune_cents;
+        self.params.fm_ratio = params.fm_ratio;
+        self.params.fm_index = params.fm_index;
+        self.params.wavetable_pos = params.wavetable_pos;
+        self.params.sub_osc_level = params.sub_osc_level;
+        self.params.noise_level = params.noise_level;
+        self.params.attack = params.attack;
+        self.params.decay = params.decay;
+        self.params.sustain = params.sustain;
+        self.params.release = params.release;
+        self.params.filter_cutoff = params.filter_cutoff;
+        self.params.filter_resonance = params.filter_resonance;
+        self.params.filter_env_amount = params.filter_env_amount;
+        self.params.filter_attack = params.filter_attack;
+        self.params.filter_decay = params.filter_decay;
+        self.params.filter_sustain = params.filter_sustain;
+        self.params.filter_release = params.filter_release;
+        self.params.lfo_rate = params.lfo_rate;
+        self.params.lfo_depth = params.lfo_depth;
+        self.params.gain = params.gain;
+    }
+
     /// Switch to a named Virgo archetype preset.
     pub fn set_archetype(&mut self, archetype: &str) {
         self.set_params(synth_params_for_archetype(archetype));

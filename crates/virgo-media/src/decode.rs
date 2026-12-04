@@ -3,7 +3,7 @@
 
 use std::f64::consts::PI;
 use std::fs::{self, File};
-use std::io::{Cursor, ErrorKind};
+use std::io::{BufReader, Cursor, ErrorKind};
 use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
@@ -102,7 +102,8 @@ pub fn decode_audio_file(path: &Path) -> Result<DecodedAudio, MediaError> {
 
     if ext.as_deref() == Some("wav") {
         let file = File::open(path)?;
-        if let Ok(decoded) = try_decode_wav_hound(file) {
+        let reader = BufReader::with_capacity(256 * 1024, file);
+        if let Ok(decoded) = try_decode_wav_hound(reader) {
             return Ok(decoded);
         }
     }

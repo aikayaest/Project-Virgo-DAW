@@ -1,4 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+// Tauri v2's `#[tauri::command] async fn` macro expansion emits an internal `unreachable!()`.
+#![allow(clippy::unreachable)]
 
 //! Virgo Studio v2 Desktop Application (100% Pure Rust + Tauri v2, Zero Python, Zero Electron).
 //!
@@ -20,9 +22,10 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::webview::{PermissionKind, PermissionResponse, WebviewWindowBuilder};
 use tauri::{AppHandle, Emitter, State};
 use virgo_dsp::{Sf2Cache, compute_and_apply_mix_fixes, process_vocal_audio};
@@ -33,9 +36,9 @@ use virgo_interop::import_external_project;
 use virgo_ipc::PluginFormat;
 use virgo_mcp::{bind_pipe_listener, pipe_identifier, serve_single_connection};
 use virgo_media::{
-    AudioExportOptions, ElevenLabsTtsRequest, GraphRenderer, OfflineRenderOptions, WavBitDepth,
-    bounce_midi_clip_to_wav, compute_waveform_peaks, decode_audio_file, export_daw_package,
-    export_project_audio, flatten_comp_clip, import_audio_bytes_to_project,
+    AudioAssetCache, AudioExportOptions, ElevenLabsTtsRequest, GraphRenderer, OfflineRenderOptions,
+    WavBitDepth, bounce_midi_clip_to_wav, compute_waveform_peaks, decode_audio_file,
+    export_daw_package, export_project_audio, flatten_comp_clip, import_audio_bytes_to_project,
     list_elevenlabs_voices, render_project_offline, synthesize_elevenlabs_tts, write_wav,
 };
 use virgo_model::{
@@ -45,7 +48,8 @@ use virgo_model::{
 use virgo_plugins::{IsolationMode, PluginHostManager};
 use virgo_project::{ProjectWatcher, confine_path};
 use virgo_session::{
-    CommandError, CommandRequest, CommandResponse, CommandSource, ErrorCode, Session, assets, vault,
+    CommandError, CommandRequest, CommandResponse, CommandSource, ErrorCode, Session, assets,
+    find_spec, vault,
 };
 use virgo_vocals::{
     DiffSingerEngine, HarmonyPreset, SingingNoteEvent, VoiceSynthesisOptions,
@@ -61,11 +65,101 @@ struct ActiveRecording {
     start_beat: f64,
 }
 
+/// Monotonic tracker preventing `ProjectWatcher` from reloading Virgo's own atomic writes
+/// and coordinating debounced background autosaves.
+struct SelfWriteTracker {
+    epoch: Instant,
+    last_write_ms: AtomicU64,
+    last_dirty_ms: AtomicU64,
+}
+
+impl SelfWriteTracker {
+    fn new() -> Self {
+        Self {
+            epoch: Instant::now(),
+            last_write_ms: AtomicU64::new(0),
+            last_dirty_ms: AtomicU64::new(0),
+        }
+    }
+
+    fn now_ms(&self) -> u64 {
+        (self.epoch.elapsed().as_millis() as u64).saturating_add(1)
+    }
+
+    fn mark_self_write(&self) {
+        self.last_write_ms.store(self.now_ms(), Ordering::Release);
+    }
+
+    fn recently_self_wrote(&self, window_ms: u64) -> bool {
+        let last = self.last_write_ms.load(Ordering::Acquire);
+        last > 0 && self.now_ms().saturating_sub(last) < window_ms
+    }
+
+    fn mark_dirty(&self) {
+        self.last_dirty_ms.store(self.now_ms(), Ordering::Release);
+    }
+
+    fn ms_since_dirty(&self) -> u64 {
+        let last = self.last_dirty_ms.load(Ordering::Acquire);
+        if last == 0 {
+            u64::MAX
+        } else {
+            self.now_ms().saturating_sub(last)
+        }
+    }
+}
+
+struct PendingGraphCompile {
+    project: ProjectState,
+    project_dir: PathBuf,
+    clear_asset_cache: bool,
+}
+
+/// Latest-wins coalescing background `GraphRenderer` compiler scheduler.
+/// Rapid structural edits overwrite the single pending slot so stale compiles are never queued.
+struct GraphCompileScheduler {
+    pending: Mutex<Option<PendingGraphCompile>>,
+    cv: Condvar,
+}
+
+impl GraphCompileScheduler {
+    fn new() -> Self {
+        Self {
+            pending: Mutex::new(None),
+            cv: Condvar::new(),
+        }
+    }
+
+    fn schedule(&self, project: ProjectState, project_dir: PathBuf, clear_asset_cache: bool) {
+        if let Ok(mut guard) = self.pending.lock() {
+            let keep_clear = clear_asset_cache
+                || guard.as_ref().is_some_and(|p| p.clear_asset_cache);
+            *guard = Some(PendingGraphCompile {
+                project,
+                project_dir,
+                clear_asset_cache: keep_clear,
+            });
+            self.cv.notify_one();
+        }
+    }
+
+    fn wait_take(&self) -> Option<PendingGraphCompile> {
+        let mut guard = self.pending.lock().ok()?;
+        while guard.is_none() {
+            guard = self.cv.wait(guard).ok()?;
+        }
+        guard.take()
+    }
+}
+
+#[derive(Clone)]
 struct DesktopState {
     workspace_root: PathBuf,
     session: Arc<Mutex<Session>>,
     audio_engine: Arc<AudioEngine>,
     sf2_cache: Arc<Sf2Cache>,
+    graph_scheduler: Arc<GraphCompileScheduler>,
+    self_write: Arc<SelfWriteTracker>,
     vocals_engine: Arc<DiffSingerEngine>,
     plugin_manager: Arc<Mutex<PluginHostManager>>,
     track_id_order: Arc<Mutex<Vec<String>>>,
@@ -101,20 +195,140 @@ fn sync_audio_graph(
     workspace_root: &Path,
     audio_engine: &AudioEngine,
     sf2_cache: &Sf2Cache,
+    asset_cache: &AudioAssetCache,
     track_id_order: &Mutex<Vec<String>>,
     project: &ProjectState,
     project_dir: &Path,
 ) {
     let status = audio_engine.status();
     let sr = status.sample_rate.max(44_100);
-    let graph = GraphRenderer::compile(project, project_dir, workspace_root, sr, Some(sf2_cache));
+    let graph = GraphRenderer::compile_cached(
+        project,
+        project_dir,
+        workspace_root,
+        sr,
+        Some(sf2_cache),
+        Some(asset_cache),
+    );
     let ids = graph.track_ids();
     if let Ok(mut guard) = track_id_order.lock() {
         *guard = ids;
     }
     let _ = audio_engine.apply_project_transport(&project.transport);
+    let _ = audio_engine.update_master_volume(project.transport.master_volume.clamp(0.0, 2.0) as f32);
     let _ = audio_engine.swap_processor(Box::new(graph));
     let _ = audio_engine.reclaim_garbage();
+}
+
+/// Try to apply a UI/MCP mutation directly in place on the running real-time audio graph
+/// (zero rebuild, zero voice drop, zero reverb wipe). Returns `true` if handled in place.
+fn try_apply_live_audio_update(
+    audio_engine: &AudioEngine,
+    track_id_order: &Mutex<Vec<String>>,
+    cmd_id: &str,
+    params: &Map<String, Value>,
+    prev_bpm: f64,
+    project: &ProjectState,
+) -> bool {
+    match cmd_id {
+        "track.mixer" => {
+            let Some(tid) = params.get("track_id").and_then(Value::as_str) else {
+                return false;
+            };
+            let order_matches = track_id_order
+                .lock()
+                .ok()
+                .is_some_and(|ids| {
+                    ids.len() == project.tracks.len()
+                        && ids.iter().zip(project.tracks.iter()).all(|(a, t)| a == &t.id)
+                });
+            if !order_matches {
+                return false;
+            }
+            let Some((idx, trk)) = project
+                .tracks
+                .iter()
+                .enumerate()
+                .find(|(_, t)| t.id == tid)
+            else {
+                return false;
+            };
+            let any_solo = project.tracks.iter().any(|t| t.solo);
+            let audible = (!trk.mute) && (!any_solo || trk.solo);
+            if audio_engine
+                .update_track_mixer(
+                    idx,
+                    audible,
+                    trk.armed,
+                    trk.volume.clamp(0.0, 2.0) as f32,
+                    trk.pan.clamp(-1.0, 1.0) as f32,
+                    trk.send_reverb.clamp(0.0, 1.0) as f32,
+                    trk.send_delay.clamp(0.0, 1.0) as f32,
+                )
+                .is_err()
+            {
+                return false;
+            }
+            let solo_or_mute_changed = params
+                .get("updates")
+                .and_then(Value::as_object)
+                .is_some_and(|u| u.contains_key("solo") || u.contains_key("mute"));
+            if solo_or_mute_changed {
+                for (i, t) in project.tracks.iter().enumerate() {
+                    if i == idx {
+                        continue;
+                    }
+                    let t_aud = (!t.mute) && (!any_solo || t.solo);
+                    let _ = audio_engine.update_track_audible(i, t_aud);
+                }
+            }
+            let _ = audio_engine.reclaim_garbage();
+            true
+        }
+        "track.synth" => {
+            let Some(tid) = params.get("track_id").and_then(Value::as_str) else {
+                return false;
+            };
+            let order_matches = track_id_order
+                .lock()
+                .ok()
+                .is_some_and(|ids| {
+                    ids.len() == project.tracks.len()
+                        && ids.iter().zip(project.tracks.iter()).all(|(a, t)| a == &t.id)
+                });
+            if !order_matches {
+                return false;
+            }
+            let Some((idx, trk)) = project
+                .tracks
+                .iter()
+                .enumerate()
+                .find(|(_, t)| t.id == tid)
+            else {
+                return false;
+            };
+            let ok = audio_engine
+                .update_track_synth(idx, trk.instrument.synth.clone())
+                .is_ok();
+            let _ = audio_engine.reclaim_garbage();
+            ok
+        }
+        "transport.update" => {
+            let _ = audio_engine.apply_project_transport(&project.transport);
+            let _ = audio_engine
+                .update_master_volume(project.transport.master_volume.clamp(0.0, 2.0) as f32);
+            // Only BPM change shifts compiled note sample timestamps and requires a graph rebuild.
+            (project.transport.bpm - prev_bpm).abs() < 1e-4
+        }
+        _ => false,
+    }
+}
+
+fn is_rapid_ui_param_command(cmd_id: &str) -> bool {
+    matches!(
+        cmd_id,
+        "track.mixer" | "track.synth" | "transport.update" | "track.fx"
+    )
 }
 
 fn emit_state_sync(app: &AppHandle, sess: &Session, source: &str, summary: &str) {
@@ -146,6 +360,7 @@ fn commit_project_replace(
     params.insert("push_undo".into(), Value::Bool(true));
     params.insert("summary".into(), Value::String(summary.to_string()));
     let (proj_clone, proj_dir) = {
+        state.self_write.mark_self_write();
         let mut sess = state
             .session
             .lock()
@@ -160,17 +375,13 @@ fn commit_project_replace(
             CommandSource::Ui,
         )
         .map_err(|e| e.message)?;
+        state.self_write.mark_self_write();
         emit_state_sync(app, &sess, "ui", summary);
         (sess.project().clone(), sess.project_dir().to_path_buf())
     };
-    sync_audio_graph(
-        &state.workspace_root,
-        &state.audio_engine,
-        &state.sf2_cache,
-        &state.track_id_order,
-        &proj_clone,
-        &proj_dir,
-    );
+    state
+        .graph_scheduler
+        .schedule(proj_clone, proj_dir, false);
     Ok(())
 }
 
@@ -224,29 +435,73 @@ fn virgo_get_state(state: State<'_, DesktopState>) -> Result<Value, String> {
 }
 
 #[tauri::command]
-fn virgo_execute(
+async fn virgo_execute(
     app: AppHandle,
     state: State<'_, DesktopState>,
     request: CommandRequest,
 ) -> Result<CommandResponse, CommandError> {
-    let (resp, proj_clone, proj_dir) = {
-        let mut sess = state
-            .session
-            .lock()
-            .map_err(|_| CommandError::new(ErrorCode::InternalError, "Session lock poisoned"))?;
-        let resp = sess.execute(request, CommandSource::Ui)?;
-        emit_state_sync(&app, &sess, "ui", &resp.summary);
-        (resp, sess.project().clone(), sess.project_dir().to_path_buf())
-    };
-    sync_audio_graph(
-        &state.workspace_root,
-        &state.audio_engine,
-        &state.sf2_cache,
-        &state.track_id_order,
-        &proj_clone,
-        &proj_dir,
-    );
-    Ok(resp)
+    let st = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let cmd_id = request.id.clone();
+        let cmd_params = request.params.clone();
+        let mutates = find_spec(&cmd_id).is_none_or(|s| s.mutates);
+        let defer_disk = mutates && is_rapid_ui_param_command(&cmd_id);
+        let switches_project = matches!(cmd_id.as_str(), "project.load" | "project.create");
+
+        let (resp, prev_bpm, proj_clone, proj_dir) = {
+            let mut sess = st.session.lock().map_err(|_| {
+                CommandError::new(ErrorCode::InternalError, "Session lock poisoned")
+            })?;
+            let prev_bpm = sess.project().transport.bpm;
+            if switches_project && sess.is_dirty() {
+                st.self_write.mark_self_write();
+                let _ = sess.flush_to_disk();
+                st.self_write.mark_self_write();
+            }
+            if !defer_disk && (mutates || cmd_id == "project.save") {
+                st.self_write.mark_self_write();
+            }
+            let resp = if defer_disk {
+                sess.execute_deferred(request, CommandSource::Ui)?
+            } else {
+                sess.execute(request, CommandSource::Ui)?
+            };
+            if defer_disk {
+                st.self_write.mark_dirty();
+            } else if mutates || cmd_id == "project.save" {
+                st.self_write.mark_self_write();
+            }
+            if mutates {
+                emit_state_sync(&app, &sess, "ui", &resp.summary);
+                (
+                    resp,
+                    prev_bpm,
+                    Some(sess.project().clone()),
+                    sess.project_dir().to_path_buf(),
+                )
+            } else {
+                (resp, prev_bpm, None, sess.project_dir().to_path_buf())
+            }
+        };
+
+        if let Some(proj) = proj_clone {
+            if switches_project {
+                st.graph_scheduler.schedule(proj, proj_dir, true);
+            } else if !try_apply_live_audio_update(
+                &st.audio_engine,
+                &st.track_id_order,
+                &cmd_id,
+                &cmd_params,
+                prev_bpm,
+                &proj,
+            ) {
+                st.graph_scheduler.schedule(proj, proj_dir, false);
+            }
+        }
+        Ok(resp)
+    })
+    .await
+    .map_err(|e| CommandError::new(ErrorCode::InternalError, format!("Task join error: {e}")))?
 }
 
 #[tauri::command]
@@ -274,17 +529,25 @@ fn virgo_set_autosave(
 }
 
 #[tauri::command]
-fn virgo_get_catalog(state: State<'_, DesktopState>) -> Value {
-    assets::build_catalog(&state.workspace_root)
+async fn virgo_get_catalog(state: State<'_, DesktopState>) -> Result<Value, String> {
+    let ws = state.workspace_root.clone();
+    tauri::async_runtime::spawn_blocking(move || assets::build_catalog(&ws))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// Strictly confined binary audio/SoundFont reader (blocks `.virgo-secrets.json`, dotfiles, non-audio).
 #[tauri::command]
-fn virgo_read_audio_asset(
+async fn virgo_read_audio_asset(
     state: State<'_, DesktopState>,
     path: String,
 ) -> Result<tauri::ipc::Response, String> {
-    let bytes = assets::read_allowed_audio_asset(&state.workspace_root, &path)?;
+    let ws = state.workspace_root.clone();
+    let bytes = tauri::async_runtime::spawn_blocking(move || {
+        assets::read_allowed_audio_asset(&ws, &path)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     Ok(tauri::ipc::Response::new(bytes))
 }
 
@@ -309,22 +572,32 @@ fn virgo_sfx_list(state: State<'_, DesktopState>) -> Value {
 }
 
 #[tauri::command]
-fn virgo_sfx_upload(
+async fn virgo_sfx_upload(
     state: State<'_, DesktopState>,
     filename: String,
     category: String,
     bytes: Vec<u8>,
 ) -> Result<Value, String> {
-    assets::import_sfx_bytes(&state.workspace_root, &filename, &category, &bytes)
+    let ws = state.workspace_root.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        assets::import_sfx_bytes(&ws, &filename, &category, &bytes)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn virgo_import_soundfont(
+async fn virgo_import_soundfont(
     state: State<'_, DesktopState>,
     filename: String,
     bytes: Vec<u8>,
 ) -> Result<Value, String> {
-    assets::import_soundfont_bytes(&state.workspace_root, &filename, &bytes)
+    let ws = state.workspace_root.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        assets::import_soundfont_bytes(&ws, &filename, &bytes)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[derive(Deserialize)]
@@ -334,26 +607,36 @@ struct UploadedFileEntry {
 }
 
 #[tauri::command]
-fn virgo_import_drum_kit(
+async fn virgo_import_drum_kit(
     state: State<'_, DesktopState>,
     kit_name: String,
     files: Vec<UploadedFileEntry>,
 ) -> Result<Value, String> {
-    let tuples: Vec<(String, Vec<u8>)> = files
-        .into_iter()
-        .map(|f| (f.filename, f.bytes))
-        .collect();
-    assets::import_drum_kit_files(&state.workspace_root, &kit_name, &tuples)
+    let ws = state.workspace_root.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let tuples: Vec<(String, Vec<u8>)> = files
+            .into_iter()
+            .map(|f| (f.filename, f.bytes))
+            .collect();
+        assets::import_drum_kit_files(&ws, &kit_name, &tuples)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn virgo_import_voicebank(
+async fn virgo_import_voicebank(
     state: State<'_, DesktopState>,
     filename: String,
     name: Option<String>,
     bytes: Vec<u8>,
 ) -> Result<Value, String> {
-    assets::import_voicebank_zip_bytes(&state.workspace_root, &filename, &bytes, name.as_deref())
+    let ws = state.workspace_root.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        assets::import_voicebank_zip_bytes(&ws, &filename, &bytes, name.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 fn read_elevenlabs_key() -> Option<String> {
@@ -526,48 +809,58 @@ fn virgo_get_changelog(state: State<'_, DesktopState>) -> Value {
 }
 
 #[tauri::command]
-fn virgo_check_update(state: State<'_, DesktopState>) -> Value {
-    let current = env!("CARGO_PKG_VERSION").to_string();
-    let changelog = read_local_changelog(&state.workspace_root);
-    let url = "https://api.github.com/repos/aikayaest/Project-Virgo-Studio/tags?per_page=20";
-    let resp = ureq::get(url)
-        .header("User-Agent", &format!("Virgo-Studio/{current}"))
-        .header("Accept", "application/vnd.github+json")
-        .call();
+async fn virgo_check_update(state: State<'_, DesktopState>) -> Result<Value, String> {
+    let ws = state.workspace_root.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let current = env!("CARGO_PKG_VERSION").to_string();
+        let changelog = read_local_changelog(&ws);
+        let url = "https://api.github.com/repos/aikayaest/Project-Virgo-Studio/tags?per_page=20";
+        let agent = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(5)))
+            .build()
+            .new_agent();
+        let resp = agent
+            .get(url)
+            .header("User-Agent", &format!("Virgo-Studio/{current}"))
+            .header("Accept", "application/vnd.github+json")
+            .call();
 
-    let (latest, error) = match resp {
-        Ok(mut r) => match r.body_mut().read_json::<Value>() {
-            Ok(Value::Array(tags)) => {
-                let mut vers: Vec<String> = tags
-                    .iter()
-                    .filter_map(|t| t.get("name").and_then(Value::as_str))
-                    .filter(|n| {
-                        let s = n.trim_start_matches(['v', 'V']);
-                        s.split('.').count() == 3
-                            && s.chars().all(|c| c.is_ascii_digit() || c == '.')
-                    })
-                    .map(|n| n.trim_start_matches(['v', 'V']).to_string())
-                    .collect();
-                vers.sort_by(|a, b| compare_semver(b, a));
-                (vers.into_iter().next(), None)
-            }
-            _ => (None, Some("Invalid GitHub tags response".to_string())),
-        },
-        Err(e) => (None, Some(e.to_string())),
-    };
+        let (latest, error) = match resp {
+            Ok(mut r) => match r.body_mut().read_json::<Value>() {
+                Ok(Value::Array(tags)) => {
+                    let mut vers: Vec<String> = tags
+                        .iter()
+                        .filter_map(|t| t.get("name").and_then(Value::as_str))
+                        .filter(|n| {
+                            let s = n.trim_start_matches(['v', 'V']);
+                            s.split('.').count() == 3
+                                && s.chars().all(|c| c.is_ascii_digit() || c == '.')
+                        })
+                        .map(|n| n.trim_start_matches(['v', 'V']).to_string())
+                        .collect();
+                    vers.sort_by(|a, b| compare_semver(b, a));
+                    (vers.into_iter().next(), None)
+                }
+                _ => (None, Some("Invalid GitHub tags response".to_string())),
+            },
+            Err(e) => (None, Some(e.to_string())),
+        };
 
-    let update_available = latest
-        .as_deref()
-        .is_some_and(|l| compare_semver(l, &current).is_gt());
-    json!({
-        "currentVersion": current,
-        "latestVersion": latest.unwrap_or(current),
-        "updateAvailable": update_available,
-        "summary": "",
-        "changelog": changelog,
-        "releaseUrl": "https://github.com/aikayaest/Project-Virgo-Studio/tags",
-        "error": error
+        let update_available = latest
+            .as_deref()
+            .is_some_and(|l| compare_semver(l, &current).is_gt());
+        json!({
+            "currentVersion": current,
+            "latestVersion": latest.unwrap_or(current),
+            "updateAvailable": update_available,
+            "summary": "",
+            "changelog": changelog,
+            "releaseUrl": "https://github.com/aikayaest/Project-Virgo-Studio/tags",
+            "error": error
+        })
     })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 // ===========================================================================
@@ -575,18 +868,23 @@ fn virgo_check_update(state: State<'_, DesktopState>) -> Value {
 // ===========================================================================
 
 #[tauri::command]
-fn virgo_audio_list_devices(state: State<'_, DesktopState>) -> Result<Value, String> {
-    let all = state.audio_engine.list_devices().unwrap_or_default();
-    let outputs: Vec<_> = all.iter().filter(|d| !d.is_input).cloned().collect();
-    let inputs: Vec<_> = all.iter().filter(|d| d.is_input).cloned().collect();
-    let midi_inputs = state.audio_engine.list_midi_inputs().unwrap_or_default();
-    let st = state.audio_engine.status();
-    Ok(json!({
-        "outputs": outputs,
-        "inputs": inputs,
-        "midi_inputs": midi_inputs,
-        "status": format_engine_status_json(&st, &state.audio_engine)
-    }))
+async fn virgo_audio_list_devices(state: State<'_, DesktopState>) -> Result<Value, String> {
+    let audio = Arc::clone(&state.audio_engine);
+    tauri::async_runtime::spawn_blocking(move || {
+        let all = audio.list_devices().unwrap_or_default();
+        let outputs: Vec<_> = all.iter().filter(|d| !d.is_input).cloned().collect();
+        let inputs: Vec<_> = all.iter().filter(|d| d.is_input).cloned().collect();
+        let midi_inputs = audio.list_midi_inputs().unwrap_or_default();
+        let st = audio.status();
+        json!({
+            "outputs": outputs,
+            "inputs": inputs,
+            "midi_inputs": midi_inputs,
+            "status": format_engine_status_json(&st, &audio)
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[derive(Deserialize)]
@@ -600,61 +898,63 @@ struct AudioConfigurePayload {
 }
 
 #[tauri::command]
-fn virgo_audio_configure(
+async fn virgo_audio_configure(
     state: State<'_, DesktopState>,
     config: AudioConfigurePayload,
 ) -> Result<Value, String> {
-    let mut next_cfg: AudioEngineConfig = state.audio_engine.config();
-    if let Some(mode) = config.driver_mode.as_deref() {
-        next_cfg.driver_mode = if mode.eq_ignore_ascii_case("wasapi_exclusive") {
-            DriverMode::WasapiExclusive
-        } else {
-            DriverMode::WasapiShared
-        };
-    }
-    if config.output_device_id.is_some() {
-        next_cfg.output_device_id = config
-            .output_device_id
-            .filter(|s| !s.trim().is_empty() && s != "default");
-    }
-    if config.input_device_id.is_some() {
-        next_cfg.input_device_id = config
-            .input_device_id
-            .filter(|s| !s.trim().is_empty() && s != "default");
-    }
-    if let Some(sr) = config.sample_rate {
-        next_cfg.sample_rate = sr.clamp(44_100, 192_000);
-    }
-    if let Some(buf) = config.buffer_frames {
-        next_cfg.buffer_frames = buf.clamp(64, 2048);
-    }
-
-    let st = state
-        .audio_engine
-        .configure(next_cfg)
-        .map_err(|e| e.to_string())?;
-
-    if let Some(midi_port) = config.midi_input_port {
-        if midi_port.trim().is_empty() {
-            let _ = state.audio_engine.connect_midi_input(None);
-        } else {
-            let _ = state.audio_engine.connect_midi_input(Some(&midi_port));
+    let st_ctx = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut next_cfg: AudioEngineConfig = st_ctx.audio_engine.config();
+        if let Some(mode) = config.driver_mode.as_deref() {
+            next_cfg.driver_mode = if mode.eq_ignore_ascii_case("wasapi_exclusive") {
+                DriverMode::WasapiExclusive
+            } else {
+                DriverMode::WasapiShared
+            };
         }
-    }
+        if config.output_device_id.is_some() {
+            next_cfg.output_device_id = config
+                .output_device_id
+                .filter(|s| !s.trim().is_empty() && s != "default");
+        }
+        if config.input_device_id.is_some() {
+            next_cfg.input_device_id = config
+                .input_device_id
+                .filter(|s| !s.trim().is_empty() && s != "default");
+        }
+        if let Some(sr) = config.sample_rate {
+            next_cfg.sample_rate = sr.clamp(44_100, 192_000);
+        }
+        if let Some(buf) = config.buffer_frames {
+            next_cfg.buffer_frames = buf.clamp(64, 2048);
+        }
 
-    // Recompile graph at the newly negotiated sample rate
-    if let Ok(sess) = state.session.lock() {
-        sync_audio_graph(
-            &state.workspace_root,
-            &state.audio_engine,
-            &state.sf2_cache,
-            &state.track_id_order,
-            sess.project(),
-            sess.project_dir(),
-        );
-    }
+        let st = st_ctx
+            .audio_engine
+            .configure(next_cfg)
+            .map_err(|e| e.to_string())?;
 
-    Ok(format_engine_status_json(&st, &state.audio_engine))
+        if let Some(midi_port) = config.midi_input_port {
+            if midi_port.trim().is_empty() {
+                let _ = st_ctx.audio_engine.connect_midi_input(None);
+            } else {
+                let _ = st_ctx.audio_engine.connect_midi_input(Some(&midi_port));
+            }
+        }
+
+        // Recompile graph asynchronously at the newly negotiated sample rate
+        if let Ok(sess) = st_ctx.session.lock() {
+            st_ctx.graph_scheduler.schedule(
+                sess.project().clone(),
+                sess.project_dir().to_path_buf(),
+                false,
+            );
+        }
+
+        Ok(format_engine_status_json(&st, &st_ctx.audio_engine))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -749,10 +1049,17 @@ fn virgo_audio_start_recording(
 }
 
 #[tauri::command]
-fn virgo_audio_stop_recording(
+async fn virgo_audio_stop_recording(
     app: AppHandle,
     state: State<'_, DesktopState>,
 ) -> Result<Value, String> {
+    let st = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || virgo_audio_stop_recording_sync(app, &st))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn virgo_audio_stop_recording_sync(app: AppHandle, state: &DesktopState) -> Result<Value, String> {
     let rec_meta = state
         .active_recording
         .lock()
@@ -802,7 +1109,7 @@ fn virgo_audio_stop_recording(
     if let Some(trk) = proj.tracks.iter_mut().find(|t| t.id == meta.track_id) {
         trk.clips.push(clip.clone());
     }
-    commit_project_replace(&app, &state, proj, &format!("Recorded '{}'", clip.name))?;
+    commit_project_replace(&app, state, proj, &format!("Recorded '{}'", clip.name))?;
     Ok(json!({
         "ok": true,
         "clip": clip,
@@ -874,9 +1181,22 @@ fn parse_harmony_preset(s: &str) -> HarmonyPreset {
 }
 
 #[tauri::command]
-fn virgo_vocals_generate_harmony(
+async fn virgo_vocals_generate_harmony(
     app: AppHandle,
     state: State<'_, DesktopState>,
+    payload: HarmonyPayload,
+) -> Result<Value, String> {
+    let st = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        virgo_vocals_generate_harmony_sync(app, &st, payload)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn virgo_vocals_generate_harmony_sync(
+    app: AppHandle,
+    state: &DesktopState,
     payload: HarmonyPayload,
 ) -> Result<Value, String> {
     let (mut proj, proj_dir) = {
@@ -1037,7 +1357,7 @@ fn virgo_vocals_generate_harmony(
         "Generated {} harmony stack ({created_tracks} vocal layer(s))",
         payload.preset
     );
-    commit_project_replace(&app, &state, proj, &summary)?;
+    commit_project_replace(&app, state, proj, &summary)?;
     Ok(json!({
         "ok": true,
         "created_tracks": created_tracks,
@@ -1072,9 +1392,21 @@ fn resolve_audio_in_project(raw: &str, proj_dir: &Path, ws_root: &Path) -> Optio
 }
 
 #[tauri::command]
-fn virgo_dsp_bridge(
+async fn virgo_dsp_bridge(
     app: AppHandle,
     state: State<'_, DesktopState>,
+    action: String,
+    payload: Value,
+) -> Result<Value, String> {
+    let st = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || virgo_dsp_bridge_sync(app, &st, action, payload))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn virgo_dsp_bridge_sync(
+    app: AppHandle,
+    state: &DesktopState,
     action: String,
     payload: Value,
 ) -> Result<Value, String> {
@@ -1213,7 +1545,7 @@ fn virgo_dsp_bridge(
             )
             .analysis;
             let summary = format!("Mix Doctor applied {} fix(es)", applied.len());
-            commit_project_replace(&app, &state, fixed_proj, &summary)?;
+            commit_project_replace(&app, state, fixed_proj, &summary)?;
             Ok(json!({
                 "ok": true,
                 "applied_fixes": applied,
@@ -1268,7 +1600,7 @@ fn virgo_dsp_bridge(
                 .ok_or_else(|| format!("Track '{tid}' not found"))?;
             trk.clips.push(clip.clone());
             let summary = format!("Imported audio clip '{}'", clip.name);
-            commit_project_replace(&app, &state, proj, &summary)?;
+            commit_project_replace(&app, state, proj, &summary)?;
             Ok(json!({ "ok": true, "clip": clip, "summary": summary }))
         }
 
@@ -1380,7 +1712,7 @@ fn virgo_dsp_bridge(
 
             let final_clip = last_clip.ok_or_else(|| "No clip processed".to_string())?;
             let summary = format!("Processed vocal FX on '{}'", final_clip.name);
-            commit_project_replace(&app, &state, proj, &summary)?;
+            commit_project_replace(&app, state, proj, &summary)?;
             Ok(json!({ "ok": true, "clip": final_clip, "summary": summary }))
         }
 
@@ -1541,7 +1873,7 @@ fn virgo_dsp_bridge(
                 "Synthesized '{}' ({}, {})",
                 clip.name, rendered.active_provider, rendered.language_used
             );
-            commit_project_replace(&app, &state, proj, &summary)?;
+            commit_project_replace(&app, state, proj, &summary)?;
             Ok(json!({
                 "ok": true,
                 "clip": clip,
@@ -1613,7 +1945,7 @@ fn virgo_dsp_bridge(
             proj.tracks.push(new_trk.clone());
 
             let summary = format!("Bounced '{}' to editable waveform", new_clip.name);
-            commit_project_replace(&app, &state, proj, &summary)?;
+            commit_project_replace(&app, state, proj, &summary)?;
             Ok(json!({
                 "ok": true,
                 "track": new_trk,
@@ -1718,7 +2050,7 @@ fn virgo_dsp_bridge(
                 trk.clips.push(clip.clone());
             }
             let summary = format!("Generated ElevenLabs TTS '{}'", clip.name);
-            commit_project_replace(&app, &state, proj, &summary)?;
+            commit_project_replace(&app, state, proj, &summary)?;
             Ok(json!({
                 "ok": true,
                 "track_id": tid,
@@ -1732,9 +2064,23 @@ fn virgo_dsp_bridge(
 }
 
 #[tauri::command]
-fn virgo_comp_flatten(
+async fn virgo_comp_flatten(
     app: AppHandle,
     state: State<'_, DesktopState>,
+    track_id: String,
+    clip_id: String,
+) -> Result<Value, String> {
+    let st = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        virgo_comp_flatten_sync(app, &st, track_id, clip_id)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn virgo_comp_flatten_sync(
+    app: AppHandle,
+    state: &DesktopState,
     track_id: String,
     clip_id: String,
 ) -> Result<Value, String> {
@@ -1781,7 +2127,7 @@ fn virgo_comp_flatten(
         "Flattened swipe-comp ({} splice region(s)) on '{}'",
         res.regions_rendered, src_clip.name
     );
-    commit_project_replace(&app, &state, proj, &summary)?;
+    commit_project_replace(&app, state, proj, &summary)?;
     Ok(json!({
         "ok": true,
         "output_path": rel_path,
@@ -1792,9 +2138,23 @@ fn virgo_comp_flatten(
 }
 
 #[tauri::command]
-fn virgo_import_external_project(
+async fn virgo_import_external_project(
     app: AppHandle,
     state: State<'_, DesktopState>,
+    filename: String,
+    bytes: Vec<u8>,
+) -> Result<Value, String> {
+    let st = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        virgo_import_external_project_sync(app, &st, filename, bytes)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn virgo_import_external_project_sync(
+    app: AppHandle,
+    state: &DesktopState,
     filename: String,
     bytes: Vec<u8>,
 ) -> Result<Value, String> {
@@ -1835,7 +2195,7 @@ fn virgo_import_external_project(
         report.imported_notes,
         report.warnings.len()
     );
-    commit_project_replace(&app, &state, report.project, &summary)?;
+    commit_project_replace(&app, state, report.project, &summary)?;
     Ok(json!({
         "ok": true,
         "source_format": report.source_format,
@@ -1866,136 +2226,136 @@ fn virgo_ai_producer_set_key(api_key: Option<String>) -> Result<Value, String> {
 }
 
 #[tauri::command]
-fn virgo_ai_producer_propose(
+async fn virgo_ai_producer_propose(
     app: AppHandle,
     state: State<'_, DesktopState>,
     payload: ai_producer::AiProducerRequest,
 ) -> Result<Value, String> {
-    let (proposal, branch, proj_clone, proj_dir) = {
-        let mut sess = state
-            .session
-            .lock()
-            .map_err(|_| "Session lock poisoned".to_string())?;
-        let (prop, br) = ai_producer::propose_branch(
-            &mut sess,
-            &state.workspace_root,
-            &state.sf2_cache,
-            &state.vocals_engine,
-            &payload,
-        )?;
-        emit_state_sync(
-            &app,
-            &sess,
-            "ui",
-            &format!("AI Producer staged '{}'", prop.title),
-        );
-        (
-            prop,
-            br,
-            sess.project().clone(),
-            sess.project_dir().to_path_buf(),
-        )
-    };
-    if let Ok(mut guard) = state.ai_producer_branch.lock() {
-        *guard = Some(branch);
-    }
-    sync_audio_graph(
-        &state.workspace_root,
-        &state.audio_engine,
-        &state.sf2_cache,
-        &state.track_id_order,
-        &proj_clone,
-        &proj_dir,
-    );
-    serde_json::to_value(&proposal).map_err(|e| e.to_string())
+    let st = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        st.self_write.mark_self_write();
+        let (proposal, branch, proj_clone, proj_dir) = {
+            let mut sess = st
+                .session
+                .lock()
+                .map_err(|_| "Session lock poisoned".to_string())?;
+            let (prop, br) = ai_producer::propose_branch(
+                &mut sess,
+                &st.workspace_root,
+                &st.sf2_cache,
+                &st.vocals_engine,
+                &payload,
+            )?;
+            st.self_write.mark_self_write();
+            emit_state_sync(
+                &app,
+                &sess,
+                "ui",
+                &format!("AI Producer staged '{}'", prop.title),
+            );
+            (
+                prop,
+                br,
+                sess.project().clone(),
+                sess.project_dir().to_path_buf(),
+            )
+        };
+        if let Ok(mut guard) = st.ai_producer_branch.lock() {
+            *guard = Some(branch);
+        }
+        st.graph_scheduler.schedule(proj_clone, proj_dir, false);
+        serde_json::to_value(&proposal).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn virgo_ai_producer_apply(
+async fn virgo_ai_producer_apply(
     app: AppHandle,
     state: State<'_, DesktopState>,
 ) -> Result<Value, String> {
-    let branch_title = state
-        .ai_producer_branch
-        .lock()
-        .ok()
-        .and_then(|mut g| g.take())
-        .map(|b| b.title)
-        .unwrap_or_else(|| "AI Producer Edit".to_string());
-    let summary = format!("Applied AI Producer: {branch_title} (1 Undo step)");
-    let (proj_clone, proj_dir) = {
-        let mut sess = state
-            .session
+    let st = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let branch_title = st
+            .ai_producer_branch
             .lock()
-            .map_err(|_| "Session lock poisoned".to_string())?;
-        let mut params = Map::new();
-        params.insert("summary".into(), Value::String(summary.clone()));
-        sess.execute(
-            CommandRequest {
-                id: "tx.commit".into(),
-                params,
-                expected_revision: None,
-                request_id: None,
-            },
-            CommandSource::Ui,
-        )
-        .map_err(|e| e.message)?;
-        emit_state_sync(&app, &sess, "ui", &summary);
-        (sess.project().clone(), sess.project_dir().to_path_buf())
-    };
-    sync_audio_graph(
-        &state.workspace_root,
-        &state.audio_engine,
-        &state.sf2_cache,
-        &state.track_id_order,
-        &proj_clone,
-        &proj_dir,
-    );
-    Ok(json!({ "ok": true, "summary": summary }))
-}
-
-#[tauri::command]
-fn virgo_ai_producer_discard(
-    app: AppHandle,
-    state: State<'_, DesktopState>,
-) -> Result<Value, String> {
-    let branch_title = state
-        .ai_producer_branch
-        .lock()
-        .ok()
-        .and_then(|mut g| g.take())
-        .map(|b| b.title)
-        .unwrap_or_else(|| "AI Producer Edit".to_string());
-    let summary = format!("Discarded AI Producer branch: {branch_title}");
-    let (proj_clone, proj_dir) = {
-        let mut sess = state
-            .session
-            .lock()
-            .map_err(|_| "Session lock poisoned".to_string())?;
-        if sess.in_transaction() {
+            .ok()
+            .and_then(|mut g| g.take())
+            .map(|b| b.title)
+            .unwrap_or_else(|| "AI Producer Edit".to_string());
+        let summary = format!("Applied AI Producer: {branch_title} (1 Undo step)");
+        st.self_write.mark_self_write();
+        let (proj_clone, proj_dir) = {
+            let mut sess = st
+                .session
+                .lock()
+                .map_err(|_| "Session lock poisoned".to_string())?;
+            let mut params = Map::new();
+            params.insert("summary".into(), Value::String(summary.clone()));
             sess.execute(
                 CommandRequest {
-                    id: "tx.rollback".into(),
-                    params: Map::new(),
+                    id: "tx.commit".into(),
+                    params,
                     expected_revision: None,
                     request_id: None,
                 },
                 CommandSource::Ui,
             )
             .map_err(|e| e.message)?;
-        }
-        emit_state_sync(&app, &sess, "ui", &summary);
-        (sess.project().clone(), sess.project_dir().to_path_buf())
-    };
-    sync_audio_graph(
-        &state.workspace_root,
-        &state.audio_engine,
-        &state.sf2_cache,
-        &state.track_id_order,
-        &proj_clone,
-        &proj_dir,
-    );
-    Ok(json!({ "ok": true, "summary": summary }))
+            st.self_write.mark_self_write();
+            emit_state_sync(&app, &sess, "ui", &summary);
+            (sess.project().clone(), sess.project_dir().to_path_buf())
+        };
+        st.graph_scheduler.schedule(proj_clone, proj_dir, false);
+        Ok(json!({ "ok": true, "summary": summary }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn virgo_ai_producer_discard(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<Value, String> {
+    let st = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let branch_title = st
+            .ai_producer_branch
+            .lock()
+            .ok()
+            .and_then(|mut g| g.take())
+            .map(|b| b.title)
+            .unwrap_or_else(|| "AI Producer Edit".to_string());
+        let summary = format!("Discarded AI Producer branch: {branch_title}");
+        st.self_write.mark_self_write();
+        let (proj_clone, proj_dir) = {
+            let mut sess = st
+                .session
+                .lock()
+                .map_err(|_| "Session lock poisoned".to_string())?;
+            if sess.in_transaction() {
+                sess.execute(
+                    CommandRequest {
+                        id: "tx.rollback".into(),
+                        params: Map::new(),
+                        expected_revision: None,
+                        request_id: None,
+                    },
+                    CommandSource::Ui,
+                )
+                .map_err(|e| e.message)?;
+            }
+            st.self_write.mark_self_write();
+            emit_state_sync(&app, &sess, "ui", &summary);
+            (sess.project().clone(), sess.project_dir().to_path_buf())
+        };
+        st.graph_scheduler.schedule(proj_clone, proj_dir, false);
+        Ok(json!({ "ok": true, "summary": summary }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 fn format_plugin_stats(mgr: &PluginHostManager) -> Value {
@@ -2035,26 +2395,30 @@ fn virgo_plugins_list(state: State<'_, DesktopState>) -> Result<Value, String> {
 }
 
 #[tauri::command]
-fn virgo_plugins_scan(
+async fn virgo_plugins_scan(
     state: State<'_, DesktopState>,
     extra_dirs: Option<Vec<String>>,
 ) -> Result<Value, String> {
-    let dirs: Vec<PathBuf> = extra_dirs
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|s| !s.trim().is_empty())
-        .map(PathBuf::from)
-        .collect();
-    let mut mgr = state
-        .plugin_manager
-        .lock()
-        .map_err(|_| "Plugin manager lock poisoned".to_string())?;
-    let _ = mgr.scan_all(&dirs).map_err(|e| e.to_string())?;
-    Ok(json!({
-        "plugins": mgr.registry().plugins(),
-        "stats": format_plugin_stats(&mgr),
-        "quarantined": mgr.quarantine().entries()
-    }))
+    let mgr_arc = Arc::clone(&state.plugin_manager);
+    tauri::async_runtime::spawn_blocking(move || {
+        let dirs: Vec<PathBuf> = extra_dirs
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from)
+            .collect();
+        let mut mgr = mgr_arc
+            .lock()
+            .map_err(|_| "Plugin manager lock poisoned".to_string())?;
+        let _ = mgr.scan_all(&dirs).map_err(|e| e.to_string())?;
+        Ok(json!({
+            "plugins": mgr.registry().plugins(),
+            "stats": format_plugin_stats(&mgr),
+            "quarantined": mgr.quarantine().entries()
+        }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -2076,9 +2440,20 @@ fn virgo_plugins_set_isolation(
 }
 
 #[tauri::command]
-fn virgo_plugins_load_slot(
+async fn virgo_plugins_load_slot(
     app: AppHandle,
     state: State<'_, DesktopState>,
+    payload: LoadPluginSlotPayload,
+) -> Result<Value, String> {
+    let st = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || virgo_plugins_load_slot_sync(app, &st, payload))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn virgo_plugins_load_slot_sync(
+    app: AppHandle,
+    state: &DesktopState,
     payload: LoadPluginSlotPayload,
 ) -> Result<Value, String> {
     let fmt = PluginFormat::from_format_str(&payload.format)
@@ -2128,7 +2503,7 @@ fn virgo_plugins_load_slot(
     }
 
     let summary = format!("Loaded isolated {} plugin '{}'", fmt.as_str().to_uppercase(), payload.name);
-    commit_project_replace(&app, &state, proj, &summary)?;
+    commit_project_replace(&app, state, proj, &summary)?;
     Ok(json!({
         "ok": true,
         "slot_id": slot_id,
@@ -2166,9 +2541,23 @@ fn virgo_plugins_set_param(
 }
 
 #[tauri::command]
-fn virgo_plugins_save_state(
+async fn virgo_plugins_save_state(
     app: AppHandle,
     state: State<'_, DesktopState>,
+    track_id: String,
+    slot_id: String,
+) -> Result<Value, String> {
+    let st = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        virgo_plugins_save_state_sync(app, &st, track_id, slot_id)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn virgo_plugins_save_state_sync(
+    app: AppHandle,
+    state: &DesktopState,
     track_id: String,
     slot_id: String,
 ) -> Result<Value, String> {
@@ -2194,7 +2583,7 @@ fn virgo_plugins_save_state(
     }
     commit_project_replace(
         &app,
-        &state,
+        state,
         proj,
         &format!("Saved plugin preset blob {}", &sha256[..12.min(sha256.len())]),
     )?;
@@ -2228,9 +2617,23 @@ fn virgo_plugins_close_editor(
 }
 
 #[tauri::command]
-fn virgo_plugins_remove_slot(
+async fn virgo_plugins_remove_slot(
     app: AppHandle,
     state: State<'_, DesktopState>,
+    track_id: String,
+    slot_id: String,
+) -> Result<(), String> {
+    let st = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        virgo_plugins_remove_slot_sync(app, &st, track_id, slot_id)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn virgo_plugins_remove_slot_sync(
+    app: AppHandle,
+    state: &DesktopState,
     track_id: String,
     slot_id: String,
 ) -> Result<(), String> {
@@ -2247,7 +2650,7 @@ fn virgo_plugins_remove_slot(
     if let Some(trk) = proj.tracks.iter_mut().find(|t| t.id == track_id) {
         trk.plugin_slots.retain(|s| s.id != slot_id);
     }
-    commit_project_replace(&app, &state, proj, &format!("Removed plugin slot '{slot_id}'"))?;
+    commit_project_replace(&app, state, proj, &format!("Removed plugin slot '{slot_id}'"))?;
     Ok(())
 }
 
@@ -2257,17 +2660,66 @@ struct BackgroundServicesCtx {
     session: Arc<Mutex<Session>>,
     audio_engine: Arc<AudioEngine>,
     sf2_cache: Arc<Sf2Cache>,
+    asset_cache: Arc<AudioAssetCache>,
+    graph_scheduler: Arc<GraphCompileScheduler>,
+    self_write: Arc<SelfWriteTracker>,
     track_id_order: Arc<Mutex<Vec<String>>>,
     approved: Arc<Mutex<HashSet<String>>>,
     pending: Arc<Mutex<HashSet<String>>>,
 }
 
 fn spawn_background_services(ctx: BackgroundServicesCtx) {
+    // 0. Coalescing Background Audio Graph Compiler Thread (latest-wins; never stalls UI thread!)
+    let gc_sched = Arc::clone(&ctx.graph_scheduler);
+    let gc_root = ctx.workspace_root.clone();
+    let gc_audio = Arc::clone(&ctx.audio_engine);
+    let gc_sf2 = Arc::clone(&ctx.sf2_cache);
+    let gc_assets = Arc::clone(&ctx.asset_cache);
+    let gc_order = Arc::clone(&ctx.track_id_order);
+    let _ = thread::Builder::new()
+        .name("virgo-graph-compiler".into())
+        .spawn(move || {
+            while let Some(job) = gc_sched.wait_take() {
+                if job.clear_asset_cache {
+                    gc_assets.clear();
+                }
+                sync_audio_graph(
+                    &gc_root,
+                    &gc_audio,
+                    &gc_sf2,
+                    &gc_assets,
+                    &gc_order,
+                    &job.project,
+                    &job.project_dir,
+                );
+            }
+        });
+
+    // 0b. Debounced Background Autosave Flusher (450 ms quiet window after rapid slider/knob edits)
+    let as_sess = Arc::clone(&ctx.session);
+    let as_sw = Arc::clone(&ctx.self_write);
+    let _ = thread::Builder::new()
+        .name("virgo-autosave".into())
+        .spawn(move || loop {
+            thread::sleep(Duration::from_millis(120));
+            if as_sw.ms_since_dirty() < 450 {
+                continue;
+            }
+            if let Ok(mut sess) = as_sess.lock()
+                && sess.is_dirty()
+            {
+                as_sw.mark_self_write();
+                let _ = sess.flush_to_disk();
+                as_sw.mark_self_write();
+            }
+        });
+
     // 1. Local Named Pipe MCP Attach Server (zero TCP ports!)
     let pipe_app = ctx.app.clone();
     let pipe_sess = Arc::clone(&ctx.session);
     let pipe_audio = Arc::clone(&ctx.audio_engine);
-    let pipe_sf2 = Arc::clone(&ctx.sf2_cache);
+    let pipe_sched = Arc::clone(&ctx.graph_scheduler);
+    let pipe_sw = Arc::clone(&ctx.self_write);
     let pipe_order = Arc::clone(&ctx.track_id_order);
     let pipe_root = ctx.workspace_root.clone();
     let approved = Arc::clone(&ctx.approved);
@@ -2283,9 +2735,9 @@ fn spawn_background_services(ctx: BackgroundServicesCtx) {
             let app_ref = pipe_app.clone();
             let sess_ref = Arc::clone(&pipe_sess);
             let audio_ref = Arc::clone(&pipe_audio);
-            let sf2_ref = Arc::clone(&pipe_sf2);
+            let sched_ref = Arc::clone(&pipe_sched);
+            let sw_ref = Arc::clone(&pipe_sw);
             let order_ref = Arc::clone(&pipe_order);
-            let ws_ref = pipe_root.clone();
             let appr_ref = Arc::clone(&approved);
             let pend_ref = Arc::clone(&pending);
             let _ = serve_single_connection(stream, move |env| {
@@ -2314,84 +2766,117 @@ fn spawn_background_services(ctx: BackgroundServicesCtx) {
                     ));
                 }
 
-                let (resp, proj_clone, proj_dir) = {
+                let cmd_id = env.request.id.clone();
+                let cmd_params = env.request.params.clone();
+                let mutates = find_spec(&cmd_id).is_none_or(|s| s.mutates);
+                let (resp, prev_bpm, proj_clone, proj_dir) = {
                     let mut sess = sess_ref.lock().map_err(|_| {
                         CommandError::new(ErrorCode::InternalError, "Session lock poisoned")
                     })?;
+                    let prev_bpm = sess.project().transport.bpm;
+                    if mutates || cmd_id == "project.save" {
+                        sw_ref.mark_self_write();
+                    }
                     let resp = sess.execute(env.request, CommandSource::Mcp)?;
-                    emit_state_sync(&app_ref, &sess, "mcp", &resp.summary);
-                    (resp, sess.project().clone(), sess.project_dir().to_path_buf())
+                    if mutates || cmd_id == "project.save" {
+                        sw_ref.mark_self_write();
+                    }
+                    if mutates {
+                        emit_state_sync(&app_ref, &sess, "mcp", &resp.summary);
+                        (
+                            resp,
+                            prev_bpm,
+                            Some(sess.project().clone()),
+                            sess.project_dir().to_path_buf(),
+                        )
+                    } else {
+                        (resp, prev_bpm, None, sess.project_dir().to_path_buf())
+                    }
                 };
-                sync_audio_graph(&ws_ref, &audio_ref, &sf2_ref, &order_ref, &proj_clone, &proj_dir);
+                if let Some(proj) = proj_clone
+                    && !try_apply_live_audio_update(
+                        &audio_ref,
+                        &order_ref,
+                        &cmd_id,
+                        &cmd_params,
+                        prev_bpm,
+                        &proj,
+                    )
+                {
+                    let clear = matches!(cmd_id.as_str(), "project.load" | "project.create");
+                    sched_ref.schedule(proj, proj_dir, clear);
+                }
                 Ok(resp)
             });
         }
     });
 
-    // 2. Live Split-Folder Project File Watcher (100 ms burst grouping)
+    // 2. Live Split-Folder Project File Watcher (ignores Virgo's own writes to prevent reload races!)
     let watch_app = ctx.app.clone();
     let watch_sess = Arc::clone(&ctx.session);
-    let watch_audio = Arc::clone(&ctx.audio_engine);
-    let watch_sf2 = Arc::clone(&ctx.sf2_cache);
-    let watch_order = Arc::clone(&ctx.track_id_order);
-    let watch_root = ctx.workspace_root.clone();
+    let watch_sched = Arc::clone(&ctx.graph_scheduler);
+    let watch_sw = Arc::clone(&ctx.self_write);
     thread::spawn(move || {
         let mut active_dir = PathBuf::new();
         let mut watcher: Option<ProjectWatcher> = None;
         loop {
-            thread::sleep(Duration::from_millis(120));
-            let cur_dir = watch_sess
+            thread::sleep(Duration::from_millis(160));
+            let (cur_dir, is_dirty) = watch_sess
                 .lock()
-                .map(|s| s.project_dir().to_path_buf())
-                .unwrap_or_default();
+                .map(|s| (s.project_dir().to_path_buf(), s.is_dirty()))
+                .unwrap_or_else(|_| (PathBuf::new(), false));
             if cur_dir != active_dir && cur_dir.is_dir() {
                 active_dir = cur_dir.clone();
                 watcher = ProjectWatcher::start(&active_dir).ok();
             }
-            if let Some(ref mut w) = watcher
-                && w.poll_ready().is_some()
-            {
-                let mut synced: Option<(ProjectState, PathBuf)> = None;
-                if let Ok(mut sess) = watch_sess.lock()
-                    && let Ok(changed) = sess.reload_from_disk_if_valid()
-                {
-                    if changed {
-                        emit_state_sync(
-                            &watch_app,
-                            &sess,
-                            "watcher",
-                            "Reloaded live edits from project folder",
-                        );
-                        synced = Some((sess.project().clone(), sess.project_dir().to_path_buf()));
-                    } else if !sess.last_problems().is_empty() {
-                        let _ = watch_app.emit(
-                            "virgo:problems",
-                            json!({ "problems": sess.last_problems() }),
-                        );
-                    }
+            if let Some(ref mut w) = watcher {
+                // Suppress and drain any OS notify burst caused by Virgo's own writes or while
+                // in-memory deferred slider edits are pending flush.
+                if is_dirty || watch_sw.recently_self_wrote(750) {
+                    w.drain_and_clear();
+                    continue;
                 }
-                if let Some((proj_clone, proj_dir)) = synced {
-                    sync_audio_graph(
-                        &watch_root,
-                        &watch_audio,
-                        &watch_sf2,
-                        &watch_order,
-                        &proj_clone,
-                        &proj_dir,
-                    );
+                if w.poll_ready().is_some() {
+                    let mut synced: Option<(ProjectState, PathBuf)> = None;
+                    if let Ok(mut sess) = watch_sess.lock() {
+                        if sess.is_dirty() || watch_sw.recently_self_wrote(750) {
+                            w.drain_and_clear();
+                            continue;
+                        }
+                        if let Ok(changed) = sess.reload_from_disk_if_valid() {
+                            if changed {
+                                emit_state_sync(
+                                    &watch_app,
+                                    &sess,
+                                    "watcher",
+                                    "Reloaded live edits from project folder",
+                                );
+                                synced =
+                                    Some((sess.project().clone(), sess.project_dir().to_path_buf()));
+                            } else if !sess.last_problems().is_empty() {
+                                let _ = watch_app.emit(
+                                    "virgo:problems",
+                                    json!({ "problems": sess.last_problems() }),
+                                );
+                            }
+                        }
+                    }
+                    if let Some((proj_clone, proj_dir)) = synced {
+                        watch_sched.schedule(proj_clone, proj_dir, false);
+                    }
                 }
             }
         }
     });
 
-    // 3. 60 Hz Lock-Free Native MeterBank & Playhead Emitter (zero semantic UI re-renders!)
+    // 3. 30 Hz Lock-Free Native MeterBank & Playhead Emitter (smooth meters, low WebView IPC load)
     let meter_app = ctx.app;
     let meter_audio = ctx.audio_engine;
     let meter_order = ctx.track_id_order;
     thread::spawn(move || {
         let mut was_active = false;
         loop {
-            thread::sleep(Duration::from_millis(16));
+            thread::sleep(Duration::from_millis(33));
             let _ = meter_audio.reclaim_garbage();
             let snap = meter_audio.meter_snapshot();
             let is_active = snap.playing
@@ -2454,6 +2939,9 @@ fn main() {
     let _ = audio_engine.connect_midi_input(None);
 
     let sf2_cache = Arc::new(Sf2Cache::new());
+    let asset_cache = Arc::new(AudioAssetCache::new());
+    let graph_scheduler = Arc::new(GraphCompileScheduler::new());
+    let self_write = Arc::new(SelfWriteTracker::new());
     let vocals_engine = Arc::new(DiffSingerEngine::from_workspace(&workspace_root));
     let plugin_manager = Arc::new(Mutex::new(PluginHostManager::new(&workspace_root, None)));
     let track_id_order = Arc::new(Mutex::new(Vec::new()));
@@ -2462,15 +2950,13 @@ fn main() {
     let approved_mcp_clients = Arc::new(Mutex::new(HashSet::new()));
     let pending_mcp_clients = Arc::new(Mutex::new(HashSet::new()));
 
-    // Compile initial audio graph for the opened project immediately
+    // Queue initial audio graph compilation asynchronously so the desktop window opens immediately!
     if let Ok(sess) = session.lock() {
-        sync_audio_graph(
-            &workspace_root,
-            &audio_engine,
-            &sf2_cache,
-            &track_id_order,
-            sess.project(),
-            sess.project_dir(),
+        let _ = audio_engine.apply_project_transport(&sess.project().transport);
+        graph_scheduler.schedule(
+            sess.project().clone(),
+            sess.project_dir().to_path_buf(),
+            false,
         );
     }
 
@@ -2479,6 +2965,8 @@ fn main() {
         session: Arc::clone(&session),
         audio_engine: Arc::clone(&audio_engine),
         sf2_cache: Arc::clone(&sf2_cache),
+        graph_scheduler: Arc::clone(&graph_scheduler),
+        self_write: Arc::clone(&self_write),
         vocals_engine: Arc::clone(&vocals_engine),
         plugin_manager: Arc::clone(&plugin_manager),
         track_id_order: Arc::clone(&track_id_order),
@@ -2490,7 +2978,11 @@ fn main() {
 
     let bg_audio = Arc::clone(&audio_engine);
     let bg_sf2 = Arc::clone(&sf2_cache);
+    let bg_assets = Arc::clone(&asset_cache);
+    let bg_sched = Arc::clone(&graph_scheduler);
+    let bg_sw = Arc::clone(&self_write);
     let bg_order = Arc::clone(&track_id_order);
+    let exit_sess = Arc::clone(&session);
     let res = tauri::Builder::default()
         .manage(state)
         .setup(move |app| {
@@ -2511,6 +3003,9 @@ fn main() {
                 session: Arc::clone(&session),
                 audio_engine: Arc::clone(&bg_audio),
                 sf2_cache: Arc::clone(&bg_sf2),
+                asset_cache: Arc::clone(&bg_assets),
+                graph_scheduler: Arc::clone(&bg_sched),
+                self_write: Arc::clone(&bg_sw),
                 track_id_order: Arc::clone(&bg_order),
                 approved: Arc::clone(&approved_mcp_clients),
                 pending: Arc::clone(&pending_mcp_clients),
@@ -2571,6 +3066,10 @@ fn main() {
         ])
         .run(tauri::generate_context!());
 
+    // Flush any deferred debounced autosave cleanly before exiting so no slider tweak is lost.
+    if let Ok(mut sess) = exit_sess.lock() {
+        let _ = sess.flush_to_disk();
+    }
     if let Ok(mut mgr) = plugin_manager.lock() {
         mgr.shutdown_all();
     }

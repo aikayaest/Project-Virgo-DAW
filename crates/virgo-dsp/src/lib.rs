@@ -846,4 +846,103 @@ mod tests {
         assert!(joined.contains("bass bus is") && joined.contains("louder than drums"));
         Ok(())
     }
+
+    #[test]
+    fn test_sf2_normalizer_handles_odd_info_chunks_and_preset_fallback()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let sr = 44_100_u32;
+        let period = (f64::from(sr) / midi_to_hz(60.0)).round() as usize;
+        let pcm = gen_sine(midi_to_hz(60.0), 0.7, sr, period * 16);
+        let valid = build_minimal_sf2_bytes("ValidEven", "Tone", sr, 60, &pcm, period * 2, period * 14, 1);
+
+        // Extract `sdta` and `pdta` LIST chunks from `valid`, then rebuild with odd-sized RIFF INFO
+        // sub-chunks (matching Virgo v1's Python SF2 writer: INAM=25, ISFT=27 + unknown IGNR=5).
+        let mut pos = 12usize;
+        let mut sdta_chunk = Vec::new();
+        let mut pdta_chunk = Vec::new();
+        while pos + 8 <= valid.len() {
+            let sz = u32::from_le_bytes(valid[pos + 4..pos + 8].try_into()?) as usize;
+            let end = pos + 8 + sz + (sz & 1);
+            if &valid[pos..pos + 4] == b"LIST" && pos + 12 <= valid.len() {
+                let lt = &valid[pos + 8..pos + 12];
+                if lt == b"sdta" {
+                    sdta_chunk = valid[pos..end].to_vec();
+                } else if lt == b"pdta" {
+                    pdta_chunk = valid[pos..end].to_vec();
+                }
+            }
+            pos = end;
+        }
+        let make_riff_chunk = |tag: &[u8; 4], body: &[u8]| -> Vec<u8> {
+            let mut c = Vec::new();
+            c.extend_from_slice(tag);
+            c.extend_from_slice(&(body.len() as u32).to_le_bytes());
+            c.extend_from_slice(body);
+            if body.len() & 1 == 1 {
+                c.push(0); // RIFF word-alignment pad byte NOT counted in header size
+            }
+            c
+        };
+        let mut info_body = b"INFO".to_vec();
+        info_body.extend_from_slice(&make_riff_chunk(b"ifil", &[2, 0, 1, 0]));
+        info_body.extend_from_slice(&make_riff_chunk(b"isng", b"EMU8000\0"));
+        info_body.extend_from_slice(&make_riff_chunk(b"INAM", b"Virgo Odd Length Name!\0")); // 23 bytes (odd!)
+        info_body.extend_from_slice(&make_riff_chunk(b"IGNR", b"Orch\0")); // 5 bytes unknown tag!
+        info_body.extend_from_slice(&make_riff_chunk(b"ISFT", b"Virgo Python SF2 Writer!\0")); // 25 bytes (odd!)
+        let info_list = make_riff_chunk(b"LIST", &info_body);
+
+        let mut riff_body = b"sfbk".to_vec();
+        riff_body.extend_from_slice(&info_list);
+        riff_body.extend_from_slice(&sdta_chunk);
+        riff_body.extend_from_slice(&pdta_chunk);
+        let mut odd_sf2 = Vec::new();
+        odd_sf2.extend_from_slice(b"RIFF");
+        odd_sf2.extend_from_slice(&(riff_body.len() as u32).to_le_bytes());
+        odd_sf2.extend_from_slice(&riff_body);
+
+        // Raw `rustysynth` fails on odd INFO chunks; our loader MUST normalize and load cleanly.
+        assert!(rustysynth::SoundFont::new(&mut std::io::Cursor::new(&odd_sf2)).is_err());
+        let sf = load_sf2_from_bytes(&odd_sf2)?;
+        let mut synth = Sf2Synth::new(sf, sr)?;
+        // Non-existent (bank=7, program=99) MUST fall back to preset (0, 0) instead of silence.
+        synth.select_preset(0, 7, 99);
+        synth.note_on(0, 60, 100);
+        let mut l = vec![0.0_f32; 2048];
+        let mut r = vec![0.0_f32; 2048];
+        synth.process_block(&mut l, &mut r);
+        assert!(rms(&l) > 0.02 && rms(&r) > 0.02, "expected audible SF2 fallback output");
+        Ok(())
+    }
+
+    #[test]
+    fn test_limiter_monotonic_deque_enforces_exact_ceiling()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let sr = 44_100_u32;
+        let mut params = Map::new();
+        params.insert("ceiling_db".into(), Value::from(-1.0));
+        params.insert("threshold_db".into(), Value::from(-6.0));
+        params.insert("release_ms".into(), Value::from(50.0));
+        let mod_lim = FXModule {
+            id: "lim".into(),
+            fx_type: "limiter".into(),
+            enabled: true,
+            params,
+        };
+        let mut proc = FxProcessor::from_module(&mod_lim, 120.0, sr).ok_or("missing limiter")?;
+        let mut l = gen_sine(440.0, 0.9, sr, 8192);
+        let mut r = l.clone();
+        // Inject sharp impulses inside the signal
+        for idx in [500, 1234, 4096, 6500] {
+            l[idx] = 2.4;
+            r[idx] = -2.4;
+        }
+        proc.process_block(&mut l, &mut r, None);
+        let ceil = db_to_linear(-1.0) as f32 + 1e-4;
+        for (&sl, &sr_s) in l.iter().zip(r.iter()) {
+            assert!(sl.is_finite() && sr_s.is_finite());
+            assert!(sl.abs() <= ceil && sr_s.abs() <= ceil, "exceeded ceiling: {sl}, {sr_s}");
+        }
+        assert!(rms(&l[512..]) > 0.25);
+        Ok(())
+    }
 }

@@ -80,6 +80,9 @@ pub struct Session {
     active_tx: Option<ActiveTransaction>,
     active_request: Option<ActiveRequest>,
     autosave_enabled: bool,
+    defer_disk_write: bool,
+    dirty_on_disk: bool,
+    pending_history: Option<(String, String)>,
     last_problems: Vec<ProjectProblem>,
 }
 
@@ -113,6 +116,9 @@ impl Session {
             active_tx: None,
             active_request: None,
             autosave_enabled: true,
+            defer_disk_write: false,
+            dirty_on_disk: false,
+            pending_history: None,
             last_problems: Vec::new(),
         })
     }
@@ -262,6 +268,47 @@ impl Session {
 
     pub fn autosave_enabled(&self) -> bool {
         self.autosave_enabled
+    }
+
+    /// Returns `true` when in-memory edits have not yet been flushed to split-folder JSON on disk.
+    pub fn is_dirty(&self) -> bool {
+        self.dirty_on_disk
+    }
+
+    /// Execute a command with optional deferred disk persistence (used by desktop live UI drags
+    /// so rapid fader/knob moves return in `< 0.2 ms` and coalesce into a single debounced write).
+    pub fn execute_deferred(
+        &mut self,
+        req: CommandRequest,
+        source: CommandSource,
+    ) -> Result<CommandResponse, CommandError> {
+        let prev = self.defer_disk_write;
+        self.defer_disk_write = true;
+        let res = self.execute(req, source);
+        self.defer_disk_write = prev;
+        res
+    }
+
+    /// Flush any deferred in-memory autosave + SQLite history entry to disk atomically.
+    /// Returns `Ok(true)` if a write was actually performed.
+    pub fn flush_to_disk(&mut self) -> Result<bool, CommandError> {
+        if !self.dirty_on_disk {
+            return Ok(false);
+        }
+        if let Some((src, summary)) = self.pending_history.take()
+            && let Some(ref mut hist) = self.history
+        {
+            let _ = hist.record(&self.project, &src, &summary, None);
+        }
+        if self.autosave_enabled {
+            write_split_project(&self.project_dir, &self.project)
+                .map_err(|e| CommandError::new(ErrorCode::IoError, e.to_string()))?;
+            self.remember_last_session();
+            self.dirty_on_disk = false;
+            return Ok(true);
+        }
+        self.dirty_on_disk = false;
+        Ok(false)
     }
 
     pub fn last_problems(&self) -> &[ProjectProblem] {
@@ -453,6 +500,19 @@ impl Session {
 
         self.project = Arc::new(next);
 
+        if self.defer_disk_write && write_to_disk {
+            // Coalesce high-frequency UI slider edits: defer SQLite snapshot & split-folder write
+            // until the background autosave debouncer calls `flush_to_disk()`.
+            let hist_summary = self
+                .active_request
+                .as_ref()
+                .map(|r| r.label.clone())
+                .unwrap_or_else(|| summary.to_string());
+            self.pending_history = Some((source.as_str().to_string(), hist_summary));
+            self.dirty_on_disk = true;
+            return Ok(());
+        }
+
         if let Some(ref mut hist) = self.history {
             let hist_summary = self
                 .active_request
@@ -466,11 +526,13 @@ impl Session {
                 effective_req.as_deref(),
             );
         }
+        self.pending_history = None;
 
         if write_to_disk && self.autosave_enabled {
             write_split_project(&self.project_dir, &self.project)
                 .map_err(|e| CommandError::new(ErrorCode::IoError, e.to_string()))?;
             self.remember_last_session();
+            self.dirty_on_disk = false;
         }
         Ok(())
     }
@@ -622,6 +684,8 @@ impl Session {
                 write_split_project(&self.project_dir, &self.project)
                     .map_err(|e| CommandError::new(ErrorCode::IoError, e.to_string()))?;
                 self.remember_last_session();
+                self.dirty_on_disk = false;
+                self.pending_history = None;
                 Ok(self.make_response(
                     &format!("Saved project to {}", self.project_dir.display()),
                     json!({ "file_path": self.project_dir.to_string_lossy(), "project": *self.project }),

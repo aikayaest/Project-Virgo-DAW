@@ -42,11 +42,163 @@ pub fn list_sf2_presets(sf: &SoundFont) -> Vec<Sf2PresetInfo> {
     presets
 }
 
-/// Load a `SoundFont` directly from an in-memory `.sf2` byte slice.
+/// Known `INFO` sub-chunk FourCCs accepted by `rustysynth::SoundFontInfo`.
+const RUSTYSYNTH_INFO_TAGS: &[[u8; 4]] = &[
+    *b"ifil", *b"isng", *b"INAM", *b"irom", *b"iver", *b"ICRD", *b"IENG", *b"IPRD", *b"ICOP",
+    *b"ICMT", *b"ISFT",
+];
+
+/// Normalize a RIFF/sfbk SoundFont 2 byte buffer so `rustysynth` parses every valid SF2 file:
+/// - Respects RIFF even-byte word-alignment padding (`size + (size & 1)`) while setting
+///   `INFO` text sub-chunk header sizes to even lengths (fixes v1/third-party SF2s with odd
+///   `INAM`/`ISFT`/`ICMT` sizes that cause `rustysynth` `ListContainsUnknownId`).
+/// - Drops unknown optional `INFO` tags unsupported by `rustysynth`.
+/// - Appends trailing zero guard samples to `smpl` if any `shdr` `end`/`end_loop` reaches or
+///   exceeds `wave_data.len()` (avoids false `SanityCheckFailed` on tight sample buffers).
+fn normalize_sf2_for_rustysynth(raw: &[u8]) -> Option<Vec<u8>> {
+    if raw.len() < 12 || &raw[0..4] != b"RIFF" || &raw[8..12] != b"sfbk" {
+        return None;
+    }
+
+    let mut info_subchunks: Vec<Vec<u8>> = Vec::new();
+    let mut smpl_bytes: Option<Vec<u8>> = None;
+    let mut pdta_subchunks: Vec<([u8; 4], Vec<u8>)> = Vec::new();
+
+    let mut pos = 12usize;
+    while pos + 8 <= raw.len() {
+        let cid = &raw[pos..pos + 4];
+        let csz = u32::from_le_bytes(raw[pos + 4..pos + 8].try_into().ok()?) as usize;
+        let body_start = pos + 8;
+        let body_end = body_start.saturating_add(csz).min(raw.len());
+
+        if cid == b"LIST" && body_start + 4 <= body_end {
+            let list_type = &raw[body_start..body_start + 4];
+            let mut sp = body_start + 4;
+            while sp + 8 <= body_end {
+                let sid: [u8; 4] = raw[sp..sp + 4].try_into().ok()?;
+                let ssz = u32::from_le_bytes(raw[sp + 4..sp + 8].try_into().ok()?) as usize;
+                let sbody_start = sp + 8;
+                let sbody_end = sbody_start.saturating_add(ssz).min(body_end);
+                let payload = &raw[sbody_start..sbody_end];
+
+                match list_type {
+                    b"INFO" => {
+                        if RUSTYSYNTH_INFO_TAGS.contains(&sid) {
+                            if &sid == b"ifil" || &sid == b"iver" {
+                                if payload.len() >= 4 {
+                                    info_subchunks.push(sf2_chunk(&sid, &payload[..4]));
+                                }
+                            } else {
+                                // Pad odd-length text sub-chunk and include pad byte in declared size!
+                                let mut padded = payload.to_vec();
+                                if padded.last().copied() != Some(0) {
+                                    padded.push(0);
+                                }
+                                if (padded.len() & 1) == 1 {
+                                    padded.push(0);
+                                }
+                                info_subchunks.push(sf2_chunk(&sid, &padded));
+                            }
+                        }
+                    }
+                    b"sdta" => {
+                        if &sid == b"smpl" && smpl_bytes.is_none() {
+                            let even_len = payload.len() & !1;
+                            smpl_bytes = Some(payload[..even_len].to_vec());
+                        }
+                        // Note: `rustysynth` ignores `sm24` (discards it); skipping saves memory & copy time.
+                    }
+                    b"pdta" => {
+                        let known_pdta = matches!(
+                            &sid,
+                            b"phdr"
+                                | b"pbag"
+                                | b"pmod"
+                                | b"pgen"
+                                | b"inst"
+                                | b"ibag"
+                                | b"imod"
+                                | b"igen"
+                                | b"shdr"
+                        );
+                        if known_pdta {
+                            pdta_subchunks.push((sid, payload.to_vec()));
+                        }
+                    }
+                    _ => {}
+                }
+
+                sp = sbody_start.saturating_add(ssz).saturating_add(ssz & 1);
+            }
+        }
+
+        pos = body_start.saturating_add(csz).saturating_add(csz & 1);
+    }
+
+    let mut smpl = smpl_bytes?;
+    if smpl.is_empty() || pdta_subchunks.is_empty() {
+        return None;
+    }
+
+    // Ensure `smpl` has strictly more samples than the maximum `end`/`end_loop` referenced in `shdr`.
+    let mut max_sample_ref = 0usize;
+    if let Some((_, shdr)) = pdta_subchunks.iter().find(|(id, _)| id == b"shdr") {
+        let mut off = 0usize;
+        while off + 46 <= shdr.len() {
+            let name = &shdr[off..off + 20];
+            if name.starts_with(b"EOS\0") {
+                break;
+            }
+            let s_end = u32::from_le_bytes(shdr[off + 24..off + 28].try_into().ok()?) as usize;
+            let l_end = u32::from_le_bytes(shdr[off + 32..off + 36].try_into().ok()?) as usize;
+            max_sample_ref = max_sample_ref.max(s_end).max(l_end);
+            off += 46;
+        }
+    }
+    let cur_samples = smpl.len() / 2;
+    if max_sample_ref >= cur_samples {
+        let target_samples = max_sample_ref + 46;
+        // Sanity cap: only pad if overshoot is reasonable (< 1M samples)
+        if target_samples.saturating_sub(cur_samples) < 1_000_000 {
+            smpl.resize(target_samples * 2, 0);
+        }
+    }
+
+    let info_list = sf2_list(b"INFO", &info_subchunks);
+    let sdta_list = sf2_list(b"sdta", &[sf2_chunk(b"smpl", &smpl)]);
+    let pdta_chunks: Vec<Vec<u8>> = pdta_subchunks
+        .iter()
+        .map(|(id, data)| sf2_chunk(id, data))
+        .collect();
+    let pdta_list = sf2_list(b"pdta", &pdta_chunks);
+
+    let riff_body_len = 4 + info_list.len() + sdta_list.len() + pdta_list.len();
+    let mut out = Vec::with_capacity(8 + riff_body_len);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(riff_body_len as u32).to_le_bytes());
+    out.extend_from_slice(b"sfbk");
+    out.extend_from_slice(&info_list);
+    out.extend_from_slice(&sdta_list);
+    out.extend_from_slice(&pdta_list);
+    Some(out)
+}
+
+/// Load a `SoundFont` directly from an in-memory `.sf2` byte slice, automatically
+/// normalizing odd-sized RIFF sub-chunks when needed.
 pub fn load_sf2_from_bytes(bytes: &[u8]) -> Result<Arc<SoundFont>, DspError> {
     let mut cursor = Cursor::new(bytes);
-    let sf = SoundFont::new(&mut cursor).map_err(|e| DspError::SoundFont(e.to_string()))?;
-    Ok(Arc::new(sf))
+    match SoundFont::new(&mut cursor) {
+        Ok(sf) => Ok(Arc::new(sf)),
+        Err(first_err) => {
+            if let Some(normalized) = normalize_sf2_for_rustysynth(bytes) {
+                let mut norm_cursor = Cursor::new(normalized.as_slice());
+                if let Ok(sf) = SoundFont::new(&mut norm_cursor) {
+                    return Ok(Arc::new(sf));
+                }
+            }
+            Err(DspError::SoundFont(first_err.to_string()))
+        }
+    }
 }
 
 /// Thread-safe cache of loaded `Arc<SoundFont>` instances keyed by file path.
@@ -79,8 +231,23 @@ impl Sf2Cache {
         let file = File::open(p).map_err(|e| {
             DspError::Io(format!("Failed to open SoundFont '{}': {e}", p.display()))
         })?;
-        let mut reader = BufReader::new(file);
-        let sf = SoundFont::new(&mut reader).map_err(|e| DspError::SoundFont(e.to_string()))?;
+        let mut reader = BufReader::with_capacity(256 * 1024, file);
+        let sf = match SoundFont::new(&mut reader) {
+            Ok(sf) => sf,
+            Err(first_err) => {
+                // Retry after RIFF normalization (handles odd-sized INFO chunks & tight `smpl` bounds).
+                let raw = std::fs::read(p).map_err(|e| {
+                    DspError::Io(format!("Failed to read SoundFont '{}': {e}", p.display()))
+                })?;
+                if let Some(normalized) = normalize_sf2_for_rustysynth(&raw) {
+                    let mut norm_cursor = Cursor::new(normalized.as_slice());
+                    SoundFont::new(&mut norm_cursor)
+                        .map_err(|e| DspError::SoundFont(format!("{first_err} (after normalize: {e})")))?
+                } else {
+                    return Err(DspError::SoundFont(first_err.to_string()));
+                }
+            }
+        };
         let arc = Arc::new(sf);
 
         let mut guard = self
@@ -131,10 +298,19 @@ pub struct Sf2Synth {
     default_channel: i32,
 }
 
+/// Default master volume multiplier for [`Sf2Synth`] matching Virgo v1 `SF2SoundFont` gain staging.
+/// Compensates for `rustysynth`'s `0.5` default master volume (`-6 dB`) and default MIDI `CC7 = 100`
+/// (`-4.15 dB`) while keeping exact unmodified note velocities for multi-layer velocity splits.
+pub const DEFAULT_SF2_MASTER_VOLUME: f32 = 1.55;
+
 impl Sf2Synth {
-    /// Create a new SF2 synthesizer at `sample_rate` Hz (reverb & chorus enabled by default).
+    /// Create a new SF2 synthesizer at `sample_rate` Hz.
+    ///
+    /// Built-in SF2 reverb & chorus are disabled by default to match Virgo v1 parity
+    /// (Virgo applies its own track insert and send-return FX buses, avoiding double reverb wash
+    /// and unnecessary per-track reverb CPU overhead).
     pub fn new(soundfont: Arc<SoundFont>, sample_rate: u32) -> Result<Self, DspError> {
-        Self::with_options(soundfont, sample_rate, 64, true)
+        Self::with_options(soundfont, sample_rate, 64, false)
     }
 
     /// Create an SF2 synthesizer with custom polyphony and built-in FX settings.
@@ -148,8 +324,9 @@ impl Sf2Synth {
         let mut settings = SynthesizerSettings::new(sr as i32);
         settings.maximum_polyphony = max_polyphony.clamp(8, 256);
         settings.enable_reverb_and_chorus = enable_reverb_and_chorus;
-        let synth = Synthesizer::new(&soundfont, &settings)
+        let mut synth = Synthesizer::new(&soundfont, &settings)
             .map_err(|e| DspError::SoundFont(e.to_string()))?;
+        synth.set_master_volume(DEFAULT_SF2_MASTER_VOLUME);
         Ok(Self {
             synth,
             sample_rate: sr,
@@ -174,15 +351,34 @@ impl Sf2Synth {
     }
 
     /// Select SoundFont bank and program on the specified MIDI channel (`0..=15`).
+    ///
+    /// Matches Virgo v1 `SF2SoundFont.get_preset` fallback behavior:
+    /// 1. Exact `(bank, program)` match,
+    /// 2. First preset matching `program` in any bank,
+    /// 3. First available preset in the SoundFont.
     pub fn select_preset(&mut self, channel: i32, bank: i32, program: i32) {
         let ch = channel.clamp(0, 15);
-        // Channel 9 in GM auto-adds 128 inside rustysynth::Channel::set_bank
-        let bank_val = if ch == 9 && bank >= 128 {
-            bank - 128
+        let presets = self.synth.get_sound_font().get_presets();
+        let (resolved_bank, resolved_prog) = if presets
+            .iter()
+            .any(|p| p.get_bank_number() == bank && p.get_patch_number() == program)
+        {
+            (bank, program)
+        } else if let Some(p) = presets.iter().find(|p| p.get_patch_number() == program) {
+            (p.get_bank_number(), p.get_patch_number())
+        } else if let Some(first) = presets.first() {
+            (first.get_bank_number(), first.get_patch_number())
         } else {
-            bank.max(0)
+            (bank, program)
         };
-        let prog_val = program.clamp(0, 127);
+
+        // Channel 9 in GM auto-adds 128 inside rustysynth::Channel::set_bank
+        let bank_val = if ch == 9 && resolved_bank >= 128 {
+            resolved_bank - 128
+        } else {
+            resolved_bank.max(0)
+        };
+        let prog_val = resolved_prog.clamp(0, 127);
         self.synth.process_midi_message(ch, 0xB0, 0x00, bank_val);
         self.synth.process_midi_message(ch, 0xC0, prog_val, 0);
     }

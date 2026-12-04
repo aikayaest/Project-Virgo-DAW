@@ -1,7 +1,8 @@
 //! Pure-Rust audio encoding (WAV 16/24/32f via `hound`, FLAC 16/24-bit via `flacenc`,
 //! CBR MP3 up to 320 kbps via `rusty_mp3`) and soft-knee brickwall ceiling limiting.
 
-use std::fs;
+use std::fs::{self, File};
+use std::io::BufWriter;
 use std::path::Path;
 
 use flacenc::bitsink::ByteSink;
@@ -48,8 +49,10 @@ pub fn write_wav(
         sample_format,
     };
 
+    let file = File::create(path)?;
+    let buffered = BufWriter::with_capacity(256 * 1024, file);
     let mut writer =
-        hound::WavWriter::create(path, spec).map_err(|e| MediaError::Encode(e.to_string()))?;
+        hound::WavWriter::new(buffered, spec).map_err(|e| MediaError::Encode(e.to_string()))?;
 
     match depth {
         WavBitDepth::Pcm16 => {

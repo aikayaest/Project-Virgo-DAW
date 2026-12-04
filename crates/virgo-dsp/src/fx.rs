@@ -842,7 +842,12 @@ struct LimiterDsp {
     lookahead: usize,
     delay_l: Vec<f32>,
     delay_r: Vec<f32>,
-    peak_ring: Vec<f64>,
+    /// Fixed-capacity monotonic decreasing deque for O(1) amortized sliding-window max peak.
+    deque_idx: Vec<u64>,
+    deque_val: Vec<f64>,
+    deque_head: usize,
+    deque_len: usize,
+    sample_counter: u64,
     write_pos: usize,
     // 4-sample history per channel for zero-alloc 4x cubic true-peak estimation
     hist_l: [f32; 4],
@@ -861,7 +866,11 @@ impl LimiterDsp {
             lookahead: la,
             delay_l: vec![0.0; la],
             delay_r: vec![0.0; la],
-            peak_ring: vec![0.0; la],
+            deque_idx: vec![0; la],
+            deque_val: vec![0.0; la],
+            deque_head: 0,
+            deque_len: 0,
+            sample_counter: 0,
             write_pos: 0,
             hist_l: [0.0; 4],
             hist_r: [0.0; 4],
@@ -884,7 +893,9 @@ impl LimiterDsp {
     fn reset(&mut self) {
         self.delay_l.fill(0.0);
         self.delay_r.fill(0.0);
-        self.peak_ring.fill(0.0);
+        self.deque_head = 0;
+        self.deque_len = 0;
+        self.sample_counter = 0;
         self.write_pos = 0;
         self.hist_l = [0.0; 4];
         self.hist_r = [0.0; 4];
@@ -948,15 +959,31 @@ impl LimiterDsp {
 
             self.delay_l[self.write_pos] = in_l;
             self.delay_r[self.write_pos] = in_r;
-            self.peak_ring[self.write_pos] = frame_tp;
 
-            // Maximum peak across lookahead window
-            let mut win_max = 0.0_f64;
-            for &p in &self.peak_ring {
-                if p > win_max {
-                    win_max = p;
+            // O(1) amortized sliding-window maximum over the last `la` samples via monotonic deque.
+            let cur_idx = self.sample_counter;
+            self.sample_counter = self.sample_counter.wrapping_add(1);
+            let min_valid = cur_idx.saturating_sub((la - 1) as u64);
+            while self.deque_len > 0 && self.deque_idx[self.deque_head] < min_valid {
+                self.deque_head += 1;
+                if self.deque_head == la {
+                    self.deque_head = 0;
+                }
+                self.deque_len -= 1;
+            }
+            while self.deque_len > 0 {
+                let back = (self.deque_head + self.deque_len - 1) % la;
+                if self.deque_val[back] <= frame_tp {
+                    self.deque_len -= 1;
+                } else {
+                    break;
                 }
             }
+            let push_pos = (self.deque_head + self.deque_len) % la;
+            self.deque_idx[push_pos] = cur_idx;
+            self.deque_val[push_pos] = frame_tp;
+            self.deque_len += 1;
+            let win_max = self.deque_val[self.deque_head];
 
             let target_gain = if win_max > ceil {
                 ceil / win_max.max(1e-8)
