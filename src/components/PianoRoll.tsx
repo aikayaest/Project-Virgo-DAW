@@ -55,6 +55,33 @@ export const PianoRoll: React.FC = () => {
     return () => ro.disconnect();
   }, []);
 
+  // Ctrl + Mouse Wheel horizontal zoom anchored around cursor
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const keyRailW = 56;
+      const rect = el.getBoundingClientRect();
+      const cursorInGrid = Math.max(0, e.clientX - rect.left - keyRailW);
+      const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+      setPxPerBeat((prev) => {
+        const next = Math.max(24, Math.min(140, Math.round(prev * factor)));
+        if (next !== prev) {
+          const beatUnderCursor = (el.scrollLeft + cursorInGrid) / prev;
+          window.requestAnimationFrame(() => {
+            el.scrollLeft = Math.max(0, beatUnderCursor * next - cursorInGrid);
+          });
+        }
+        return next;
+      });
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, []);
+
   const track = useMemo(
     () =>
       project?.tracks.find((t) => t.id === selectedTrackId) ||

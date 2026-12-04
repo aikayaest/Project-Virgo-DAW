@@ -212,6 +212,34 @@ export const PlayModeView: React.FC = () => {
     Math.floor(Math.max(360, rollViewportW - rollChromeOffset) / Math.max(1, totalSteps))
   );
   const gridWidth = totalSteps * effectiveStepW;
+  const effectiveStepWRef = useRef(effectiveStepW);
+  effectiveStepWRef.current = effectiveStepW;
+
+  // Ctrl + Mouse Wheel horizontal zoom anchored around cursor in Play Mode MIDI / Drum Roll
+  useEffect(() => {
+    const el = rollScrollRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const keyRailW = selectedTrack.kind === 'drums' ? 88 : 64;
+      const rect = el.getBoundingClientRect();
+      const cursorInGrid = Math.max(0, e.clientX - rect.left - keyRailW);
+      const curEffective = effectiveStepWRef.current;
+      const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
+      const next = Math.max(14, Math.min(72, Math.round(curEffective * factor)));
+      setStepWidthPx(next);
+      if (next !== curEffective) {
+        const stepUnderCursor = (el.scrollLeft + cursorInGrid) / curEffective;
+        window.requestAnimationFrame(() => {
+          el.scrollLeft = Math.max(0, stepUnderCursor * next - cursorInGrid);
+        });
+      }
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [selectedTrack.kind]);
 
   const updateTrack = (trackId: string, updater: (t: SandboxTrack) => SandboxTrack, recordHistory = true) => {
     mutateSandbox(
@@ -1247,11 +1275,11 @@ export const PlayModeView: React.FC = () => {
             <input
               type="range"
               min={14}
-              max={38}
-              value={stepWidthPx}
+              max={72}
+              value={Math.min(72, effectiveStepW)}
               onChange={(e) => setStepWidthPx(Number(e.target.value))}
               className="w-16"
-              title={tr ? 'Yatay Yakınlaştırma' : 'Horizontal Zoom'}
+              title={tr ? 'Yatay Yakınlaştırma (Ctrl + Tekerlek)' : 'Horizontal Zoom (Ctrl + Scroll)'}
             />
           </div>
         </div>

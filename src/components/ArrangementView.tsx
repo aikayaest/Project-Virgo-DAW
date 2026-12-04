@@ -272,6 +272,33 @@ export const ArrangementView: React.FC = () => {
     return () => ro.disconnect();
   }, []);
 
+  // Ctrl + Mouse Wheel horizontal zoom anchored around cursor (like CapCut / FL Studio / Premiere)
+  useEffect(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const headerW = 268;
+      const rect = el.getBoundingClientRect();
+      const cursorInTimeline = Math.max(0, e.clientX - rect.left - headerW);
+      const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+      setPxPerBeat((prev) => {
+        const next = Math.max(12, Math.min(96, Math.round(prev * factor)));
+        if (next !== prev) {
+          const beatUnderCursor = (el.scrollLeft + cursorInTimeline) / prev;
+          window.requestAnimationFrame(() => {
+            el.scrollLeft = Math.max(0, beatUnderCursor * next - cursorInTimeline);
+          });
+        }
+        return next;
+      });
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, []);
+
   const toggleFollowPlayhead = () => {
     setFollowPlayhead((prev) => {
       const next = !prev;
