@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  BookOpen,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -15,9 +14,11 @@ import {
   Piano,
   Play,
   Plus,
+  Redo2,
   Send,
   Trash2,
   Undo2,
+  Volume2,
   X,
 } from 'lucide-react';
 import {
@@ -58,16 +59,53 @@ const OFFSET_TO_KEY_LABEL: Record<number, string> = Object.fromEntries(
 const EXTRA_TRACK_COLORS = ['#f472b6', '#fb923c', '#2dd4bf', '#a78bfa', '#f87171'];
 
 export const PlayModeView: React.FC = () => {
-  const { project, commitProject, setUiMode, notify, pause: pauseMainTransport, setShowGuideModal, startTour } = useDawStore();
+  const { project, commitProject, setUiMode, notify, pause: pauseMainTransport, startTour } = useDawStore();
   const { lang } = useI18n();
   const tr = lang === 'tr';
 
   const [sandbox, setSandbox] = useState<SandboxProject>(() => createDefaultSandboxProject());
+  const undoStackRef = useRef<SandboxProject[]>([]);
+  const redoStackRef = useRef<SandboxProject[]>([]);
+  const [historyCounts, setHistoryCounts] = useState({ undo: 0, redo: 0 });
   const [selectedTrackId, setSelectedTrackId] = useState<string>('sb_melody');
   const [playing, setPlaying] = useState(false);
   const [recording, setRecording] = useState(false);
   const [globalStep, setGlobalStep] = useState(-1);
   const [tutorialOpen, setTutorialOpen] = useState(false);
+
+  // History-tracked sandbox mutation so Ctrl+Z / Ctrl+Y undo & redo EVERY edit cleanly in Play Mode
+  const mutateSandbox = (updater: (prev: SandboxProject) => SandboxProject, recordHistory = true) => {
+    setSandbox((prev) => {
+      const next = updater(prev);
+      if (next === prev) return prev;
+      if (recordHistory) {
+        undoStackRef.current = [...undoStackRef.current.slice(-49), structuredClone(prev)];
+        redoStackRef.current = [];
+        setHistoryCounts({ undo: undoStackRef.current.length, redo: 0 });
+      }
+      return next;
+    });
+  };
+
+  const handleUndo = () => {
+    if (undoStackRef.current.length === 0) return;
+    setSandbox((cur) => {
+      const previous = undoStackRef.current.pop()!;
+      redoStackRef.current = [...redoStackRef.current.slice(-49), structuredClone(cur)];
+      setHistoryCounts({ undo: undoStackRef.current.length, redo: redoStackRef.current.length });
+      return previous;
+    });
+  };
+
+  const handleRedo = () => {
+    if (redoStackRef.current.length === 0) return;
+    setSandbox((cur) => {
+      const restored = redoStackRef.current.pop()!;
+      undoStackRef.current = [...undoStackRef.current.slice(-49), structuredClone(cur)];
+      setHistoryCounts({ undo: undoStackRef.current.length, redo: redoStackRef.current.length });
+      return restored;
+    });
+  };
 
   useEffect(() => {
     const onStartTut = () => {
@@ -175,11 +213,30 @@ export const PlayModeView: React.FC = () => {
   );
   const gridWidth = totalSteps * effectiveStepW;
 
-  const updateTrack = (trackId: string, updater: (t: SandboxTrack) => SandboxTrack) => {
-    setSandbox((prev) => ({
-      ...prev,
-      tracks: prev.tracks.map((t) => (t.id === trackId ? updater(t) : t)),
-    }));
+  const updateTrack = (trackId: string, updater: (t: SandboxTrack) => SandboxTrack, recordHistory = true) => {
+    mutateSandbox(
+      (prev) => ({
+        ...prev,
+        tracks: prev.tracks.map((t) => (t.id === trackId ? updater(t) : t)),
+      }),
+      recordHistory
+    );
+  };
+
+  const previewTrackSound = (trk: SandboxTrack) => {
+    if (trk.kind === 'drums') {
+      void jamEngine.fireDrum(trk.drumKit, 'kick', 115);
+      window.setTimeout(() => void jamEngine.fireDrum(trk.drumKit, 'snare', 110), 140);
+      window.setTimeout(() => void jamEngine.fireDrum(trk.drumKit, 'chh', 95), 260);
+    } else {
+      const isBass = trk.instrument === 'electric_bass' || trk.instrument === 'analog_bass' || trk.instrument === 'sub_808';
+      const basePitch = isBass ? 45 : 60;
+      void jamEngine.playInstrumentNote(trk.instrument, basePitch, undefined, 0.55, 0.34);
+      if (!isBass) {
+        window.setTimeout(() => void jamEngine.playInstrumentNote(trk.instrument, basePitch + 4, undefined, 0.5, 0.28), 90);
+        window.setTimeout(() => void jamEngine.playInstrumentNote(trk.instrument, basePitch + 7, undefined, 0.6, 0.28), 180);
+      }
+    }
   };
 
   const togglePlay = async () => {
@@ -211,7 +268,7 @@ export const PlayModeView: React.FC = () => {
   };
 
   const changeBars = (newBars: 1 | 2 | 4 | 8) => {
-    setSandbox((prev) => resizeSandboxBars(prev, newBars));
+    mutateSandbox((prev) => resizeSandboxBars(prev, newBars));
     setChordTargetBar((b) => Math.min(b, newBars - 1));
   };
 
@@ -320,7 +377,7 @@ export const PlayModeView: React.FC = () => {
     }
 
     const vibeBpm = Math.round(78 + energy * 56 + (Math.random() * 8 - 4));
-    setSandbox((prev) => ({
+    mutateSandbox((prev) => ({
       ...prev,
       bpm: Math.max(60, Math.min(165, vibeBpm)),
       tracks: prev.tracks.map((t) => {
@@ -356,13 +413,13 @@ export const PlayModeView: React.FC = () => {
       notes: [],
       drumGrid: [],
     };
-    setSandbox((prev) => ({ ...prev, tracks: [...prev.tracks, newTrk] }));
+    mutateSandbox((prev) => ({ ...prev, tracks: [...prev.tracks, newTrk] }));
     setSelectedTrackId(id);
   };
 
   const deleteSandboxTrack = (id: string) => {
     if (sandbox.tracks.length <= 1) return;
-    setSandbox((prev) => {
+    mutateSandbox((prev) => {
       const remaining = prev.tracks.filter((t) => t.id !== id);
       if (selectedTrackId === id && remaining[0]) setSelectedTrackId(remaining[0].id);
       return { ...prev, tracks: remaining };
@@ -457,13 +514,22 @@ export const PlayModeView: React.FC = () => {
     e.stopPropagation();
     const startX = e.clientX;
     const origDur = note.durationSteps;
+    let pushedUndo = false;
     const onMove = (me: MouseEvent) => {
       const deltaSteps = Math.round((me.clientX - startX) / effectiveStepW);
       const nextDur = Math.max(1, Math.min(totalSteps - note.step, origDur + deltaSteps));
-      updateTrack(selectedTrack.id, (t) => ({
-        ...t,
-        notes: t.notes.map((n) => (n.id === note.id ? { ...n, durationSteps: nextDur } : n)),
-      }));
+      if (!pushedUndo && nextDur !== origDur) {
+        pushedUndo = true;
+        updateTrack(selectedTrack.id, (t) => ({
+          ...t,
+          notes: t.notes.map((n) => (n.id === note.id ? { ...n, durationSteps: nextDur } : n)),
+        }), true);
+      } else {
+        updateTrack(selectedTrack.id, (t) => ({
+          ...t,
+          notes: t.notes.map((n) => (n.id === note.id ? { ...n, durationSteps: nextDur } : n)),
+        }), false);
+      }
     };
     const onUp = () => {
       window.removeEventListener('mousemove', onMove);
@@ -485,18 +551,47 @@ export const PlayModeView: React.FC = () => {
     }));
   };
 
-  // Computer keyboard + USB MIDI live play
+  // Computer keyboard shortcuts (Ctrl+Z, Ctrl+Y, Space, Ctrl+R, Ctrl+M) + Typing Piano + USB MIDI live play
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-      if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+
+      const k = e.key.toLowerCase();
+      if (e.ctrlKey || e.metaKey) {
+        if (k === 'z' && !e.shiftKey) {
+          e.preventDefault();
+          e.stopPropagation();
+          handleUndo();
+          return;
+        }
+        if (k === 'y' || (k === 'z' && e.shiftKey)) {
+          e.preventDefault();
+          e.stopPropagation();
+          handleRedo();
+          return;
+        }
+        if (k === 'r') {
+          e.preventDefault();
+          e.stopPropagation();
+          void toggleRecord();
+          return;
+        }
+        if (k === 'm') {
+          e.preventDefault();
+          e.stopPropagation();
+          updateTrack(selectedTrack.id, (t) => ({ ...t, mute: !t.mute }));
+          return;
+        }
+        return;
+      }
+
+      if (e.repeat || e.altKey) return;
       if (e.code === 'Space') {
         e.preventDefault();
         void togglePlay();
         return;
       }
-      const k = e.key.toLowerCase();
       if (k === '-') { setPianoOctave((o) => Math.max(2, o - 1)); return; }
       if (k === '=' || k === '+') { setPianoOctave((o) => Math.min(6, o + 1)); return; }
       const off = PIANO_KEY_OFFSETS[k];
@@ -775,16 +870,6 @@ export const PlayModeView: React.FC = () => {
             <span>{tr ? 'İlk Şarkı Dersi' : 'First Track Tutorial'}</span>
           </button>
           <button
-            onClick={() => {
-              window.dispatchEvent(new CustomEvent('virgo-open-guide-section', { detail: 'play' }));
-              setShowGuideModal(true);
-            }}
-            className="studio-btn py-1 px-2.5"
-          >
-            <BookOpen className="w-3.5 h-3.5 text-[var(--v-accent-blue)]" />
-            <span>{tr ? 'Rehber' : 'Guide'}</span>
-          </button>
-          <button
             data-tour="jam-save"
             onClick={() => void sendToProStudio()}
             className="px-3 py-1.5 rounded-md text-xs font-semibold bg-[var(--v-elevated)] border border-[var(--v-primary-green)]/70 text-[var(--v-primary-yellow)] hover:brightness-110 flex items-center gap-1.5"
@@ -906,14 +991,21 @@ export const PlayModeView: React.FC = () => {
                     <select
                       onClick={(e) => e.stopPropagation()}
                       value={trk.kind === 'drums' ? trk.drumKit : trk.instrument}
-                      onChange={(e) =>
+                      onChange={(e) => {
+                        const val = e.target.value;
                         updateTrack(trk.id, (t) =>
                           t.kind === 'drums'
-                            ? { ...t, drumKit: e.target.value }
-                            : { ...t, instrument: e.target.value as SandboxInstrumentId }
-                        )
-                      }
-                      className="text-[10px] text-[var(--v-muted)] bg-transparent focus:outline-none cursor-pointer max-w-[130px] truncate"
+                            ? { ...t, drumKit: val }
+                            : { ...t, instrument: val as SandboxInstrumentId }
+                        );
+                        previewTrackSound(
+                          trk.kind === 'drums'
+                            ? { ...trk, drumKit: val }
+                            : { ...trk, instrument: val as SandboxInstrumentId }
+                        );
+                      }}
+                      title={tr ? 'Bu kanalın enstrümanını / davul setini değiştir' : 'Change instrument or drum kit for this track'}
+                      className="mt-0.5 text-[10px] text-slate-200 bg-black/35 border border-white/10 hover:border-[var(--v-primary-yellow)]/60 rounded px-1.5 py-0.5 focus:outline-none cursor-pointer max-w-[140px] truncate"
                     >
                       {trk.kind === 'drums'
                         ? DRUM_KIT_OPTIONS.map((d) => <option key={d.id} value={d.id} style={{ background: '#111622' }}>{d.label}</option>)
@@ -1012,11 +1104,56 @@ export const PlayModeView: React.FC = () => {
       <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
         {/* Roll Toolbar */}
         <div className="virgo-panel border-b border-[var(--v-border)] px-4 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
-          <div className="flex items-center gap-2.5 flex-wrap">
+          <div className="flex items-center gap-2 flex-wrap">
             <span className="font-bold flex items-center gap-1.5" style={{ color: selectedTrack.color }}>
               {selectedTrack.kind === 'drums' ? <Drum className="w-3.5 h-3.5" /> : <Music2 className="w-3.5 h-3.5" />}
-              {selectedTrack.name} {selectedTrack.kind === 'drums' ? (tr ? 'Davul Izgarası' : 'Drum Roll') : 'MIDI Roll'}
+              {selectedTrack.name}
             </span>
+
+            {/* Prominent Instrument / Drum Kit Picker + Sound Test + Volume */}
+            <div className="flex items-center gap-1.5 bg-black/30 px-2 py-0.5 rounded border border-[var(--v-border)]">
+              <span className="text-[10px] font-semibold uppercase tracking-wide text-[var(--v-primary-yellow)]">
+                {selectedTrack.kind === 'drums' ? (tr ? 'Davul Seti:' : 'Drum Kit:') : tr ? 'Enstrüman:' : 'Instrument:'}
+              </span>
+              <select
+                value={selectedTrack.kind === 'drums' ? selectedTrack.drumKit : selectedTrack.instrument}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  updateTrack(selectedTrack.id, (t) =>
+                    t.kind === 'drums'
+                      ? { ...t, drumKit: val }
+                      : { ...t, instrument: val as SandboxInstrumentId }
+                  );
+                  previewTrackSound(
+                    selectedTrack.kind === 'drums'
+                      ? { ...selectedTrack, drumKit: val }
+                      : { ...selectedTrack, instrument: val as SandboxInstrumentId }
+                  );
+                }}
+                className="bg-transparent text-white font-semibold text-[11px] focus:outline-none cursor-pointer max-w-[165px]"
+              >
+                {selectedTrack.kind === 'drums'
+                  ? DRUM_KIT_OPTIONS.map((d) => <option key={d.id} value={d.id} style={{ background: '#111622' }}>{d.label}</option>)
+                  : SANDBOX_INSTRUMENTS.map((i) => <option key={i.id} value={i.id} style={{ background: '#111622' }}>{i.label}</option>)}
+              </select>
+              <button
+                onClick={() => previewTrackSound(selectedTrack)}
+                className="px-1.5 py-0.5 rounded bg-[var(--v-elevated)] hover:brightness-125 text-[var(--v-primary-green)] text-[10px] font-semibold flex items-center gap-0.5"
+                title={tr ? 'Seçili enstrümanın sesini dinle' : 'Preview this instrument sound'}
+              >
+                <Volume2 className="w-3 h-3" /> {tr ? 'Dinle' : 'Test'}
+              </button>
+              <input
+                type="range"
+                min={0}
+                max={1.15}
+                step={0.02}
+                value={selectedTrack.volume}
+                onChange={(e) => updateTrack(selectedTrack.id, (t) => ({ ...t, volume: Number(e.target.value) }), false)}
+                className="w-14 h-1 hidden sm:block"
+                title={`${tr ? 'Kanal Sesi' : 'Track Volume'}: ${Math.round(selectedTrack.volume * 100)}%`}
+              />
+            </div>
 
             {selectedTrack.kind === 'midi' && (
               <>
@@ -1082,23 +1219,30 @@ export const PlayModeView: React.FC = () => {
                 ? 'Tıkla: Davul vuruşu ekle/kaldır'
                 : 'Click cells to toggle drum hits across all bars'}
             </span>
+            <button
+              onClick={handleUndo}
+              disabled={historyCounts.undo === 0}
+              className="studio-btn py-0.5 text-[11px] disabled:opacity-35"
+              title={tr ? 'Geri Al (Ctrl+Z)' : 'Undo (Ctrl+Z)'}
+            >
+              <Undo2 className="w-3 h-3" /> {tr ? 'Geri Al' : 'Undo'}
+            </button>
+            <button
+              onClick={handleRedo}
+              disabled={historyCounts.redo === 0}
+              className="studio-btn py-0.5 text-[11px] disabled:opacity-35"
+              title={tr ? 'İleri Al (Ctrl+Y)' : 'Redo (Ctrl+Y)'}
+            >
+              <Redo2 className="w-3 h-3" />
+            </button>
             {selectedTrack.kind === 'midi' && (
-              <>
-                <button
-                  onClick={() => updateTrack(selectedTrack.id, (t) => ({ ...t, notes: t.notes.slice(0, -1) }))}
-                  disabled={selectedTrack.notes.length === 0}
-                  className="studio-btn py-0.5 text-[11px] disabled:opacity-35"
-                >
-                  <Undo2 className="w-3 h-3" /> {tr ? 'Geri Al' : 'Undo'}
-                </button>
-                <button
-                  onClick={() => updateTrack(selectedTrack.id, (t) => ({ ...t, notes: [] }))}
-                  disabled={selectedTrack.notes.length === 0}
-                  className="studio-btn py-0.5 text-[11px] hover:text-rose-400 disabled:opacity-35"
-                >
-                  <Trash2 className="w-3 h-3" /> {tr ? 'Temizle' : 'Clear'}
-                </button>
-              </>
+              <button
+                onClick={() => updateTrack(selectedTrack.id, (t) => ({ ...t, notes: [] }))}
+                disabled={selectedTrack.notes.length === 0}
+                className="studio-btn py-0.5 text-[11px] hover:text-rose-400 disabled:opacity-35"
+              >
+                <Trash2 className="w-3 h-3" /> {tr ? 'Temizle' : 'Clear'}
+              </button>
             )}
             <input
               type="range"

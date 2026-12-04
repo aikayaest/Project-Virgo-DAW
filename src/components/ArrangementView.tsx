@@ -2,10 +2,13 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRightToLine,
   AudioLines,
+  ChevronDown,
+  ChevronUp,
   Copy,
   Disc3,
   Edit3,
   Gauge,
+  GripVertical,
   Maximize2,
   Mic,
   Music,
@@ -232,6 +235,16 @@ export const ArrangementView: React.FC = () => {
   });
   const [expandedAutoTrackId, setExpandedAutoTrackId] = useState<string | null>(null);
   const [autoTarget, setAutoTarget] = useState<'volume' | 'pan' | 'filter_cutoff' | 'reverb_send' | 'delay_send'>('volume');
+  const [dragTrackId, setDragTrackId] = useState<string | null>(null);
+  const [dropTargetTrackId, setDropTargetTrackId] = useState<string | null>(null);
+
+  const reorderTracks = (fromIdx: number, toIdx: number) => {
+    if (!project || fromIdx === toIdx || fromIdx < 0 || toIdx < 0 || fromIdx >= project.tracks.length || toIdx >= project.tracks.length) return;
+    const next = structuredClone(project);
+    const [moved] = next.tracks.splice(fromIdx, 1);
+    next.tracks.splice(toIdx, 0, moved);
+    void commitProject(next, `Moved track '${moved.name}' to position ${toIdx + 1}`, true);
+  };
 
   useEffect(() => {
     try {
@@ -792,9 +805,43 @@ export const ArrangementView: React.FC = () => {
             const isAudible = !track.mute && (!anySolo || track.solo);
             const rawPeak = meters.trackPeaks?.[track.id] ?? 0;
             const meterPct = isAudible ? Math.min(100, Math.round(Math.pow(Math.min(1, rawPeak), 0.65) * 100)) : 0;
+            const isDropTarget = dropTargetTrackId === track.id && dragTrackId !== track.id;
 
             return (
-              <div key={track.id} className="border-b border-[var(--v-border-soft)]">
+              <div
+                key={track.id}
+                draggable
+                onDragStart={(e) => {
+                  setDragTrackId(track.id);
+                  e.dataTransfer.effectAllowed = 'move';
+                  e.dataTransfer.setData('text/plain', track.id);
+                }}
+                onDragOver={(e) => {
+                  if (!dragTrackId || dragTrackId === track.id) return;
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = 'move';
+                  if (dropTargetTrackId !== track.id) setDropTargetTrackId(track.id);
+                }}
+                onDragLeave={() => {
+                  if (dropTargetTrackId === track.id) setDropTargetTrackId(null);
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  if (dragTrackId && dragTrackId !== track.id) {
+                    const fromIdx = project.tracks.findIndex((t) => t.id === dragTrackId);
+                    if (fromIdx >= 0) reorderTracks(fromIdx, trkIdx);
+                  }
+                  setDragTrackId(null);
+                  setDropTargetTrackId(null);
+                }}
+                onDragEnd={() => {
+                  setDragTrackId(null);
+                  setDropTargetTrackId(null);
+                }}
+                className={`border-b border-[var(--v-border-soft)] group/trk ${
+                  isDropTarget ? 'border-t-2 border-t-[var(--v-primary-yellow)]' : ''
+                } ${dragTrackId === track.id ? 'opacity-50' : ''}`}
+              >
                 <div
                   onClick={() => selectTrack(track.id)}
                   style={{
@@ -803,7 +850,7 @@ export const ArrangementView: React.FC = () => {
                       ? `linear-gradient(90deg, ${track.color}1e 0%, var(--v-elevated) 28%, var(--v-elevated) 100%)`
                       : undefined,
                   }}
-                  className={`pl-2.5 pr-2 py-1.5 flex items-stretch gap-2 cursor-pointer transition-colors relative ${
+                  className={`pl-2 pr-2 py-1.5 flex items-stretch gap-1.5 cursor-pointer transition-colors relative ${
                     selected ? '' : 'hover:bg-[var(--v-surface)]/80'
                   } ${!isAudible ? 'opacity-55' : ''}`}
                 >
@@ -815,6 +862,35 @@ export const ArrangementView: React.FC = () => {
                       boxShadow: selected ? `0 0 10px ${track.color}` : 'none',
                     }}
                   />
+
+                  {/* Drag Grip & Quick Up/Down Track Reorder */}
+                  <div
+                    className="flex flex-col items-center justify-center gap-0.5 pl-0.5 text-slate-600 shrink-0"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <button
+                      onClick={() => reorderTracks(trkIdx, trkIdx - 1)}
+                      disabled={trkIdx === 0}
+                      className="opacity-0 group-hover/trk:opacity-100 disabled:!opacity-0 hover:text-[var(--v-primary-yellow)] transition-opacity p-0"
+                      title={tr ? 'Kanalı yukarı taşı' : 'Move track up'}
+                    >
+                      <ChevronUp className="w-3 h-3" />
+                    </button>
+                    <span
+                      className="cursor-grab active:cursor-grabbing hover:text-slate-300"
+                      title={tr ? 'Kanal sırasını değiştirmek için sürükle' : 'Drag to reorder track'}
+                    >
+                      <GripVertical className="w-3 h-3" />
+                    </span>
+                    <button
+                      onClick={() => reorderTracks(trkIdx, trkIdx + 1)}
+                      disabled={trkIdx === project.tracks.length - 1}
+                      className="opacity-0 group-hover/trk:opacity-100 disabled:!opacity-0 hover:text-[var(--v-primary-yellow)] transition-opacity p-0"
+                      title={tr ? 'Kanalı aşağı taşı' : 'Move track down'}
+                    >
+                      <ChevronDown className="w-3 h-3" />
+                    </button>
+                  </div>
 
                   {/* Main Controls */}
                   <div className="flex-1 min-w-0 flex flex-col justify-between pl-1">
