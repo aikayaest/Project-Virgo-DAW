@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
   Fast, incremental updater for Virgo Studio (preserves projects, secrets, voicebanks, and SoundFonts).
 .DESCRIPTION
@@ -52,18 +52,30 @@ $ChangedFiles = if ($OldHead -ne $NewHead) { & git diff --name-only $OldHead $Ne
 
 Write-Host "[3/5] Checking if dependencies changed..." -ForegroundColor Cyan
 if ($ChangedFiles -contains "package-lock.json" -or $ChangedFiles -contains "package.json") {
-  Write-Host "  package.json changed — running npm install..." -ForegroundColor Yellow
+  Write-Host "  package.json changed - running npm install..." -ForegroundColor Yellow
   & npm.cmd install
   if ($LASTEXITCODE -ne 0) { throw "npm install failed." }
 } else {
   Write-Host "  Node dependencies unchanged (skipped)." -ForegroundColor Gray
 }
 
-if ($ChangedFiles -contains "python/requirements.txt") {
+if ($ChangedFiles -contains "python/requirements.txt" -or $ChangedFiles -contains "python/requirements-cuda.txt") {
   $VenvPy = Join-Path $Root ".venv\Scripts\python.exe"
   if (Test-Path $VenvPy) {
-    Write-Host "  python/requirements.txt changed — updating Python packages..." -ForegroundColor Yellow
-    & $VenvPy -m pip install -r (Join-Path $Root "python\requirements.txt")
+    Write-Host "  Python requirements changed - updating Python packages..." -ForegroundColor Yellow
+    $HasCudaReq = Test-Path (Join-Path $Root "python\requirements-cuda.txt")
+    $HasNvidia = $false
+    try {
+      $SmiOut = & nvidia-smi --query-gpu=name --format=csv,noheader 2>$null
+      if ($LASTEXITCODE -eq 0 -and $SmiOut) { $HasNvidia = $true }
+    } catch {}
+    if ($HasNvidia -and $HasCudaReq) {
+      $TempBaseReq = Join-Path $env:TEMP "virgo-update-req-base.txt"
+      (Get-Content (Join-Path $Root "python\requirements.txt")) | Where-Object { $_ -notmatch "^onnxruntime" } | Set-Content -Encoding ASCII $TempBaseReq
+      & $VenvPy -m pip install -r $TempBaseReq -r (Join-Path $Root "python\requirements-cuda.txt")
+    } else {
+      & $VenvPy -m pip install -r (Join-Path $Root "python\requirements.txt")
+    }
   }
 } else {
   Write-Host "  Python dependencies unchanged (skipped)." -ForegroundColor Gray

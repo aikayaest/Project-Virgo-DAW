@@ -535,10 +535,35 @@ function fetchHttpsText(url: string, timeoutMs = 6000): Promise<string | null> {
   });
 }
 
-function extractVersionSummary(changelogMd: string, targetVersion?: string | null): string {
+function extractTopChangelogVersion(changelogMd: string): string {
+  if (!changelogMd) return '0.0.0';
+  const m = changelogMd.match(/^##\s+\[?v?(\d+\.\d+\.\d+)\]?/m);
+  return m ? m[1] : '0.0.0';
+}
+
+function extractVersionSummary(
+  changelogMd: string,
+  targetVersion?: string | null,
+  currentVersion?: string | null
+): string {
   if (!changelogMd) return '';
   const sections = changelogMd.split(/^##\s+/m).slice(1);
   if (!sections.length) return '';
+
+  // Include all releases newer than currentVersion (up to 3) so users skipping releases see everything new
+  if (currentVersion) {
+    const newer = sections.filter((s) => {
+      const m = s.match(/^\[?v?(\d+\.\d+\.\d+)\]?/);
+      return m ? compareSemver(m[1], currentVersion) > 0 : false;
+    });
+    if (newer.length > 0) {
+      return newer
+        .slice(0, 3)
+        .map((s) => `## ${s.trim()}`)
+        .join('\n\n');
+    }
+  }
+
   if (targetVersion) {
     const cleanTarget = targetVersion.replace(/^v/i, '');
     const exact = sections.find((s) => s.startsWith(`[${cleanTarget}]`) || s.startsWith(`v${cleanTarget}`));
@@ -597,11 +622,19 @@ ipcMain.handle('app:getVersion', () => readPackageVersion());
 
 ipcMain.handle('app:getChangelog', async () => {
   const currentVersion = readPackageVersion();
+  const local = readLocalChangelog();
   const remote = await fetchHttpsText(
     'https://raw.githubusercontent.com/aikayaest/Project-Virgo-Studio/main/CHANGELOG.md',
-    5000
+    2500
   );
-  const changelog = remote && remote.includes('# Virgo Studio') ? remote : readLocalChangelog();
+  let changelog = local;
+  if (remote && remote.includes('# Virgo Studio')) {
+    const localVer = extractTopChangelogVersion(local);
+    const remoteVer = extractTopChangelogVersion(remote);
+    if (!local || compareSemver(remoteVer, localVer) > 0) {
+      changelog = remote;
+    }
+  }
   return { currentVersion, changelog };
 });
 
@@ -613,11 +646,11 @@ ipcMain.handle('app:checkUpdate', async () => {
   if (updateAvailable) {
     const remote = await fetchHttpsText(
       'https://raw.githubusercontent.com/aikayaest/Project-Virgo-Studio/main/CHANGELOG.md',
-      5000
+      3500
     );
     if (remote && remote.includes('# Virgo Studio')) changelog = remote;
   }
-  const summary = extractVersionSummary(changelog, res.latestVersion);
+  const summary = extractVersionSummary(changelog, res.latestVersion, currentVersion);
   return {
     currentVersion,
     latestVersion: res.latestVersion || currentVersion,

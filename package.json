@@ -1,6 +1,6 @@
 {
   "name": "virgo-daw",
-  "version": "1.11.1",
+  "version": "1.11.2",
   "description": "Virgo Studio - Open-Source, Agent-Native Desktop DAW with Real-Time Audio Engine, Local Neural Singing, SoundFont 2 Engine, MCP Live Control, and Markdown Vault Integration",
   "main": "dist-electron/main.js",
   "scripts": {

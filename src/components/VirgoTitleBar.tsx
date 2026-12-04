@@ -1,17 +1,20 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import {
   ArrowUpCircle,
   Copy,
   FileText,
   Minus,
   Settings,
-  Sparkles,
   Square,
   X,
 } from 'lucide-react';
 import { useDawStore } from '../store/useDawStore';
 import { useI18n } from '../data/i18n';
+import {
+  UpdateAvailableModal,
+  UpdateLogModal,
+  VirgoUpdateInfo,
+} from './UpdateDialogs';
 
 type MenuKey = 'file' | 'edit' | 'view' | 'help' | null;
 
@@ -45,19 +48,17 @@ export const VirgoTitleBar: React.FC = () => {
 
   const [openMenu, setOpenMenu] = useState<MenuKey>(null);
   const [isMaximized, setIsMaximized] = useState(false);
-  const [appVersion, setAppVersion] = useState<string>('1.11.0');
+  const [appVersion, setAppVersion] = useState<string>('1.11.2');
   const { lang, t } = useI18n();
   const isTr = lang === 'tr';
-  const [updateInfo, setUpdateInfo] = useState<{
-    currentVersion: string;
-    latestVersion: string;
-    updateAvailable: boolean;
-    summary?: string;
-    changelog?: string;
-  } | null>(null);
+  const [updateInfo, setUpdateInfo] = useState<VirgoUpdateInfo | null>(null);
   const [showUpdatePopup, setShowUpdatePopup] = useState(false);
   const [showChangelogModal, setShowChangelogModal] = useState(false);
   const [changelogText, setChangelogText] = useState('');
+  const [changelogLoading, setChangelogLoading] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updating, setUpdating] = useState(false);
+  const [updateError, setUpdateError] = useState<string | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
 
   const desktop = typeof window !== 'undefined' ? (window as any).aetherDesktop : null;
@@ -68,11 +69,34 @@ export const VirgoTitleBar: React.FC = () => {
     if (updateInfo?.changelog) {
       setChangelogText(updateInfo.changelog);
     }
+    setChangelogLoading(true);
     try {
       const res = await desktop?.getChangelog?.();
       if (res?.changelog) setChangelogText(res.changelog);
     } catch {
       // keep existing
+    } finally {
+      setChangelogLoading(false);
+    }
+  };
+
+  const runManualUpdateCheck = async (openPopupIfAvailable = false) => {
+    if (!desktop?.checkForUpdates) return;
+    setCheckingUpdate(true);
+    setUpdateError(null);
+    try {
+      const info = await desktop.checkForUpdates();
+      if (info && typeof info.updateAvailable === 'boolean') {
+        setUpdateInfo(info);
+        if (info.changelog) setChangelogText(info.changelog);
+        if (openPopupIfAvailable && info.updateAvailable) {
+          setShowUpdatePopup(true);
+        }
+      }
+    } catch {
+      // ignore network error
+    } finally {
+      setCheckingUpdate(false);
     }
   };
 
@@ -113,8 +137,20 @@ export const VirgoTitleBar: React.FC = () => {
 
   const handleRunUpdate = async () => {
     if (!desktop?.runUpdate || !updateInfo) return;
-    setShowUpdatePopup(false);
-    await desktop.runUpdate();
+    setUpdating(true);
+    setUpdateError(null);
+    try {
+      const res = await desktop.runUpdate();
+      if (res && res.ok === false) {
+        setUpdateError(res.error || 'Updater failed to launch.');
+        setUpdating(false);
+        return;
+      }
+      setShowUpdatePopup(false);
+    } catch (err: any) {
+      setUpdateError(err?.message || 'Updater failed to launch.');
+      setUpdating(false);
+    }
   };
 
   useEffect(() => {
@@ -186,6 +222,10 @@ export const VirgoTitleBar: React.FC = () => {
     help: [
       { label: t('menu_tour'), action: () => startTour(uiMode === 'play' ? 'play' : 'pro') },
       { label: t('menu_guidebook'), shortcut: 'F1', action: () => setShowGuideModal(true) },
+      { label: isTr ? 'Güncelleme Günlüğü' : 'Update Log', action: () => void openChangelog(), dividerBefore: true },
+      ...(desktop?.checkForUpdates
+        ? [{ label: isTr ? 'Güncellemeleri Denetle' : 'Check for Updates', action: () => void runManualUpdateCheck(true) }]
+        : []),
       { label: t('menu_audio_settings'), shortcut: 'Ctrl+,', action: () => setShowSettingsModal(true), dividerBefore: true },
     ],
   };
@@ -295,8 +335,11 @@ export const VirgoTitleBar: React.FC = () => {
       <div className="flex items-center h-full virgo-no-drag">
         {updateInfo?.updateAvailable && (
           <button
-            onClick={() => setShowUpdatePopup(true)}
-            className="mr-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-gradient-to-r from-[var(--v-primary-green)] to-[var(--v-primary-yellow)] text-black hover:brightness-110 flex items-center gap-1 shadow-[0_0_12px_rgba(74,222,128,0.45)] animate-pulse transition-all"
+            onClick={() => {
+              setUpdateError(null);
+              setShowUpdatePopup(true);
+            }}
+            className="virgo-cta-btn mr-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold flex items-center gap-1 transition-all"
             title={isTr ? `Yeni sürüm v${updateInfo.latestVersion} hazır — detayları görmek için tıkla` : `Update v${updateInfo.latestVersion} is ready — click to view what's new & update`}
           >
             <ArrowUpCircle className="w-3 h-3" />
@@ -352,112 +395,36 @@ export const VirgoTitleBar: React.FC = () => {
       </div>
 
       {/* Startup / On-Demand Update Available Popup */}
-      {showUpdatePopup && updateInfo?.updateAvailable &&
-        createPortal(
-          <div className="fixed inset-0 z-[9990] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-            <div className="virgo-panel border border-[var(--v-primary-green)]/60 rounded-xl w-full max-w-lg overflow-hidden shadow-2xl">
-              <div className="px-4 py-3 border-b border-[var(--v-border)] flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <Sparkles className="w-4 h-4 text-[var(--v-primary-yellow)]" />
-                  <div>
-                    <div className="text-sm font-bold text-white">
-                      {isTr ? 'Virgo Studio Güncellemesi Hazır!' : 'Virgo Studio Update Available!'}
-                    </div>
-                    <div className="text-[11px] font-mono text-[var(--v-primary-green)]">
-                      v{updateInfo.currentVersion} → v{updateInfo.latestVersion}
-                    </div>
-                  </div>
-                </div>
-                <button
-                  onClick={() => setShowUpdatePopup(false)}
-                  className="text-[var(--v-muted)] hover:text-white"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-              <div className="p-4 space-y-3">
-                <p className="text-xs text-[var(--v-muted)] leading-relaxed">
-                  {isTr
-                    ? 'Projeleriniz, özel sesleriniz ve ayarlarınız korunarak Virgo Studio otomatik olarak güncellenir.'
-                    : 'Your projects, custom SoundFonts, voicebanks, and settings are preserved automatically when updating.'}
-                </p>
-                {updateInfo.summary && (
-                  <div className="max-h-56 overflow-y-auto virgo-bg border border-[var(--v-border)] rounded-lg p-3 text-[11px] text-slate-200 whitespace-pre-wrap font-sans leading-relaxed">
-                    {updateInfo.summary}
-                  </div>
-                )}
-                <div className="flex items-center justify-between gap-2 pt-1">
-                  <button
-                    onClick={() => {
-                      setShowUpdatePopup(false);
-                      void openChangelog();
-                    }}
-                    className="studio-btn text-xs"
-                  >
-                    <FileText className="w-3.5 h-3.5" /> {isTr ? 'Tüm Güncelleme Günlüğü' : 'Full Update Log'}
-                  </button>
-                  <div className="flex items-center gap-2">
-                    <button onClick={() => setShowUpdatePopup(false)} className="studio-btn text-xs">
-                      {isTr ? 'Daha Sonra' : 'Later'}
-                    </button>
-                    <button
-                      onClick={() => void handleRunUpdate()}
-                      className="px-3 py-1.5 rounded text-xs font-bold bg-gradient-to-r from-[var(--v-primary-green)] to-[var(--v-primary-yellow)] text-black hover:brightness-110 flex items-center gap-1.5"
-                    >
-                      <ArrowUpCircle className="w-3.5 h-3.5" /> {isTr ? 'Şimdi Güncelle' : 'Update Now'}
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>,
-          document.body
-        )}
+      <UpdateAvailableModal
+        open={showUpdatePopup}
+        updateInfo={updateInfo}
+        iconId={iconId}
+        isTr={isTr}
+        updating={updating}
+        updateError={updateError}
+        onClose={() => setShowUpdatePopup(false)}
+        onUpdateNow={() => void handleRunUpdate()}
+        onOpenFullLog={() => {
+          setShowUpdatePopup(false);
+          void openChangelog();
+        }}
+      />
 
       {/* Full Update Log (Changelog) Modal */}
-      {showChangelogModal &&
-        createPortal(
-          <div className="fixed inset-0 z-[9990] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-            <div className="virgo-panel border border-[var(--v-border)] rounded-xl w-full max-w-2xl h-[75vh] flex flex-col overflow-hidden shadow-2xl">
-              <div className="px-4 py-3 border-b border-[var(--v-border)] flex items-center justify-between shrink-0">
-                <div className="flex items-center gap-2">
-                  <FileText className="w-4 h-4 text-[var(--v-primary-yellow)]" />
-                  <div>
-                    <div className="text-sm font-bold text-white">
-                      {isTr ? 'Virgo Studio · Güncelleme Günlüğü' : 'Virgo Studio · Update Log'}
-                    </div>
-                    <div className="text-[10px] font-mono text-[var(--v-muted)]">
-                      {isTr ? `Yüklü Sürüm: v${appVersion}` : `Installed: v${appVersion}`}
-                    </div>
-                  </div>
-                </div>
-                <button
-                  onClick={() => setShowChangelogModal(false)}
-                  className="text-[var(--v-muted)] hover:text-white"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-              <div className="flex-1 overflow-y-auto p-5 space-y-3 text-xs text-slate-200 leading-relaxed whitespace-pre-wrap">
-                {changelogText || (isTr ? 'Güncelleme günlüğü yükleniyor...' : 'Loading CHANGELOG.md...')}
-              </div>
-              <div className="px-4 py-2.5 border-t border-[var(--v-border)] flex items-center justify-end gap-2 shrink-0 bg-black/20">
-                {updateInfo?.updateAvailable && (
-                  <button
-                    onClick={() => void handleRunUpdate()}
-                    className="px-3 py-1.5 rounded text-xs font-bold bg-gradient-to-r from-[var(--v-primary-green)] to-[var(--v-primary-yellow)] text-black hover:brightness-110 flex items-center gap-1.5"
-                  >
-                    <ArrowUpCircle className="w-3.5 h-3.5" /> {isTr ? `v${updateInfo.latestVersion} Kur` : `Install v${updateInfo.latestVersion}`}
-                  </button>
-                )}
-                <button onClick={() => setShowChangelogModal(false)} className="studio-btn text-xs">
-                  {isTr ? 'Kapat' : 'Close'}
-                </button>
-              </div>
-            </div>
-          </div>,
-          document.body
-        )}
+      <UpdateLogModal
+        open={showChangelogModal}
+        appVersion={appVersion}
+        iconId={iconId}
+        changelogText={changelogText}
+        loading={changelogLoading}
+        updateInfo={updateInfo}
+        checkingUpdate={checkingUpdate}
+        updating={updating}
+        isTr={isTr}
+        onClose={() => setShowChangelogModal(false)}
+        onCheckUpdates={() => void runManualUpdateCheck(false)}
+        onUpdateNow={() => void handleRunUpdate()}
+      />
     </div>
   );
 };

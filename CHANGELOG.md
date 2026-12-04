@@ -4,6 +4,19 @@ All notable additions, improvements, and bug fixes for **Virgo Studio** are docu
 
 ---
 
+## [1.11.2] - 2026-12-04
+
+### Improved
+- **Redesigned Update Popup & Update Log:** Replaced raw Markdown text dumps with richly formatted release cards featuring color-coded `Added`, `Improved`, and `Fixed` badges, bold feature lead-ins, inline code chips, version jump pills, and a clean preservation safety banner.
+- **Interactive Update Log Sidebar & Search:** Added a left version timeline rail (`All Releases` + clickable release pills with `Latest` / `Installed` indicators), live keyword search across all versions, and a built-in `Check Updates` button right inside the log header.
+
+### Fixed
+- **Help Menu & Modal UX:** Added the missing `Help → Update Log` and `Help → Check for Updates` menu actions, enabled `Escape` key and backdrop-click dismissal, and added inline error feedback if automatic updates cannot launch.
+- **Alabaster Light Theme Contrast:** Fixed `UPDATE READY` and `Update Now` buttons rendering dark text on dark gradients under the monochrome white theme via a theme-aware `.virgo-cta-btn` style.
+- **Accurate Multi-Release & Local Changelog Resolution:** Update popups now summarize all releases newer than your installed version, local changelogs take priority when newer than remote, and `update.ps1` now preserves NVIDIA CUDA GPU runtimes cleanly with pure ASCII encoding.
+
+---
+
 ## [1.11.1] - 2026-12-04
 
 ### Added

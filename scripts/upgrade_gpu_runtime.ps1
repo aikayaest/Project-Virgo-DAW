@@ -40,10 +40,14 @@ if (-not $HasNvidia -and -not $Force) {
 Write-Host "Upgrading Virgo Studio .venv for NVIDIA CUDA acceleration ($GpuName)..." -ForegroundColor Cyan
 
 # Remove conflicting onnxruntime packages cleanly before installing onnxruntime-gpu
-& $VenvPy -m pip uninstall -y onnxruntime-directml onnxruntime 2>$null | Out-Null
-& $VenvPy -m pip install --upgrade pip --quiet
+$PrevEAP = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
+& $VenvPy -m pip uninstall -y onnxruntime-directml onnxruntime 2>&1 | Out-Null
+& $VenvPy -m pip install --upgrade pip --quiet 2>&1 | Out-Null
 & $VenvPy -m pip install -r $CudaReq
-if ($LASTEXITCODE -ne 0) {
+$InstallExit = $LASTEXITCODE
+$ErrorActionPreference = $PrevEAP
+if ($InstallExit -ne 0) {
   Write-Host "ERROR: Failed to install CUDA runtime wheels." -ForegroundColor Red
   exit 1
 }

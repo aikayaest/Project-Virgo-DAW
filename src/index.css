@@ -106,6 +106,18 @@
   color: #4b5563 !important;
 }
 
+[data-theme='studio-white'] .text-emerald-400 {
+  color: #047857 !important;
+}
+
+[data-theme='studio-white'] .text-amber-400 {
+  color: #b45309 !important;
+}
+
+[data-theme='studio-white'] .text-sky-400 {
+  color: #0369a1 !important;
+}
+
 [data-theme='studio-gray'] {
   --v-bg: #1e1f22;
   --v-panel: #26282c;
@@ -239,6 +251,22 @@ input[type='range'] {
 .virgo-accent-bar {
   height: 2px;
   background: linear-gradient(90deg, var(--v-primary-green), var(--v-primary-yellow), var(--v-support-pink), var(--v-support-purple));
+}
+
+.virgo-cta-btn {
+  background: linear-gradient(90deg, var(--v-primary-green), var(--v-primary-yellow));
+  color: #09090b;
+  box-shadow: 0 4px 16px -4px var(--v-glow);
+}
+
+.virgo-cta-btn:hover {
+  filter: brightness(1.08);
+}
+
+[data-theme='studio-white'] .virgo-cta-btn {
+  background: linear-gradient(90deg, #111827, #374151);
+  color: #ffffff !important;
+  box-shadow: 0 4px 14px -4px rgba(17, 24, 39, 0.35);
 }
 
 .virgo-drag {

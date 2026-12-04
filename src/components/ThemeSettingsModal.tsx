@@ -99,7 +99,7 @@ export const ThemeSettingsModal: React.FC = () => {
   const [micRawMode, setMicRawMode] = useState<boolean>(() => audioEngine.getAudioPreferences().micRawMode);
   const [deviceStatus, setDeviceStatus] = useState<string>('');
   const [needsMicPerm, setNeedsMicPerm] = useState<boolean>(false);
-  const [appVersion, setAppVersion] = useState<string>('1.11.0');
+  const [appVersion, setAppVersion] = useState<string>('1.11.2');
   const [updateCheck, setUpdateCheck] = useState<{
     checking: boolean;
     latestVersion?: string;
@@ -988,7 +988,7 @@ export const ThemeSettingsModal: React.FC = () => {
                     {updateCheck.updateAvailable && desktop?.runUpdate && (
                       <button
                         onClick={() => void desktop.runUpdate()}
-                        className="px-2.5 py-1 rounded text-xs font-bold bg-gradient-to-r from-[var(--v-primary-green)] to-[var(--v-primary-yellow)] text-black hover:brightness-110 flex items-center gap-1"
+                        className="virgo-cta-btn px-2.5 py-1 rounded text-xs font-bold flex items-center gap-1"
                       >
                         <ArrowUpCircle className="w-3.5 h-3.5" /> Install v{updateCheck.latestVersion}
                       </button>
