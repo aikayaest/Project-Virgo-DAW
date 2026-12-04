@@ -89,7 +89,6 @@ export const CommandPaletteModal: React.FC = () => {
         icon: <LayoutTemplate className="w-3.5 h-3.5 text-emerald-400" />,
         run: () => {
           applyPreset('beginner');
-          setShowInspector(false);
           notify('Switched Pro Studio to Essential mode', 'ui');
         },
       },
@@ -100,7 +99,6 @@ export const CommandPaletteModal: React.FC = () => {
         icon: <LayoutTemplate className="w-3.5 h-3.5 text-amber-400" />,
         run: () => {
           applyPreset('producer');
-          setShowInspector(true);
           notify('Switched Pro Studio to Producer mode', 'ui');
         },
       },

@@ -21,6 +21,18 @@ export interface ToolbarModules {
   proTools: boolean;
 }
 
+export interface ModeLayoutPrefs {
+  modules: ToolbarModules;
+  leftRailOpen: boolean;
+  leftRailTab: LeftRailTab;
+  leftRailWidth: number;
+  rightInspectorOpen: boolean;
+  rightInspectorWidth: number;
+  showStatusBar: boolean;
+  transportCompact: boolean;
+  splitPct: number;
+}
+
 export const PRESET_MODULES: Record<WorkspacePresetId, ToolbarModules> = {
   beginner: {
     sessionControls: true,
@@ -42,78 +54,122 @@ export const PRESET_MODULES: Record<WorkspacePresetId, ToolbarModules> = {
   },
 };
 
-const STORAGE_KEY = 'virgo_workspace_layout_v2';
-
-interface PersistedWorkspace {
-  preset: WorkspacePresetId;
-  modules: ToolbarModules;
-  leftRailOpen: boolean;
-  leftRailTab: LeftRailTab;
-  leftRailWidth: number;
-  rightInspectorWidth: number;
-  showStatusBar: boolean;
-  transportCompact: boolean;
-  showToolbarLabels: boolean;
-  reducedMotion: boolean;
-}
-
-const DEFAULT_PERSISTED: PersistedWorkspace = {
-  preset: 'producer',
-  modules: { ...PRESET_MODULES.producer },
-  leftRailOpen: true,
-  leftRailTab: 'instruments',
-  leftRailWidth: 264,
-  rightInspectorWidth: 356,
-  showStatusBar: true,
-  transportCompact: false,
-  showToolbarLabels: true,
-  reducedMotion: false,
+export const DEFAULT_MODE_LAYOUTS: Record<WorkspacePresetId, ModeLayoutPrefs> = {
+  beginner: {
+    modules: { ...PRESET_MODULES.beginner },
+    leftRailOpen: false,
+    leftRailTab: 'instruments',
+    leftRailWidth: 264,
+    rightInspectorOpen: false,
+    rightInspectorWidth: 356,
+    showStatusBar: false,
+    transportCompact: false,
+    splitPct: 48,
+  },
+  producer: {
+    modules: { ...PRESET_MODULES.producer },
+    leftRailOpen: true,
+    leftRailTab: 'instruments',
+    leftRailWidth: 264,
+    rightInspectorOpen: true,
+    rightInspectorWidth: 356,
+    showStatusBar: true,
+    transportCompact: false,
+    splitPct: 46,
+  },
 };
 
-function loadPersistedWorkspace(): PersistedWorkspace {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return DEFAULT_PERSISTED;
-    const parsed = JSON.parse(raw);
-    const preset: WorkspacePresetId = parsed.preset === 'beginner' ? 'beginner' : 'producer';
-    return {
-      preset,
-      modules: { ...PRESET_MODULES[preset], ...(parsed.modules || {}) },
-      leftRailOpen: typeof parsed.leftRailOpen === 'boolean' ? parsed.leftRailOpen : true,
-      leftRailTab:
-        parsed.leftRailTab === 'sfx' || parsed.leftRailTab === 'vault'
-          ? parsed.leftRailTab
-          : 'instruments',
-      leftRailWidth:
-        Number.isFinite(parsed.leftRailWidth) && parsed.leftRailWidth >= 210 && parsed.leftRailWidth <= 380
-          ? parsed.leftRailWidth
-          : 264,
-      rightInspectorWidth:
-        Number.isFinite(parsed.rightInspectorWidth) &&
-        parsed.rightInspectorWidth >= 290 &&
-        parsed.rightInspectorWidth <= 460
-          ? parsed.rightInspectorWidth
-          : 356,
-      showStatusBar: typeof parsed.showStatusBar === 'boolean' ? parsed.showStatusBar : true,
-      transportCompact: Boolean(parsed.transportCompact),
-      showToolbarLabels: typeof parsed.showToolbarLabels === 'boolean' ? parsed.showToolbarLabels : true,
-      reducedMotion: Boolean(parsed.reducedMotion),
-    };
-  } catch {
-    return DEFAULT_PERSISTED;
-  }
+const STORAGE_KEY = 'virgo_workspace_layout_v3';
+
+interface PersistedWorkspaceV3 {
+  preset: WorkspacePresetId;
+  showToolbarLabels: boolean;
+  reducedMotion: boolean;
+  layouts: Record<WorkspacePresetId, ModeLayoutPrefs>;
 }
 
-function savePersistedWorkspace(s: PersistedWorkspace): void {
+function sanitizeModeLayout(
+  raw: Partial<ModeLayoutPrefs> | undefined,
+  fallback: ModeLayoutPrefs
+): ModeLayoutPrefs {
+  if (!raw || typeof raw !== 'object') {
+    return { ...fallback, modules: { ...fallback.modules } };
+  }
+  return {
+    modules: { ...fallback.modules, ...(raw.modules || {}) },
+    leftRailOpen: typeof raw.leftRailOpen === 'boolean' ? raw.leftRailOpen : fallback.leftRailOpen,
+    leftRailTab:
+      raw.leftRailTab === 'sfx' || raw.leftRailTab === 'vault' || raw.leftRailTab === 'instruments'
+        ? raw.leftRailTab
+        : fallback.leftRailTab,
+    leftRailWidth:
+      Number.isFinite(raw.leftRailWidth) && (raw.leftRailWidth as number) >= 210 && (raw.leftRailWidth as number) <= 380
+        ? Math.round(raw.leftRailWidth as number)
+        : fallback.leftRailWidth,
+    rightInspectorOpen:
+      typeof raw.rightInspectorOpen === 'boolean' ? raw.rightInspectorOpen : fallback.rightInspectorOpen,
+    rightInspectorWidth:
+      Number.isFinite(raw.rightInspectorWidth) &&
+      (raw.rightInspectorWidth as number) >= 290 &&
+      (raw.rightInspectorWidth as number) <= 460
+        ? Math.round(raw.rightInspectorWidth as number)
+        : fallback.rightInspectorWidth,
+    showStatusBar: typeof raw.showStatusBar === 'boolean' ? raw.showStatusBar : fallback.showStatusBar,
+    transportCompact:
+      typeof raw.transportCompact === 'boolean' ? raw.transportCompact : fallback.transportCompact,
+    splitPct:
+      Number.isFinite(raw.splitPct) && (raw.splitPct as number) >= 24 && (raw.splitPct as number) <= 72
+        ? Math.round(raw.splitPct as number)
+        : fallback.splitPct,
+  };
+}
+
+function loadPersistedWorkspace(): PersistedWorkspaceV3 {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(s));
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      const preset: WorkspacePresetId = parsed.preset === 'beginner' ? 'beginner' : 'producer';
+      return {
+        preset,
+        showToolbarLabels:
+          typeof parsed.showToolbarLabels === 'boolean' ? parsed.showToolbarLabels : true,
+        reducedMotion: Boolean(parsed.reducedMotion),
+        layouts: {
+          beginner: sanitizeModeLayout(parsed.layouts?.beginner, DEFAULT_MODE_LAYOUTS.beginner),
+          producer: sanitizeModeLayout(parsed.layouts?.producer, DEFAULT_MODE_LAYOUTS.producer),
+        },
+      };
+    }
+  } catch {
+    // fall back cleanly to defaults
+  }
+  return {
+    preset: 'producer',
+    showToolbarLabels: true,
+    reducedMotion: false,
+    layouts: {
+      beginner: { ...DEFAULT_MODE_LAYOUTS.beginner, modules: { ...DEFAULT_MODE_LAYOUTS.beginner.modules } },
+      producer: { ...DEFAULT_MODE_LAYOUTS.producer, modules: { ...DEFAULT_MODE_LAYOUTS.producer.modules } },
+    },
+  };
+}
+
+function savePersistedWorkspace(data: PersistedWorkspaceV3): void {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
   } catch {
     // ignore storage errors
   }
 }
 
-interface WorkspaceStore extends PersistedWorkspace {
-  // Unified modal/overlay state (replaces window.dispatchEvent CustomEvent hacks)
+interface WorkspaceStore extends ModeLayoutPrefs {
+  preset: WorkspacePresetId;
+  showToolbarLabels: boolean;
+  reducedMotion: boolean;
+  layouts: Record<WorkspacePresetId, ModeLayoutPrefs>;
+
+  // Unified modal/overlay state
   showAiProducer: boolean;
   showFirstSongMission: boolean;
   showCompTempoModal: boolean;
@@ -129,10 +185,12 @@ interface WorkspaceStore extends PersistedWorkspace {
   setLeftRailTab: (tab: LeftRailTab) => void;
   openLeftRailTab: (tab: LeftRailTab) => void;
   setLeftRailWidth: (w: number) => void;
+  setRightInspectorOpen: (open: boolean) => void;
   setRightInspectorWidth: (w: number) => void;
   setShowStatusBar: (v: boolean) => void;
   setTransportCompact: (v: boolean) => void;
   setShowToolbarLabels: (v: boolean) => void;
+  setSplitPct: (pct: number) => void;
   setReducedMotion: (v: boolean) => void;
   resetLayout: () => void;
 
@@ -145,127 +203,173 @@ interface WorkspaceStore extends PersistedWorkspace {
   setAudioStartupWarning: (msg: string | null) => void;
 }
 
-const initial = loadPersistedWorkspace();
+const initialPersisted = loadPersistedWorkspace();
+const initialActive = initialPersisted.layouts[initialPersisted.preset];
+
 if (typeof document !== 'undefined') {
-  document.documentElement.setAttribute('data-reduced-motion', initial.reducedMotion ? '1' : '0');
+  document.documentElement.setAttribute(
+    'data-reduced-motion',
+    initialPersisted.reducedMotion ? '1' : '0'
+  );
 }
 
-function persistSlice(s: WorkspaceStore): void {
-  savePersistedWorkspace({
-    preset: s.preset,
-    modules: s.modules,
+function extractCurrentModeLayout(s: WorkspaceStore): ModeLayoutPrefs {
+  return {
+    modules: { ...s.modules },
     leftRailOpen: s.leftRailOpen,
     leftRailTab: s.leftRailTab,
     leftRailWidth: s.leftRailWidth,
+    rightInspectorOpen: s.rightInspectorOpen,
     rightInspectorWidth: s.rightInspectorWidth,
     showStatusBar: s.showStatusBar,
     transportCompact: s.transportCompact,
+    splitPct: s.splitPct,
+  };
+}
+
+function persistState(s: WorkspaceStore): void {
+  const updatedLayouts: Record<WorkspacePresetId, ModeLayoutPrefs> = {
+    ...s.layouts,
+    [s.preset]: extractCurrentModeLayout(s),
+  };
+  savePersistedWorkspace({
+    preset: s.preset,
     showToolbarLabels: s.showToolbarLabels,
     reducedMotion: s.reducedMotion,
+    layouts: updatedLayouts,
   });
 }
 
-export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
-  ...initial,
-  showAiProducer: false,
-  showFirstSongMission: false,
-  showCompTempoModal: false,
-  showCommandPalette: false,
-  showChangelogModal: false,
-  settingsInitialTab: 'audio',
-  audioStartupWarning: null,
-  presetAppliedTick: 0,
+export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
+  const updateActiveMode = (patch: Partial<ModeLayoutPrefs>) => {
+    set((s) => {
+      const nextMode: ModeLayoutPrefs = {
+        ...extractCurrentModeLayout(s),
+        ...patch,
+      };
+      return {
+        ...nextMode,
+        layouts: {
+          ...s.layouts,
+          [s.preset]: nextMode,
+        },
+      };
+    });
+    persistState(get());
+  };
 
-  applyPreset: (preset) => {
-    const nextModules = { ...PRESET_MODULES[preset] };
-    const isProducer = preset === 'producer';
-    set((s) => ({
-      preset,
-      modules: nextModules,
-      leftRailOpen: isProducer,
-      showStatusBar: isProducer,
-      transportCompact: false,
-      presetAppliedTick: s.presetAppliedTick + 1,
-    }));
-    persistSlice(get());
-  },
+  return {
+    preset: initialPersisted.preset,
+    showToolbarLabels: initialPersisted.showToolbarLabels,
+    reducedMotion: initialPersisted.reducedMotion,
+    layouts: initialPersisted.layouts,
+    ...initialActive,
 
-  toggleToolbarModule: (key) => {
-    const cur = get().modules;
-    set({ modules: { ...cur, [key]: !cur[key] } });
-    persistSlice(get());
-  },
+    showAiProducer: false,
+    showFirstSongMission: false,
+    showCompTempoModal: false,
+    showCommandPalette: false,
+    showChangelogModal: false,
+    settingsInitialTab: 'audio',
+    audioStartupWarning: null,
+    presetAppliedTick: 0,
 
-  setLeftRailOpen: (leftRailOpen) => {
-    set({ leftRailOpen });
-    persistSlice(get());
-  },
+    // Switch between Essential & Producer while preserving each mode's customized preferences!
+    applyPreset: (nextPreset) => {
+      set((s) => {
+        const savedCurrent = extractCurrentModeLayout(s);
+        const updatedLayouts: Record<WorkspacePresetId, ModeLayoutPrefs> = {
+          ...s.layouts,
+          [s.preset]: savedCurrent,
+        };
+        const target = updatedLayouts[nextPreset] || DEFAULT_MODE_LAYOUTS[nextPreset];
+        return {
+          preset: nextPreset,
+          layouts: updatedLayouts,
+          ...target,
+          modules: { ...target.modules },
+          presetAppliedTick: s.presetAppliedTick + 1,
+        };
+      });
+      persistState(get());
+    },
 
-  setLeftRailTab: (leftRailTab) => {
-    set({ leftRailTab });
-    persistSlice(get());
-  },
+    toggleToolbarModule: (key) => {
+      const cur = get().modules;
+      updateActiveMode({ modules: { ...cur, [key]: !cur[key] } });
+    },
 
-  openLeftRailTab: (tab) => {
-    const st = get();
-    if (st.leftRailOpen && st.leftRailTab === tab) {
-      set({ leftRailOpen: false });
-    } else {
-      set({ leftRailOpen: true, leftRailTab: tab });
-    }
-    persistSlice(get());
-  },
+    setLeftRailOpen: (leftRailOpen) => updateActiveMode({ leftRailOpen }),
 
-  setLeftRailWidth: (w) => {
-    set({ leftRailWidth: Math.max(210, Math.min(380, Math.round(w))) });
-    persistSlice(get());
-  },
+    setLeftRailTab: (leftRailTab) => updateActiveMode({ leftRailTab }),
 
-  setRightInspectorWidth: (w) => {
-    set({ rightInspectorWidth: Math.max(290, Math.min(460, Math.round(w))) });
-    persistSlice(get());
-  },
+    openLeftRailTab: (tab) => {
+      const st = get();
+      if (st.leftRailOpen && st.leftRailTab === tab) {
+        updateActiveMode({ leftRailOpen: false });
+      } else {
+        updateActiveMode({ leftRailOpen: true, leftRailTab: tab });
+      }
+    },
 
-  setShowStatusBar: (showStatusBar) => {
-    set({ showStatusBar });
-    persistSlice(get());
-  },
+    setLeftRailWidth: (w) =>
+      updateActiveMode({ leftRailWidth: Math.max(210, Math.min(380, Math.round(w))) }),
 
-  setTransportCompact: (transportCompact) => {
-    set({ transportCompact });
-    persistSlice(get());
-  },
+    setRightInspectorOpen: (rightInspectorOpen) => updateActiveMode({ rightInspectorOpen }),
 
-  setShowToolbarLabels: (showToolbarLabels) => {
-    set({ showToolbarLabels });
-    persistSlice(get());
-  },
+    setRightInspectorWidth: (w) =>
+      updateActiveMode({ rightInspectorWidth: Math.max(290, Math.min(460, Math.round(w))) }),
 
-  setReducedMotion: (reducedMotion) => {
-    if (typeof document !== 'undefined') {
-      document.documentElement.setAttribute('data-reduced-motion', reducedMotion ? '1' : '0');
-    }
-    set({ reducedMotion });
-    persistSlice(get());
-  },
+    setShowStatusBar: (showStatusBar) => updateActiveMode({ showStatusBar }),
 
-  resetLayout: () => {
-    if (typeof document !== 'undefined') {
-      document.documentElement.setAttribute('data-reduced-motion', '0');
-    }
-    set((s) => ({
-      ...DEFAULT_PERSISTED,
-      modules: { ...PRESET_MODULES.producer },
-      presetAppliedTick: s.presetAppliedTick + 1,
-    }));
-    persistSlice(get());
-  },
+    setTransportCompact: (transportCompact) => updateActiveMode({ transportCompact }),
 
-  setShowAiProducer: (showAiProducer) => set({ showAiProducer }),
-  setShowFirstSongMission: (showFirstSongMission) => set({ showFirstSongMission }),
-  setShowCompTempoModal: (showCompTempoModal) => set({ showCompTempoModal }),
-  setShowCommandPalette: (showCommandPalette) => set({ showCommandPalette }),
-  setShowChangelogModal: (showChangelogModal) => set({ showChangelogModal }),
-  setSettingsInitialTab: (settingsInitialTab) => set({ settingsInitialTab }),
-  setAudioStartupWarning: (audioStartupWarning) => set({ audioStartupWarning }),
-}));
+    setSplitPct: (pct) =>
+      updateActiveMode({ splitPct: Math.max(24, Math.min(72, Math.round(pct))) }),
+
+    setShowToolbarLabels: (showToolbarLabels) => {
+      set({ showToolbarLabels });
+      persistState(get());
+    },
+
+    setReducedMotion: (reducedMotion) => {
+      if (typeof document !== 'undefined') {
+        document.documentElement.setAttribute('data-reduced-motion', reducedMotion ? '1' : '0');
+      }
+      set({ reducedMotion });
+      persistState(get());
+    },
+
+    // Reset current mode back to clean factory defaults
+    resetLayout: () => {
+      if (typeof document !== 'undefined') {
+        document.documentElement.setAttribute('data-reduced-motion', '0');
+      }
+      set((s) => {
+        const defaults = {
+          ...DEFAULT_MODE_LAYOUTS[s.preset],
+          modules: { ...DEFAULT_MODE_LAYOUTS[s.preset].modules },
+        };
+        return {
+          ...defaults,
+          showToolbarLabels: true,
+          reducedMotion: false,
+          layouts: {
+            ...s.layouts,
+            [s.preset]: defaults,
+          },
+          presetAppliedTick: s.presetAppliedTick + 1,
+        };
+      });
+      persistState(get());
+    },
+
+    setShowAiProducer: (showAiProducer) => set({ showAiProducer }),
+    setShowFirstSongMission: (showFirstSongMission) => set({ showFirstSongMission }),
+    setShowCompTempoModal: (showCompTempoModal) => set({ showCompTempoModal }),
+    setShowCommandPalette: (showCommandPalette) => set({ showCommandPalette }),
+    setShowChangelogModal: (showChangelogModal) => set({ showChangelogModal }),
+    setSettingsInitialTab: (settingsInitialTab) => set({ settingsInitialTab }),
+    setAudioStartupWarning: (audioStartupWarning) => set({ audioStartupWarning }),
+  };
+});

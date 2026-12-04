@@ -437,9 +437,7 @@ export const VirgoTitleBar: React.FC = () => {
                   key={p.id}
                   onClick={() => {
                     applyPreset(p.id);
-                    if (p.id === 'beginner') setShowInspector(false);
-                    else setShowInspector(true);
-                    notify(`Workspace: ${p.en}`, 'ui');
+                    notify(`Pro Studio: ${p.en}`, 'ui');
                   }}
                   className={`px-2 py-0.5 rounded-md text-[10px] font-medium transition-all virgo-press ${
                     active

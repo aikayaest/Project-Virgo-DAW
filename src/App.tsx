@@ -8,6 +8,7 @@ import {
   Layers,
   Mic,
   Music2,
+  PanelRightOpen,
   RotateCcw,
   Sliders,
   Volume2,
@@ -69,6 +70,7 @@ export default function App() {
   const showChannelRack = useDawStore((s) => s.showChannelRack);
   const setShowChannelRack = useDawStore((s) => s.setShowChannelRack);
   const showInspector = useDawStore((s) => s.showInspector);
+  const setShowInspector = useDawStore((s) => s.setShowInspector);
   const toast = useDawStore((s) => s.toast);
   const busyLabel = useDawStore((s) => s.busyLabel);
   const isPlaying = useDawStore((s) => s.isPlaying);
@@ -79,8 +81,12 @@ export default function App() {
   const setShowFirstSongMission = useWorkspaceStore((s) => s.setShowFirstSongMission);
   const showCompTempoModal = useWorkspaceStore((s) => s.showCompTempoModal);
   const setShowCompTempoModal = useWorkspaceStore((s) => s.setShowCompTempoModal);
+  const rightInspectorOpen = useWorkspaceStore((s) => s.rightInspectorOpen);
+  const setRightInspectorOpen = useWorkspaceStore((s) => s.setRightInspectorOpen);
   const rightInspectorWidth = useWorkspaceStore((s) => s.rightInspectorWidth);
   const setRightInspectorWidth = useWorkspaceStore((s) => s.setRightInspectorWidth);
+  const splitPct = useWorkspaceStore((s) => s.splitPct);
+  const setSplitPct = useWorkspaceStore((s) => s.setSplitPct);
 
   const [keybinds, setKeybinds] = useState<KeybindMap>(() => loadKeybinds());
   const { t } = useI18n();
@@ -90,23 +96,6 @@ export default function App() {
     window.addEventListener(KEYBINDS_CHANGED_EVENT, reload);
     return () => window.removeEventListener(KEYBINDS_CHANGED_EVENT, reload);
   }, []);
-
-  const [splitPct, setSplitPct] = useState<number>(() => {
-    try {
-      const saved = Number(localStorage.getItem('virgo_daw_split_pct'));
-      return Number.isFinite(saved) && saved >= 24 && saved <= 72 ? saved : 48;
-    } catch {
-      return 48;
-    }
-  });
-
-  useEffect(() => {
-    try {
-      localStorage.setItem('virgo_daw_split_pct', String(Math.round(splitPct)));
-    } catch {
-      // ignore
-    }
-  }, [splitPct]);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -282,13 +271,31 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [keybinds]);
 
-  // Sync Right Inspector whenever a Pro Studio mode (Essential / Producer) is applied — never force-hide ? hints
-  const preset = useWorkspaceStore((s) => s.preset);
+  // Restore remembered Right Inspector state on startup AND whenever Essential <-> Producer switches
   const presetAppliedTick = useWorkspaceStore((s) => s.presetAppliedTick);
+  const inspectorSyncTargetRef = useRef<boolean | null>(null);
   useEffect(() => {
-    if (presetAppliedTick === 0) return;
-    useDawStore.getState().setShowInspector(preset === 'producer');
-  }, [preset, presetAppliedTick]);
+    const target = useWorkspaceStore.getState().rightInspectorOpen;
+    if (useDawStore.getState().showInspector !== target) {
+      inspectorSyncTargetRef.current = target;
+      setShowInspector(target);
+    } else {
+      inspectorSyncTargetRef.current = null;
+    }
+  }, [presetAppliedTick, setShowInspector]);
+
+  // Persist manual Right Inspector toggles into the active mode's saved layout
+  useEffect(() => {
+    if (inspectorSyncTargetRef.current !== null) {
+      if (showInspector === inspectorSyncTargetRef.current) {
+        inspectorSyncTargetRef.current = null;
+      }
+      return;
+    }
+    if (showInspector !== rightInspectorOpen) {
+      setRightInspectorOpen(showInspector);
+    }
+  }, [showInspector, rightInspectorOpen, setRightInspectorOpen]);
 
   // Windows System Media Transport Controls (SMTC)
   useEffect(() => {
@@ -560,8 +567,8 @@ export default function App() {
             )}
           </div>
 
-          {/* Resizable Right Properties Inspector */}
-          {showInspector && (
+          {/* Resizable Right Properties Inspector (with always-accessible collapsed reopen tab!) */}
+          {showInspector ? (
             <>
               <div
                 onMouseDown={startInspectorResize}
@@ -570,6 +577,22 @@ export default function App() {
               />
               <ClipPropertiesInspector />
             </>
+          ) : (
+            <div className="w-8 shrink-0 virgo-titlebar border-l border-[var(--v-border)] flex flex-col items-center py-2.5 select-none">
+              <button
+                onClick={() => setShowInspector(true)}
+                className="p-1.5 rounded-md text-[var(--v-muted)] hover:text-[var(--v-primary-yellow)] hover:bg-[var(--v-surface)] transition-all virgo-press flex flex-col items-center gap-2"
+                title="Open Properties, Instrument & FX Inspector (I)"
+              >
+                <PanelRightOpen className="w-4 h-4" />
+                <span
+                  className="text-[9.5px] font-mono uppercase tracking-widest opacity-85"
+                  style={{ writingMode: 'vertical-rl' }}
+                >
+                  Inspector
+                </span>
+              </button>
+            </div>
           )}
         </div>
       )}

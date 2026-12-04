@@ -164,6 +164,8 @@ export const ThemeSettingsModal: React.FC = () => {
   const toggleToolbarModule = useWorkspaceStore((s) => s.toggleToolbarModule);
   const leftRailOpen = useWorkspaceStore((s) => s.leftRailOpen);
   const setLeftRailOpen = useWorkspaceStore((s) => s.setLeftRailOpen);
+  const showInspector = useDawStore((s) => s.showInspector);
+  const setShowInspector = useDawStore((s) => s.setShowInspector);
   const showStatusBar = useWorkspaceStore((s) => s.showStatusBar);
   const setShowStatusBar = useWorkspaceStore((s) => s.setShowStatusBar);
   const transportCompact = useWorkspaceStore((s) => s.transportCompact);
@@ -1137,6 +1139,10 @@ export const ThemeSettingsModal: React.FC = () => {
                   <label className="flex items-center justify-between gap-2 cursor-pointer">
                     <span className="text-[var(--v-text)]">{isTr ? 'Sol Stüdyo Tarayıcı (Alt+B)' : 'Left Studio Browser Rail (Alt+B)'}</span>
                     <input type="checkbox" checked={leftRailOpen} onChange={(e) => setLeftRailOpen(e.target.checked)} />
+                  </label>
+                  <label className="flex items-center justify-between gap-2 cursor-pointer">
+                    <span className="text-[var(--v-text)]">{isTr ? 'Sağ Özellikler Denetleyici (I)' : 'Right Properties Inspector (I)'}</span>
+                    <input type="checkbox" checked={showInspector} onChange={(e) => setShowInspector(e.target.checked)} />
                   </label>
                   <label className="flex items-center justify-between gap-2 cursor-pointer">
                     <span className="text-[var(--v-text)]">{isTr ? 'Alt Durum & Telemetri Çubuğu' : 'Bottom Status & Telemetry Bar'}</span>
