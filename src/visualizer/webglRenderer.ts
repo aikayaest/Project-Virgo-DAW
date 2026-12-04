@@ -15,6 +15,7 @@ varying vec2 vUv;
 
 uniform vec2 uRes;
 uniform float uTime;
+uniform float uLoopPhase;
 uniform float uBeat;
 uniform float uBeatPhase;
 uniform float uEnergy;
@@ -114,47 +115,49 @@ void main() {
   bool isWater = p.y < horizon;
   vec2 rp = p;
 
-  // Wet puddle ripple distortion below horizon
+  // Wet puddle ripple distortion below horizon (seamlessly periodic in uLoopPhase)
+  float tau = uLoopPhase * 6.2831853;
   float rippleGlow = 0.0;
   if (isWater) {
     float depth = max(0.01, horizon - p.y);
     vec2 wuv = vec2(p.x / (depth + 0.16), 0.24 / (depth + 0.04));
-    float wave = sin(wuv.y * 8.0 - uTime * 3.5 + fbm(wuv * 0.7) * 5.0) * 0.014 * (1.0 + uBass * 0.8);
-    // Concentric raindrop puddle ripples
+    float wave = sin(wuv.y * 8.0 - tau * 8.0 + fbm(wuv * 0.7) * 4.5) * 0.012 * (1.0 + uBass * 0.7);
+    // Concentric raindrop puddle ripples (integer cycles per loop -> zero seam!)
     for (int i = 0; i < 6; i++) {
       float fi = float(i);
-      float tCycle = fract(uTime * (0.45 + fi * 0.07) + fi * 0.29);
+      float tCycle = fract(uLoopPhase * (4.0 + floor(mod(fi, 3.0)) * 2.0) + fi * 0.29);
       vec2 center = vec2((hash11(fi * 19.1) - 0.5) * aspect * 1.4, horizon - 0.05 - hash11(fi * 7.3) * 0.28);
       vec2 d = (p - center) * vec2(1.0, 3.4);
       float dist = length(d);
       float ring = exp(-abs(dist - tCycle * 0.34) * 52.0) * (1.0 - tCycle);
       rippleGlow += ring * 0.45;
-      wave += ring * 0.012;
+      wave += ring * 0.01;
     }
     rp.y = horizon + depth + wave;
-    rp.x += wave * 1.6;
+    rp.x += wave * 1.5;
   }
 
-  // Deep atmospheric sky + FBM nebula
+  // Deep atmospheric sky + circularly-looping FBM nebula
   float skyT = clamp((rp.y - horizon) / 0.72, 0.0, 1.0);
   vec3 col = mix(uBgBot, uBgTop, pow(skyT, 0.75));
-  float neb = fbm(rp * 2.6 + vec2(uTime * 0.04, -uTime * 0.02));
-  float neb2 = fbm(rp * 4.8 - vec2(uTime * 0.06, uTime * 0.03));
+  vec2 drift = vec2(cos(tau), sin(tau)) * 0.42;
+  float neb = fbm(rp * 2.6 + drift);
+  float neb2 = fbm(rp * 4.6 - drift * 1.2);
   col += uSecondary * neb * 0.22 * (0.6 + uMid * 0.8) * smoothstep(0.0, 0.8, skyT);
   col += uPrimary * pow(neb2, 2.2) * 0.25 * (0.5 + uHigh * 0.9);
 
   // Volumetric horizon bloom & spectrum silhouette skyline
   float hDist = abs(rp.y - horizon);
   float sBand = spec(clamp(rp.x * 0.42 + 0.5, 0.0, 1.0));
-  col += mix(uPrimary, uAccent, 0.4 + 0.4 * sin(uTime * 0.4 + rp.x)) * exp(-hDist * 11.0) * (0.45 + uBass * 0.85 + sBand * 0.45);
+  col += mix(uPrimary, uAccent, 0.4 + 0.4 * sin(tau + rp.x)) * exp(-hDist * 11.0) * (0.45 + uBass * 0.85 + sBand * 0.45);
 
-  // Out-of-focus neon city bokeh orbs near horizon
+  // Out-of-focus neon city bokeh orbs near horizon (periodic pulse)
   for (int i = 0; i < 14; i++) {
     float fi = float(i);
     float bx = (hash11(fi * 13.7 + 1.1) - 0.5) * aspect * 1.65;
     float by = horizon + 0.03 + hash11(fi * 29.3 + 2.7) * 0.24;
     float rad = 0.016 + hash11(fi * 5.9) * 0.038;
-    float pulse = 0.65 + 0.35 * sin(uTime * (1.3 + fi * 0.2) + fi) + spec(fi / 14.0) * 0.65;
+    float pulse = 0.65 + 0.35 * sin(tau * (2.0 + floor(mod(fi, 3.0))) + fi) + spec(fi / 14.0) * 0.65;
     float d = length(rp - vec2(bx, by));
     float bokeh = smoothstep(rad, rad * 0.25, d) * 0.22 * pulse;
     float rim = exp(-abs(d - rad * 0.78) * 140.0) * 0.18 * pulse;
@@ -167,7 +170,6 @@ void main() {
   float towerH = 0.02 + hash11(bxCell * 3.17) * 0.13 + spec(fract(bxCell * 0.07)) * 0.09;
   if (rp.y > horizon && rp.y < horizon + towerH) {
     col *= 0.28;
-    // Tiny lit building windows
     vec2 win = fract(vec2(rp.x * 18.0, (rp.y - horizon) * 58.0));
     float wOn = step(0.68, hash21(vec2(bxCell, floor((rp.y - horizon) * 58.0))));
     float wMask = step(0.25, win.x) * step(win.x, 0.75) * step(0.3, win.y) * step(win.y, 0.7);
@@ -181,17 +183,17 @@ void main() {
     col += uPrimary * rippleGlow * (0.4 + uEnergy * 0.8);
   }
 
-  // Multi-layer slanted neon rain streaks in screen space
+  // Multi-layer slanted neon rain streaks (integer cycles per loop -> seamless loop!)
   for (int layer = 0; layer < 2; layer++) {
     float fl = float(layer);
     vec2 ruv = p * vec2(26.0 + fl * 18.0, 4.2 + fl * 2.5);
     ruv.x += ruv.y * 0.22;
     float colId = floor(ruv.x);
-    float speed = (2.6 + hash11(colId * 11.3 + fl * 5.0) * 2.4) * (1.0 + uEnergy * 0.35);
-    ruv.y += uTime * speed + hash11(colId * 7.1) * 10.0;
+    float cycles = 12.0 + floor(hash11(colId * 11.3 + fl * 5.0) * 10.0);
+    ruv.y += uLoopPhase * cycles + hash11(colId * 7.1) * 10.0;
     vec2 gv = fract(ruv) - 0.5;
     float streak = smoothstep(0.08, 0.0, abs(gv.x)) * smoothstep(0.45, -0.35, gv.y) * smoothstep(-0.5, -0.1, gv.y);
-    float vis = step(0.58 + fl * 0.14, hash21(vec2(colId, floor(ruv.y))));
+    float vis = step(0.58 + fl * 0.14, hash21(vec2(colId, mod(floor(ruv.y), cycles))));
     col += mix(uPrimary, vec3(1.0), 0.35) * streak * vis * (0.28 - fl * 0.1) * (0.7 + uHigh * 0.7);
   }
 
@@ -212,35 +214,37 @@ void main() {
   float r = length(p);
   float angle = atan(p.y, p.x);
 
-  // Domain-warped cosmic nebula backdrop
-  vec2 q = vec2(fbm(p * 2.2 + uTime * 0.12), fbm(p * 2.2 - uTime * 0.09 + 4.1));
-  float f = fbm(p * 2.8 + q * 1.9 + vec2(0.0, uTime * 0.08));
+  // Circularly-looping domain-warped cosmic nebula backdrop (seamless in uLoopPhase)
+  float tau = uLoopPhase * 6.2831853;
+  vec2 orbit = vec2(cos(tau), sin(tau)) * 0.55;
+  vec2 q = vec2(fbm(p * 2.2 + orbit), fbm(p * 2.2 - orbit + 4.1));
+  float f = fbm(p * 2.8 + q * 1.9 + orbit * 0.6);
 
   vec3 col = mix(uBgTop, uBgBot, clamp(r * 1.1, 0.0, 1.0));
   col += uSecondary * pow(f, 1.8) * 0.55 * (0.55 + uMid * 0.85);
   col += uPrimary * pow(fbm(p * 4.5 - q * 1.5), 2.4) * 0.45 * (0.5 + uHigh * 0.9);
 
   // Radial volumetric caustic rays behind the vinyl disc
-  float rayVal = pow(0.5 + 0.5 * sin(angle * 8.0 + uTime * 0.65 + f * 3.0), 3.0);
+  float rayVal = pow(0.5 + 0.5 * sin(angle * 8.0 + tau * 2.0 + f * 3.0), 3.0);
   float raySpec = spec(fract(angle / 6.28318 + 0.5));
   float halo = exp(-abs(r - 0.26) * 7.5) * (0.55 + uBass * 1.1 + raySpec * 0.75);
-  col += mix(uPrimary, uAccent, 0.5 + 0.5 * sin(angle * 2.0 - uTime)) * rayVal * exp(-r * 2.4) * (0.4 + uEnergy * 0.75);
+  col += mix(uPrimary, uAccent, 0.5 + 0.5 * sin(angle * 2.0 - tau)) * rayVal * exp(-r * 2.4) * (0.4 + uEnergy * 0.75);
   col += uGlow * halo * 0.9;
 
   // Expanding bass-locked sonic shockwave rings
   for (int i = 0; i < 3; i++) {
     float fi = float(i);
-    float phase = fract(uBeat * 0.25 + fi * 0.333);
+    float phase = fract(uLoopPhase * 8.0 + fi * 0.333);
     float ringR = 0.22 + phase * 0.75;
     float ring = exp(-abs(r - ringR) * 38.0) * (1.0 - phase) * (0.2 + uBass * 0.75);
     col += mix(uPrimary, uSecondary, phase) * ring;
   }
 
-  // Floating luminous dust embers
+  // Floating luminous dust embers (integer orbital periods -> zero seam!)
   for (int i = 0; i < 18; i++) {
     float fi = float(i);
-    float a = fi * 2.39996 + uTime * (0.14 + mod(fi, 4.0) * 0.04);
-    float rad = 0.28 + mod(fi * 0.13 + uTime * 0.03, 0.58);
+    float a = fi * 2.39996 + tau * (1.0 + floor(mod(fi, 2.0)));
+    float rad = 0.28 + mod(fi * 0.13 + uLoopPhase * 2.0, 0.58);
     vec2 ep = vec2(cos(a), sin(a)) * rad;
     float d = length(p - ep);
     col += mix(uAccent, uPrimary, mod(fi, 2.0)) * exp(-d * 65.0) * (0.35 + uHigh * 0.8);
@@ -339,16 +343,17 @@ void main() {
   vec2 uv = vUv;
   float aspect = uRes.x / max(1.0, uRes.y);
   vec2 p = (uv - 0.5) * vec2(aspect, 1.0);
-  float t = uTime * 0.28 + uBeat * 0.04;
-
-  // Triple domain-warped fluid silk
+  float tau = uLoopPhase * 6.2831853;
+  // Triple domain-warped fluid silk (circularly periodic in tau -> 100% seamless loop!)
+  vec2 orbit1 = vec2(cos(tau), sin(tau)) * 0.75;
+  vec2 orbit2 = vec2(cos(tau * 2.0 + 1.4), sin(tau * 2.0 + 1.4)) * 0.45;
   vec2 q = vec2(
-    fbm(p * 2.1 + vec2(t, -t * 0.6)),
-    fbm(p * 2.1 + vec2(-t * 0.5, t * 0.8) + 5.2)
+    fbm(p * 2.1 + orbit1),
+    fbm(p * 2.1 - orbit1 + 5.2)
   );
   vec2 r = vec2(
-    fbm(p * 2.6 + 2.4 * q + vec2(1.7, 9.2) + t * 0.45),
-    fbm(p * 2.6 + 2.4 * q + vec2(8.3, 2.8) - t * 0.38)
+    fbm(p * 2.6 + 2.4 * q + vec2(1.7, 9.2) + orbit2),
+    fbm(p * 2.6 + 2.4 * q + vec2(8.3, 2.8) - orbit2)
   );
   float f = fbm(p * 2.2 + 2.2 * r);
 
@@ -397,15 +402,16 @@ void main() {
   float aspect = uRes.x / max(1.0, uRes.y);
   vec2 p = (uv - 0.5) * vec2(aspect, 1.0);
 
-  // Atmospheric stage haze
-  float haze = fbm(p * 2.5 + vec2(uTime * 0.14, -uTime * 0.08));
+  float tau = uLoopPhase * 6.2831853;
+  // Atmospheric stage haze (circularly periodic in tau)
+  float haze = fbm(p * 2.5 + vec2(cos(tau), sin(tau)) * 0.5);
   vec3 col = mix(uBgBot, uBgTop, clamp(uv.y, 0.0, 1.0)) * (0.75 + haze * 0.45);
 
-  // 4 sweeping volumetric concert spotlights from stage truss
-  float a1 = -1.25 + sin(uTime * 0.75) * 0.48;
-  float a2 = -1.62 + cos(uTime * 0.62 + 1.2) * 0.42;
-  float a3 = -1.52 + sin(uTime * 0.88 + 2.4) * 0.42;
-  float a4 = -1.88 + cos(uTime * 0.70 + 3.6) * 0.48;
+  // 4 sweeping volumetric concert spotlights from stage truss (seamless integer cycles)
+  float a1 = -1.25 + sin(tau * 2.0) * 0.48;
+  float a2 = -1.62 + cos(tau * 2.0 + 1.2) * 0.42;
+  float a3 = -1.52 + sin(tau * 3.0 + 2.4) * 0.42;
+  float a4 = -1.88 + cos(tau * 2.0 + 3.6) * 0.48;
 
   float b1 = beam(p, vec2(-aspect * 0.42, 0.58), a1, 0.22);
   float b2 = beam(p, vec2(-aspect * 0.14, 0.58), a2, 0.18);
@@ -575,6 +581,7 @@ export class VirgoWebGLRenderer {
     const u = (name: string) => gl.getUniformLocation(prog, name);
     gl.uniform2f(u('uRes'), w, h);
     gl.uniform1f(u('uTime'), frame.time);
+    gl.uniform1f(u('uLoopPhase'), frame.loopPhase);
     gl.uniform1f(u('uBeat'), frame.beat);
     gl.uniform1f(u('uBeatPhase'), frame.beatPhase);
     gl.uniform1f(u('uEnergy'), frame.energy);

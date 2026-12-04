@@ -121,10 +121,77 @@ export interface ActiveVisualizerNote {
   age: number; // 0..1 progress through note duration
 }
 
+export interface LyricWordToken {
+  word: string;
+  startBeat: number;
+  endBeat: number;
+  progress: number; // 0..1 while active, <0 upcoming, >1 sung
+  active: boolean;
+  sung: boolean;
+}
+
+export interface SyncedLyricPhrase {
+  line: string;
+  words: LyricWordToken[];
+  activeIndex: number;
+  startBeat: number;
+  endBeat: number;
+}
+
+export type LyricFontId = 'sans' | 'display' | 'serif' | 'mono' | 'poster';
+export type LyricStyleId = 'karaoke_glow' | 'pop_word' | 'cinema_pill' | 'outline_neon';
+export type LyricPositionId = 'bottom' | 'center' | 'top';
+
+export interface LyricStyleConfig {
+  font: LyricFontId;
+  style: LyricStyleId;
+  position: LyricPositionId;
+  size: number; // 0.6..1.8
+  uppercase: boolean;
+}
+
+export const DEFAULT_LYRIC_STYLE: LyricStyleConfig = {
+  font: 'sans',
+  style: 'karaoke_glow',
+  position: 'bottom',
+  size: 1.0,
+  uppercase: false,
+};
+
+export function resolveLyricStyle(params?: Record<string, any> | null): LyricStyleConfig {
+  const raw = params?.lyrics && typeof params.lyrics === 'object' ? params.lyrics : {};
+  return {
+    font: (['sans', 'display', 'serif', 'mono', 'poster'].includes(raw.font)
+      ? raw.font
+      : DEFAULT_LYRIC_STYLE.font) as LyricFontId,
+    style: (['karaoke_glow', 'pop_word', 'cinema_pill', 'outline_neon'].includes(raw.style)
+      ? raw.style
+      : DEFAULT_LYRIC_STYLE.style) as LyricStyleId,
+    position: (['bottom', 'center', 'top'].includes(raw.position)
+      ? raw.position
+      : DEFAULT_LYRIC_STYLE.position) as LyricPositionId,
+    size: typeof raw.size === 'number' && Number.isFinite(raw.size) ? Math.max(0.6, Math.min(1.8, raw.size)) : 1.0,
+    uppercase: Boolean(raw.uppercase),
+  };
+}
+
+export interface PersistentNoteParticle {
+  key: string;
+  pitch: number;
+  normPitch: number;
+  velocity: number;
+  color: string;
+  bornSec: number;
+  lifeSec: number;
+  age: number; // 0..1 smooth easing lifecycle (never pops out early!)
+  seed: number;
+}
+
 export interface VisualizerFrame {
   width: number;
   height: number;
   time: number;
+  loopPhase: number; // 0..1 seamless musical loop phase (every 8 bars)
   beat: number;
   bpm: number;
   bar: number;
@@ -138,7 +205,10 @@ export interface VisualizerFrame {
   transient: number; // 0..1 snappy onset impulse
   spectrum: number[]; // 64-band smoothed harmonic spectrum (0..1)
   activeNotes: ActiveVisualizerNote[];
+  particles: PersistentNoteParticle[];
   activeLyric: { line: string; word: string } | null;
+  syncedPhrase: SyncedLyricPhrase | null;
+  lyricStyle: LyricStyleConfig;
   activeSection: { name: string; color: string } | null;
   tracks: Array<{ id: string; name: string; color: string; level: number }>;
   project: {

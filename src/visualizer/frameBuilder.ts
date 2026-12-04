@@ -2,6 +2,10 @@ import type { ProjectState, VisualizerSettings } from '../types/daw';
 import type { MeterSnapshot } from '../audio/AudioEngine';
 import {
   ActiveVisualizerNote,
+  LyricWordToken,
+  PersistentNoteParticle,
+  resolveLyricStyle,
+  SyncedLyricPhrase,
   VISUALIZER_PALETTES,
   VisualizerFrame,
   VisualizerPalette,
@@ -40,16 +44,28 @@ export function resolveBpmAtBeat(project: ProjectState, beat: number): number {
   return active;
 }
 
-/** Convert elapsed seconds into musical beats (respecting BPM). */
 export function secondsToBeat(project: ProjectState, timeSec: number): number {
   const bpm = project.transport.bpm || 120;
   return (Math.max(0, timeSec) * bpm) / 60;
 }
 
-/** Convert musical beats into elapsed seconds (approximate for UI display). */
 export function beatToSeconds(project: ProjectState, beat: number): number {
   const bpm = project.transport.bpm || 120;
   return (Math.max(0, beat) * 60) / bpm;
+}
+
+function hashStr(str: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return ((h >>> 0) % 10000) / 10000;
+}
+
+function perceptualLevel(linearPeak: number): number {
+  if (linearPeak <= 0.0005) return 0;
+  return Math.min(1, Math.pow(linearPeak, 0.62) * 1.18);
 }
 
 export function resolveEffectiveSceneAndPalette(
@@ -96,6 +112,104 @@ export function resolveEffectiveSceneAndPalette(
   return { sceneId, palette, cueIntensity, activeSection };
 }
 
+/** Build word-synced phrase from Vocal Studio / MIDI lyrics (or optional custom lyric text). */
+function buildSyncedLyricPhrase(
+  rawWords: Array<{ word: string; startBeat: number; endBeat: number }>,
+  beat: number,
+  customLyricsText: string | undefined,
+  songBeats: number,
+): SyncedLyricPhrase | null {
+  let tokens = rawWords;
+
+  // Fallback: if no Vocal Studio syllables exist yet, allow user-pasted lines timed evenly across the song
+  if (tokens.length === 0 && customLyricsText && customLyricsText.trim()) {
+    const lines = customLyricsText
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (lines.length > 0) {
+      const beatsPerLine = Math.max(4, songBeats / lines.length);
+      tokens = [];
+      lines.forEach((line, li) => {
+        const lineStart = li * beatsPerLine;
+        const words = line.split(/\s+/).filter(Boolean);
+        const wDur = (beatsPerLine * 0.85) / Math.max(1, words.length);
+        words.forEach((w, wi) => {
+          tokens.push({
+            word: w,
+            startBeat: lineStart + wi * wDur,
+            endBeat: lineStart + (wi + 1) * wDur,
+          });
+        });
+      });
+    }
+  }
+
+  if (tokens.length === 0) return null;
+
+  // Group into natural musical phrases (split on rest gap > 1.5 beats or max 7 words)
+  const phrases: Array<Array<{ word: string; startBeat: number; endBeat: number }>> = [];
+  let cur: Array<{ word: string; startBeat: number; endBeat: number }> = [];
+  for (const tok of tokens) {
+    if (cur.length > 0) {
+      const prev = cur[cur.length - 1];
+      if (tok.startBeat - prev.endBeat > 1.5 || cur.length >= 7) {
+        phrases.push(cur);
+        cur = [];
+      }
+    }
+    cur.push(tok);
+  }
+  if (cur.length > 0) phrases.push(cur);
+
+  // Find active phrase (show slightly early by 0.35 beat for anticipation, linger 0.65 beat after last word)
+  let chosen: Array<{ word: string; startBeat: number; endBeat: number }> | null = null;
+  for (const ph of phrases) {
+    const pStart = ph[0].startBeat - 0.35;
+    const pEnd = ph[ph.length - 1].endBeat + 0.65;
+    if (beat >= pStart && beat <= pEnd) {
+      chosen = ph;
+      break;
+    }
+  }
+  if (!chosen) return null;
+
+  let activeIndex = -1;
+  const wordTokens: LyricWordToken[] = chosen.map((w, idx) => {
+    const dur = Math.max(0.12, w.endBeat - w.startBeat);
+    const prog = (beat - w.startBeat) / dur;
+    const active = beat >= w.startBeat - 0.04 && beat <= w.endBeat + 0.06;
+    const sung = beat > w.endBeat + 0.06;
+    if (active) activeIndex = idx;
+    return {
+      word: w.word,
+      startBeat: w.startBeat,
+      endBeat: w.endBeat,
+      progress: prog,
+      active,
+      sung,
+    };
+  });
+
+  if (activeIndex < 0) {
+    // Between two words in the same phrase: highlight the most recently sung word
+    for (let i = wordTokens.length - 1; i >= 0; i--) {
+      if (wordTokens[i].sung) {
+        activeIndex = i;
+        break;
+      }
+    }
+  }
+
+  return {
+    line: wordTokens.map((w) => w.word).join(' '),
+    words: wordTokens,
+    activeIndex,
+    startBeat: chosen[0].startBeat,
+    endBeat: chosen[chosen.length - 1].endBeat,
+  };
+}
+
 export function buildVisualizerFrame(opts: FrameBuildOptions): {
   frame: VisualizerFrame;
   effectiveSceneId: string;
@@ -108,21 +222,38 @@ export function buildVisualizerFrame(opts: FrameBuildOptions): {
   const beatPhase = ((beat % 1) + 1) % 1;
   const bar = Math.floor(beat / tsNum) + 1;
 
+  // Exact seamless musical loop phase (honors active loop range, otherwise exact 8-bar loop!)
+  const loopLenBeats =
+    project.transport.loop_enabled &&
+    project.transport.loop_end_beat > project.transport.loop_start_beat + 0.5
+      ? project.transport.loop_end_beat - project.transport.loop_start_beat
+      : tsNum * 8;
+  const loopOffset = project.transport.loop_enabled ? project.transport.loop_start_beat : 0;
+  const loopPhase = ((((beat - loopOffset) / loopLenBeats) % 1) + 1) % 1;
+
   const { sceneId, palette, cueIntensity, activeSection } = resolveEffectiveSceneAndPalette(
     project,
     settings,
     beat,
   );
 
-  // Collect active MIDI notes & synced Vocal Studio lyrics across all non-muted tracks
+  // Collect active MIDI notes, persistent decaying note particles, lyrics & per-bus audio levels
   const activeNotes: ActiveVisualizerNote[] = [];
-  let activeLyricWord: string | null = null;
-  const nearbyLyrics: Array<{ beat: number; lyric: string }> = [];
+  const particles: PersistentNoteParticle[] = [];
+  const rawLyricWords: Array<{ word: string; startBeat: number; endBeat: number }> = [];
+
   let midiEnergyAccum = 0;
   let drumPulse = 0;
   let bassMidi = 0;
+  let midMidi = 0;
   let highMidi = 0;
 
+  let busDrumsPeak = 0;
+  let busBassPeak = 0;
+  let busMidPeak = 0;
+  let busHighPeak = 0;
+
+  const particleLifeBeats = Math.max(2.0, (1.25 * bpm) / 60); // ~1.25 seconds of smooth decay (never disappears abruptly!)
   const tracksSummary: Array<{ id: string; name: string; color: string; level: number }> = [];
 
   for (const track of project.tracks) {
@@ -130,37 +261,73 @@ export function buildVisualizerFrame(opts: FrameBuildOptions): {
       tracksSummary.push({ id: track.id, name: track.name, color: track.color, level: 0 });
       continue;
     }
+
+    const rawMeter = meters?.trackPeaks?.[track.id] ?? 0;
+    const meterLevel = perceptualLevel(rawMeter);
+    const busName = (track.bus || '').toLowerCase();
+    const trackName = (track.name || '').toLowerCase();
+    const engine = track.instrument?.engine || 'synth';
+
+    // Route real WASAPI per-track audio peaks into musical frequency bands
+    if (engine === 'drums' || busName.includes('drum') || trackName.includes('kick') || trackName.includes('drum')) {
+      busDrumsPeak = Math.max(busDrumsPeak, meterLevel);
+    } else if (busName.includes('bass') || trackName.includes('bass') || trackName.includes('808') || trackName.includes('sub')) {
+      busBassPeak = Math.max(busBassPeak, meterLevel);
+    } else if (busName.includes('vocal') || trackName.includes('vocal') || trackName.includes('hat') || trackName.includes('arp') || trackName.includes('fx')) {
+      busHighPeak = Math.max(busHighPeak, meterLevel);
+    } else {
+      busMidPeak = Math.max(busMidPeak, meterLevel);
+    }
+
     let trackMidiActivity = 0;
 
     for (const clip of track.clips) {
       if (clip.muted) continue;
-      if (beat < clip.start_beat - 4 || beat > clip.start_beat + clip.duration_beats + 4) {
-        continue;
-      }
-      const localBeat = beat - clip.start_beat;
 
-      // MIDI notes & vocal syllables
       if (clip.notes && clip.notes.length > 0) {
         for (const n of clip.notes) {
           const absStart = clip.start_beat + n.start_beat;
           const absEnd = absStart + Math.max(0.08, n.duration_beat);
+
           if (n.lyric && n.lyric.trim()) {
-            if (Math.abs(absStart - beat) <= 8) {
-              nearbyLyrics.push({ beat: absStart, lyric: n.lyric.trim() });
-            }
+            rawLyricWords.push({
+              word: n.lyric.trim(),
+              startBeat: absStart,
+              endBeat: absEnd,
+            });
           }
+
+          // Persistent note-onset particle (lives full ~1.25s regardless of short note duration!)
+          const beatsSinceStart = beat - absStart;
+          if (beatsSinceStart >= 0 && beatsSinceStart <= particleLifeBeats) {
+            const age = beatsSinceStart / particleLifeBeats;
+            const vel = Math.max(0.15, Math.min(1, (n.velocity || 96) / 127));
+            const normPitch = Math.max(0, Math.min(1, (n.pitch - 36) / 60));
+            const key = `${clip.id}:${n.id}`;
+            particles.push({
+              key,
+              pitch: n.pitch,
+              normPitch,
+              velocity: vel,
+              color: track.color || palette.primary,
+              bornSec: beatToSeconds(project, absStart),
+              lifeSec: 1.25,
+              age,
+              seed: hashStr(key),
+            });
+          }
+
           if (beat >= absStart && beat <= absEnd) {
             const age = Math.max(0, Math.min(1, (beat - absStart) / Math.max(0.08, n.duration_beat)));
             const vel = Math.max(0.1, Math.min(1, (n.velocity || 96) / 127));
             const normPitch = Math.max(0, Math.min(1, (n.pitch - 36) / 60));
-            const decay = 1 - age * 0.45;
-            trackMidiActivity = Math.max(trackMidiActivity, vel * decay);
-            midiEnergyAccum += vel * decay * 0.28;
-            if (n.pitch <= 52) bassMidi = Math.max(bassMidi, vel * decay);
-            if (n.pitch >= 68) highMidi = Math.max(highMidi, vel * decay);
-            if (n.lyric && n.lyric.trim()) {
-              activeLyricWord = n.lyric.trim();
-            }
+            const env = Math.pow(1 - age, 0.55);
+            trackMidiActivity = Math.max(trackMidiActivity, vel * env);
+            midiEnergyAccum += vel * env * 0.25;
+            if (n.pitch <= 52) bassMidi = Math.max(bassMidi, vel * env);
+            else if (n.pitch >= 68) highMidi = Math.max(highMidi, vel * env);
+            else midMidi = Math.max(midMidi, vel * env);
+
             activeNotes.push({
               pitch: n.pitch,
               normPitch,
@@ -175,8 +342,9 @@ export function buildVisualizerFrame(opts: FrameBuildOptions): {
         }
       }
 
-      // Step sequencer drum hits (stored on track.step_sequencer for step/drum tracks)
+      // Step sequencer drum hits
       const seq = track.step_sequencer;
+      const localBeat = beat - clip.start_beat;
       if (seq && localBeat >= 0 && localBeat < clip.duration_beats) {
         const stepsPerBeat = 4;
         const stepPos = (localBeat * stepsPerBeat) % Math.max(1, seq.length || 16);
@@ -184,9 +352,9 @@ export function buildVisualizerFrame(opts: FrameBuildOptions): {
         const stepFrac = stepPos - stepIdx;
         for (const lane of seq.lanes || []) {
           const active = lane.steps?.[stepIdx] ?? false;
-          if (active && stepFrac < 0.45) {
+          if (active && stepFrac < 0.65) {
             const vel = lane.velocities?.[stepIdx] ?? 100;
-            const hit = Math.min(1, (vel / 127) * (1 - stepFrac / 0.45));
+            const hit = Math.min(1, (vel / 127) * Math.pow(1 - stepFrac / 0.65, 1.4));
             trackMidiActivity = Math.max(trackMidiActivity, hit);
             midiEnergyAccum += hit * 0.35;
             if (lane.name.toLowerCase().includes('kick') || lane.midi_note === 36) {
@@ -199,7 +367,6 @@ export function buildVisualizerFrame(opts: FrameBuildOptions): {
       }
     }
 
-    const meterLevel = meters?.trackPeaks?.[track.id] ?? 0;
     const combinedLevel = Math.min(1, Math.max(meterLevel, trackMidiActivity));
     tracksSummary.push({
       id: track.id,
@@ -209,107 +376,121 @@ export function buildVisualizerFrame(opts: FrameBuildOptions): {
     });
   }
 
-  // Synthesize active lyric line around the current beat
-  let activeLyric: { line: string; word: string } | null = null;
-  if (nearbyLyrics.length > 0) {
-    nearbyLyrics.sort((a, b) => a.beat - b.beat);
-    const line = nearbyLyrics
-      .filter((item) => item.beat >= beat - 4 && item.beat <= beat + 4)
-      .map((item) => item.lyric)
-      .join(' ')
-      .trim();
-    if (line) {
-      activeLyric = {
-        line,
-        word: activeLyricWord || nearbyLyrics[nearbyLyrics.length - 1].lyric,
-      };
-    }
-  }
+  rawLyricWords.sort((a, b) => a.startBeat - b.startBeat);
+  const customLyricsText =
+    typeof settings.params?.lyrics_text === 'string' ? settings.params.lyrics_text : undefined;
+  const syncedPhrase = buildSyncedLyricPhrase(rawLyricWords, beat, customLyricsText, songBeats);
+  const activeLyric = syncedPhrase
+    ? {
+        line: syncedPhrase.line,
+        word:
+          syncedPhrase.activeIndex >= 0
+            ? syncedPhrase.words[syncedPhrase.activeIndex].word
+            : syncedPhrase.words[0]?.word || '',
+      }
+    : null;
 
-  // Combine real audio meters / offline envelope + MIDI energy
+  // Combine real WASAPI master & per-bus audio + offline envelope + MIDI activity
   const react = Math.max(0.2, Math.min(2.0, settings.reactivity * cueIntensity));
   const liveMaster = meters
-    ? Math.min(1, Math.max(meters.masterPeakL, meters.masterPeakR, meters.masterRmsL * 1.45))
+    ? perceptualLevel(Math.max(meters.masterPeakL, meters.masterPeakR, meters.masterRmsL * 1.35))
     : 0;
+
+  const hasPerBusAudio = busDrumsPeak + busBassPeak + busMidPeak + busHighPeak > 0.01;
   const rawEnergy =
     typeof opts.offlineEnergy === 'number'
-      ? Math.max(opts.offlineEnergy, Math.min(1, midiEnergyAccum * 0.55))
-      : Math.max(liveMaster, Math.min(1, midiEnergyAccum));
+      ? Math.max(perceptualLevel(opts.offlineEnergy), Math.min(1, midiEnergyAccum * 0.5))
+      : Math.max(liveMaster, Math.min(1, midiEnergyAccum * 0.85));
+
   const rawBass =
     typeof opts.offlineBass === 'number'
-      ? Math.max(opts.offlineBass, drumPulse * 0.85, bassMidi * 0.7)
-      : Math.max(liveMaster * 0.85, drumPulse, bassMidi);
+      ? Math.max(perceptualLevel(opts.offlineBass), drumPulse * 0.85, bassMidi * 0.7)
+      : hasPerBusAudio
+      ? Math.max(busDrumsPeak * 0.95, busBassPeak, drumPulse * 0.8, bassMidi * 0.7)
+      : Math.max(liveMaster * 0.88, drumPulse, bassMidi);
+
+  const rawMid = hasPerBusAudio
+    ? Math.max(busMidPeak, liveMaster * 0.6, midMidi * 0.85)
+    : Math.max(rawEnergy * 0.78, midMidi * 0.85);
+
+  const rawHigh = hasPerBusAudio
+    ? Math.max(busHighPeak, highMidi * 0.85, liveMaster * 0.45)
+    : Math.max(highMidi * 0.85, rawEnergy * 0.55);
 
   const targetEnergy = Math.max(0, Math.min(1, rawEnergy * react));
   const targetBass = Math.max(0, Math.min(1, rawBass * react));
-  const targetMid = Math.max(0, Math.min(1, (rawEnergy * 0.78 + Math.min(1, activeNotes.length * 0.14)) * react));
-  const targetHigh = Math.max(0, Math.min(1, Math.max(highMidi, rawEnergy * 0.58) * react));
+  const targetMid = Math.max(0, Math.min(1, rawMid * react));
+  const targetHigh = Math.max(0, Math.min(1, rawHigh * react));
 
-  // Asymmetric attack/release physics follower (snappy punch, buttery release)
+  // Smooth, butter-consistent physics follower (fast attack, silky release — zero jitter!)
   const prev = (state.__phys ??= {
     energy: 0,
     bass: 0,
     mid: 0,
     high: 0,
     transient: 0,
+    kickPulse: 0,
     lastRawBass: 0,
     spectrum: new Array<number>(64).fill(0),
   });
 
-  const smoothFollow = (cur: number, tgt: number, atk = 0.36, rel = 0.11) =>
+  const follow = (cur: number, tgt: number, atk: number, rel: number) =>
     tgt > cur ? cur + (tgt - cur) * atk : cur + (tgt - cur) * rel;
 
-  prev.energy = smoothFollow(prev.energy, targetEnergy, 0.38, 0.11);
-  prev.bass = smoothFollow(prev.bass, targetBass, 0.48, 0.12);
-  prev.mid = smoothFollow(prev.mid, targetMid, 0.34, 0.10);
-  prev.high = smoothFollow(prev.high, targetHigh, 0.42, 0.13);
+  prev.energy = follow(prev.energy, targetEnergy, 0.28, 0.075);
+  prev.bass = follow(prev.bass, targetBass, 0.36, 0.085);
+  prev.mid = follow(prev.mid, targetMid, 0.24, 0.07);
+  prev.high = follow(prev.high, targetHigh, 0.30, 0.09);
 
   const bassDelta = Math.max(0, targetBass - prev.lastRawBass);
   prev.lastRawBass = targetBass;
-  const rawTransient = Math.min(1, bassDelta * 3.2 + drumPulse * 0.85);
-  prev.transient = smoothFollow(prev.transient, rawTransient, 0.65, 0.15);
+  const rawTransient = Math.min(1, bassDelta * 2.8 + drumPulse * 0.75);
+  prev.transient = follow(prev.transient, rawTransient, 0.48, 0.10);
+
+  const rawKick = Math.max(
+    prev.transient * 0.85,
+    drumPulse,
+    busDrumsPeak * 0.85,
+    Math.pow(1 - beatPhase, 3.2) * Math.max(0.12, prev.bass * 0.85),
+  );
+  prev.kickPulse = follow(prev.kickPulse, Math.min(1, rawKick), 0.45, 0.10);
 
   const energy = prev.energy;
   const bass = prev.bass;
   const mid = prev.mid;
   const high = prev.high;
   const transient = prev.transient;
-  const kickPulse = Math.max(
-    transient * 0.9,
-    drumPulse,
-    Math.pow(1 - beatPhase, 3.0) * Math.max(0.18, bass),
-  );
+  const kickPulse = prev.kickPulse;
 
-  // Build 64-band smoothed harmonic spectrum from bass/mid/high + active MIDI notes & overtones
+  // 64-band silky harmonic spectrum (periodic in loopPhase so it loops seamlessly!)
+  const loopAngle = loopPhase * Math.PI * 2;
   const specTarget = new Array<number>(64).fill(0);
   for (let i = 0; i < 64; i++) {
     const f = i / 63;
-    const subWeight = Math.exp(-f * 7.0) * bass * 1.15;
-    const midWeight = Math.exp(-Math.pow((f - 0.36) * 3.4, 2)) * mid * 0.95;
-    const highWeight = Math.exp(-Math.pow((f - 0.78) * 3.2, 2)) * high * 0.85;
-    const organic =
-      0.55 +
-      0.45 *
-        Math.sin(i * 0.37 + timeSec * 4.4) *
-        Math.cos(i * 0.19 - timeSec * 2.7 + beat * 0.5);
-    specTarget[i] = Math.min(1, (subWeight + midWeight + highWeight) * (0.65 + 0.5 * organic));
+    const subW = Math.exp(-f * 6.5) * bass * 1.15;
+    const midW = Math.exp(-Math.pow((f - 0.36) * 3.2, 2)) * mid * 0.95;
+    const hiW = Math.exp(-Math.pow((f - 0.78) * 3.0, 2)) * high * 0.85;
+    const wave =
+      0.62 +
+      0.38 *
+        Math.sin(i * 0.34 + loopAngle * 4) *
+        Math.cos(i * 0.18 - loopAngle * 2);
+    specTarget[i] = Math.min(1, (subW + midW + hiW) * wave);
   }
-  for (const n of activeNotes) {
-    const center = Math.round(n.normPitch * 54) + 4;
-    const amp = n.velocity * (1 - n.age * 0.45) * 0.85;
+  for (const p of particles) {
+    if (p.age > 0.75) continue;
+    const center = Math.round(p.normPitch * 54) + 4;
+    const amp = p.velocity * Math.pow(1 - p.age / 0.75, 1.3) * 0.75;
     for (let d = -3; d <= 3; d++) {
       const idx = center + d;
       if (idx >= 0 && idx < 64) {
-        specTarget[idx] = Math.min(1, specTarget[idx] + amp * Math.exp(-(d * d) / 3.2));
+        specTarget[idx] = Math.min(1, specTarget[idx] + amp * Math.exp(-(d * d) / 3.5));
       }
     }
-    // 2nd harmonic shimmer
-    const h2 = Math.min(63, center + 12);
-    specTarget[h2] = Math.min(1, specTarget[h2] + amp * 0.35);
   }
   const spectrum = prev.spectrum as number[];
   for (let i = 0; i < 64; i++) {
-    spectrum[i] = smoothFollow(spectrum[i], specTarget[i], 0.45, 0.14);
+    spectrum[i] = follow(spectrum[i], specTarget[i], 0.34, 0.095);
   }
 
   const title = settings.title_override?.trim() || project.name || 'Untitled Session';
@@ -321,6 +502,7 @@ export function buildVisualizerFrame(opts: FrameBuildOptions): {
     width,
     height,
     time: timeSec,
+    loopPhase,
     beat,
     bpm,
     bar,
@@ -334,7 +516,10 @@ export function buildVisualizerFrame(opts: FrameBuildOptions): {
     transient,
     spectrum: spectrum.slice(),
     activeNotes,
+    particles: particles.slice(-48),
     activeLyric,
+    syncedPhrase,
+    lyricStyle: resolveLyricStyle(settings.params),
     activeSection,
     tracks: tracksSummary,
     project: {

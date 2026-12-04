@@ -26,12 +26,17 @@ import {
   buildMcpVisualizerPrompt,
   CustomVisualizerSummary,
   CustomVisualizerTemplate,
+  LyricFontId,
+  LyricPositionId,
+  LyricStyleConfig,
+  LyricStyleId,
   normalizeVisualizerSettings,
+  resolveLyricStyle,
   STARTER_CUSTOM_VISUALIZER_CODE,
   VISUALIZER_PALETTES,
 } from './visualizerTypes';
-import { beatToSeconds, buildVisualizerFrame, secondsToBeat } from './frameBuilder';
-import { renderBuiltinScene } from './builtinScenes';
+import { beatToSeconds, buildVisualizerFrame, resolveBpmAtBeat, secondsToBeat } from './frameBuilder';
+import { renderBuiltinOverlay, renderBuiltinScene } from './builtinScenes';
 import { VirgoWebGLRenderer } from './webglRenderer';
 import {
   SandboxedCustomCanvas,
@@ -100,10 +105,18 @@ export const VisualizerModeView: React.FC = () => {
   const exportJobIdRef = useRef<string | null>(null);
 
   const stageBoxRef = useRef<HTMLDivElement | null>(null);
+  const glCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const sandboxRef = useRef<SandboxedCustomCanvasHandle | null>(null);
   const webglRef = useRef<VirgoWebGLRenderer | null>(null);
+  const exportWebglRef = useRef<VirgoWebGLRenderer | null>(null);
   const animStateRef = useRef<Record<string, any>>({});
+  const clockRef = useRef({
+    lastIpcBeat: 0,
+    smoothBeat: 0,
+    lastFrameMs: performance.now(),
+    idleOffsetSec: 0,
+  });
   const [stagePixels, setStagePixels] = useState<{ w: number; h: number }>({ w: 1280, h: 720 });
 
   const aspectInfo = useMemo(
@@ -111,13 +124,23 @@ export const VisualizerModeView: React.FC = () => {
     [settings.aspect_ratio],
   );
 
-  // Initialize GPU WebGL shader renderer once
+  // Initialize direct on-screen GPU WebGL renderer (zero GPU->CPU copy in live preview!)
+  const isCustomScene = settings.scene_id.startsWith('custom:');
   useEffect(() => {
-    const renderer = new VirgoWebGLRenderer();
+    if (isCustomScene || !glCanvasRef.current) return;
+    const renderer = new VirgoWebGLRenderer(glCanvasRef.current);
     webglRef.current = renderer;
     return () => {
       renderer.dispose();
       webglRef.current = null;
+    };
+  }, [isCustomScene]);
+
+  // Dispose offscreen export WebGL renderer on unmount
+  useEffect(() => {
+    return () => {
+      exportWebglRef.current?.dispose();
+      exportWebglRef.current = null;
     };
   }, []);
 
@@ -187,7 +210,6 @@ export const VisualizerModeView: React.FC = () => {
   }, [refreshCustomList, project?.version]);
 
   // Load active custom visualizer source whenever scene_id starts with "custom:"
-  const isCustomScene = settings.scene_id.startsWith('custom:');
   useEffect(() => {
     if (!isCustomScene) {
       setActiveCustom(null);
@@ -241,15 +263,45 @@ export const VisualizerModeView: React.FC = () => {
     };
   }, [project?.file_path, project?.cover_art_path]);
 
-  // Live 60 fps animation loop reading high-frequency playback store without React re-renders
+  // Live 60/120fps phase-locked loop (sub-frame beat interpolation eliminates IPC stepping!)
   useEffect(() => {
     if (!project) return;
     let rafId = 0;
-    const renderTick = () => {
+    const renderTick = (nowMs: number) => {
       if (!exporting) {
         const pb = usePlaybackStore.getState();
-        const beat = pb.currentBeat || 0;
-        const timeSec = beatToSeconds(project, beat);
+        const playing = useDawStore.getState().isPlaying;
+        const clk = clockRef.current;
+        const dtSec = Math.min(0.05, Math.max(0.001, (nowMs - clk.lastFrameMs) / 1000));
+        clk.lastFrameMs = nowMs;
+
+        const ipcBeat = pb.currentBeat || 0;
+        const activeBpm = resolveBpmAtBeat(project, clk.smoothBeat);
+
+        if (playing) {
+          // Extrapolate smoothly at 60/120fps between WASAPI IPC ticks
+          clk.smoothBeat += (dtSec * activeBpm) / 60;
+          if (Math.abs(ipcBeat - clk.lastIpcBeat) > 1e-6) {
+            clk.lastIpcBeat = ipcBeat;
+            const err = ipcBeat - clk.smoothBeat;
+            // Snap cleanly on seek/loop jumps; otherwise gentle phase lock (zero stutter!)
+            if (Math.abs(err) > 0.45) {
+              clk.smoothBeat = ipcBeat;
+            } else {
+              clk.smoothBeat += err * 0.22;
+            }
+          }
+        } else {
+          clk.lastIpcBeat = ipcBeat;
+          clk.smoothBeat = ipcBeat;
+          clk.idleOffsetSec += dtSec * 0.25;
+        }
+
+        const beat = Math.max(0, clk.smoothBeat);
+        const timeSec = playing
+          ? beatToSeconds(project, beat)
+          : beatToSeconds(project, beat) + clk.idleOffsetSec;
+
         const { frame, effectiveSceneId } = buildVisualizerFrame({
           project,
           settings,
@@ -263,22 +315,28 @@ export const VisualizerModeView: React.FC = () => {
 
         if (effectiveSceneId.startsWith('custom:')) {
           sandboxRef.current?.renderLiveFrame(frame);
-        } else if (canvasRef.current) {
-          const ctx = canvasRef.current.getContext('2d');
-          if (ctx) {
-            if (
-              canvasRef.current.width !== previewDims.w ||
-              canvasRef.current.height !== previewDims.h
-            ) {
-              canvasRef.current.width = previewDims.w;
-              canvasRef.current.height = previewDims.h;
+        } else {
+          // 1. Render GPU WebGL shader directly on screen (zero readback!)
+          webglRef.current?.render(effectiveSceneId, frame);
+          // 2. Render crisp transparent HiDPI vector/vinyl/word-synced-lyrics overlay on top
+          if (canvasRef.current) {
+            const ctx = canvasRef.current.getContext('2d');
+            if (ctx) {
+              if (
+                canvasRef.current.width !== previewDims.w ||
+                canvasRef.current.height !== previewDims.h
+              ) {
+                canvasRef.current.width = previewDims.w;
+                canvasRef.current.height = previewDims.h;
+              }
+              renderBuiltinOverlay(ctx, effectiveSceneId, frame, coverImg);
             }
-            renderBuiltinScene(ctx, effectiveSceneId, frame, coverImg, webglRef.current);
           }
         }
       }
       rafId = requestAnimationFrame(renderTick);
     };
+    clockRef.current.lastFrameMs = performance.now();
     rafId = requestAnimationFrame(renderTick);
     return () => cancelAnimationFrame(rafId);
   }, [project, settings, previewDims.w, previewDims.h, coverImg, exporting]);
@@ -389,6 +447,9 @@ export const VisualizerModeView: React.FC = () => {
       offscreen.width = outW;
       offscreen.height = outH;
       const offCtx = offscreen.getContext('2d');
+      if (!exportWebglRef.current) {
+        exportWebglRef.current = new VirgoWebGLRenderer();
+      }
       const exportState: Record<string, any> = {};
 
       const BATCH_SIZE = 12;
@@ -421,7 +482,7 @@ export const VisualizerModeView: React.FC = () => {
         if (effectiveSceneId.startsWith('custom:') && sandboxRef.current) {
           dataUrl = await sandboxRef.current.captureFrame(frame, outW, outH, 0.9);
         } else if (offCtx) {
-          renderBuiltinScene(offCtx, effectiveSceneId, frame, coverImg, webglRef.current);
+          renderBuiltinScene(offCtx, effectiveSceneId, frame, coverImg, exportWebglRef.current);
           dataUrl = offscreen.toDataURL('image/jpeg', 0.94);
         }
 
@@ -536,12 +597,20 @@ export const VisualizerModeView: React.FC = () => {
                 onError={setCustomError}
               />
             ) : (
-              <canvas
-                ref={canvasRef}
-                width={previewDims.w}
-                height={previewDims.h}
-                className="w-full h-full block"
-              />
+              <>
+                <canvas
+                  ref={glCanvasRef}
+                  width={previewDims.w}
+                  height={previewDims.h}
+                  className="absolute inset-0 w-full h-full block"
+                />
+                <canvas
+                  ref={canvasRef}
+                  width={previewDims.w}
+                  height={previewDims.h}
+                  className="absolute inset-0 w-full h-full block pointer-events-none"
+                />
+              </>
             )}
 
             {customError && isCustomScene && (
@@ -843,7 +912,7 @@ export const VisualizerModeView: React.FC = () => {
               />
             </label>
             <label className="flex items-center justify-between cursor-pointer">
-              <span className="text-[var(--v-muted)]">Synced Vocal Lyrics</span>
+              <span className="text-[var(--v-muted)]">Word-Synced Lyrics</span>
               <input
                 type="checkbox"
                 checked={settings.show_lyrics}
@@ -851,6 +920,103 @@ export const VisualizerModeView: React.FC = () => {
                 className="accent-[var(--v-primary-green)]"
               />
             </label>
+
+            {settings.show_lyrics && (() => {
+              const ls = resolveLyricStyle(settings.params);
+              const updateLyricStyle = (patch: Partial<LyricStyleConfig>) => {
+                patchVisualizer({
+                  params: {
+                    ...settings.params,
+                    lyrics: { ...ls, ...patch },
+                  },
+                });
+              };
+              return (
+                <div className="p-2.5 rounded-lg virgo-surface border border-[var(--v-border)]/70 space-y-2">
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <select
+                      aria-label="Lyric font"
+                      value={ls.font}
+                      onChange={(e) => updateLyricStyle({ font: e.target.value as LyricFontId })}
+                      className="studio-input py-1 px-1.5 text-[10.5px]"
+                    >
+                      <option value="sans">Modern Sans</option>
+                      <option value="display">Display Bold</option>
+                      <option value="serif">Editorial Serif</option>
+                      <option value="mono">Cyber Mono</option>
+                      <option value="poster">Poster Impact</option>
+                    </select>
+                    <select
+                      aria-label="Lyric text style"
+                      value={ls.style}
+                      onChange={(e) => updateLyricStyle({ style: e.target.value as LyricStyleId })}
+                      className="studio-input py-1 px-1.5 text-[10.5px]"
+                    >
+                      <option value="karaoke_glow">Karaoke Glow</option>
+                      <option value="pop_word">Pop Word</option>
+                      <option value="cinema_pill">Cinema Pill</option>
+                      <option value="outline_neon">Outline Neon</option>
+                    </select>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1">
+                      {(['bottom', 'center', 'top'] as LyricPositionId[]).map((pos) => (
+                        <button
+                          key={pos}
+                          type="button"
+                          onClick={() => updateLyricStyle({ position: pos })}
+                          className={`px-1.5 py-0.5 rounded text-[10px] capitalize border ${
+                            ls.position === pos
+                              ? 'bg-[var(--v-elevated)] border-[var(--v-primary-green)]/60 text-[var(--v-primary-yellow)]'
+                              : 'border-transparent text-[var(--v-muted)] hover:text-[var(--v-text)]'
+                          }`}
+                        >
+                          {pos}
+                        </button>
+                      ))}
+                    </div>
+                    <label className="flex items-center gap-1 text-[10px] text-[var(--v-muted)] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={ls.uppercase}
+                        onChange={(e) => updateLyricStyle({ uppercase: e.target.checked })}
+                        className="accent-[var(--v-primary-green)]"
+                      />
+                      <span>CAPS</span>
+                    </label>
+                  </div>
+
+                  <label className="block space-y-0.5">
+                    <div className="flex justify-between text-[10px] text-[var(--v-muted)]">
+                      <span>Lyric Size</span>
+                      <span className="font-mono">{Math.round(ls.size * 100)}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.6}
+                      max={1.8}
+                      step={0.05}
+                      value={ls.size}
+                      onChange={(e) => updateLyricStyle({ size: Number(e.target.value) })}
+                      className="w-full accent-[var(--v-primary-green)]"
+                    />
+                  </label>
+
+                  <textarea
+                    rows={2}
+                    value={typeof settings.params?.lyrics_text === 'string' ? settings.params.lyrics_text : ''}
+                    onChange={(e) =>
+                      patchVisualizer({
+                        params: { ...settings.params, lyrics_text: e.target.value },
+                      })
+                    }
+                    placeholder="Optional lyrics (auto-uses Vocal Studio syllables if empty)…"
+                    className="w-full studio-input px-2 py-1 text-[10.5px] resize-none"
+                  />
+                </div>
+              );
+            })()}
             <label className="flex items-center justify-between cursor-pointer">
               <span className="text-[var(--v-muted)]">Title / Section HUD</span>
               <input

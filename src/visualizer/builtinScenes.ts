@@ -1,4 +1,4 @@
-import type { VisualizerFrame } from './visualizerTypes';
+import type { LyricFontId, VisualizerFrame } from './visualizerTypes';
 import type { VirgoWebGLRenderer } from './webglRenderer';
 
 const VIRGO_STARS = [
@@ -22,6 +22,19 @@ const VIRGO_EDGES: Array<[number, number]> = [
   [5, 6],
 ];
 
+const LYRIC_FONT_STACK: Record<LyricFontId, string> = {
+  sans: 'Inter, "Segoe UI", system-ui, sans-serif',
+  display: '"Montserrat", "Segoe UI", system-ui, sans-serif',
+  serif: 'Georgia, "Playfair Display", "Times New Roman", serif',
+  mono: '"JetBrains Mono", "Cascadia Code", Consolas, monospace',
+  poster: 'Impact, "Arial Black", "Segoe UI Black", sans-serif',
+};
+
+function easeOutCubic(t: number): number {
+  const c = Math.max(0, Math.min(1, t));
+  return 1 - Math.pow(1 - c, 3);
+}
+
 function drawStarFlare(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -32,19 +45,18 @@ function drawStarFlare(
 ) {
   ctx.save();
   ctx.globalCompositeOperation = 'lighter';
-  const glow = ctx.createRadialGradient(x, y, 0, x, y, radius * 5.5);
-  glow.addColorStop(0, `rgba(255,255,255,${Math.min(1, 0.75 + intensity * 0.25)})`);
-  glow.addColorStop(0.25, `${color}aa`);
+  const glow = ctx.createRadialGradient(x, y, 0, x, y, radius * 5.2);
+  glow.addColorStop(0, `rgba(255,255,255,${Math.min(1, 0.78 + intensity * 0.22)})`);
+  glow.addColorStop(0.26, `${color}aa`);
   glow.addColorStop(1, 'rgba(0,0,0,0)');
   ctx.fillStyle = glow;
   ctx.beginPath();
-  ctx.arc(x, y, radius * 5.5, 0, Math.PI * 2);
+  ctx.arc(x, y, radius * 5.2, 0, Math.PI * 2);
   ctx.fill();
 
-  // Crisp 4-point optical diffraction spikes
-  const spikeLen = radius * (3.5 + intensity * 5.5);
-  ctx.strokeStyle = `rgba(255,255,255,${Math.min(0.95, 0.45 + intensity * 0.5)})`;
-  ctx.lineWidth = Math.max(1, radius * 0.35);
+  const spikeLen = radius * (3.2 + intensity * 5.0);
+  ctx.strokeStyle = `rgba(255,255,255,${Math.min(0.95, 0.42 + intensity * 0.52)})`;
+  ctx.lineWidth = Math.max(1, radius * 0.32);
   ctx.beginPath();
   ctx.moveTo(x - spikeLen, y);
   ctx.lineTo(x + spikeLen, y);
@@ -54,15 +66,14 @@ function drawStarFlare(
   ctx.restore();
 }
 
-/** HiDPI Foreground Layer 1: Cyber Rain & Virgo Star Constellation */
+/** HiDPI Foreground Layer 1: Cyber Rain & Virgo Star Constellation (persistent smooth meteors!) */
 function renderNeonRainForeground(ctx: CanvasRenderingContext2D, frame: VisualizerFrame) {
-  const { width: w, height: h, kickPulse, activeNotes, palette, bloom } = frame;
+  const { width: w, height: h, kickPulse, particles, palette, bloom } = frame;
   const scale = Math.max(0.75, Math.min(w, h) / 720);
 
-  // Delicate luminous constellation threads
   ctx.save();
   ctx.globalCompositeOperation = 'lighter';
-  ctx.strokeStyle = `${palette.primary}4a`;
+  ctx.strokeStyle = `${palette.primary}4d`;
   ctx.lineWidth = 1.4 * scale;
   ctx.shadowBlur = 12 * bloom * scale;
   ctx.shadowColor = palette.primary;
@@ -74,11 +85,12 @@ function renderNeonRainForeground(ctx: CanvasRenderingContext2D, frame: Visualiz
   ctx.stroke();
   ctx.restore();
 
-  // Star optical flares reactive to active MIDI notes + kick
-  const starBoost = VIRGO_STARS.map(() => kickPulse * 0.35);
-  for (const note of activeNotes) {
-    const idx = Math.abs(note.pitch) % VIRGO_STARS.length;
-    starBoost[idx] = Math.min(1.5, starBoost[idx] + note.velocity * (1 - note.age * 0.5));
+  // Persistent decaying starlight boosts (smooth release, never pops!)
+  const starBoost = VIRGO_STARS.map(() => kickPulse * 0.38);
+  for (const p of particles) {
+    const idx = Math.abs(p.pitch) % VIRGO_STARS.length;
+    const decay = Math.pow(1 - p.age, 1.8);
+    starBoost[idx] = Math.min(1.5, starBoost[idx] + p.velocity * decay);
   }
   for (let i = 0; i < VIRGO_STARS.length; i++) {
     const s = VIRGO_STARS[i];
@@ -92,27 +104,28 @@ function renderNeonRainForeground(ctx: CanvasRenderingContext2D, frame: Visualiz
     );
   }
 
-  // Shooting starlight meteors triggered by fresh MIDI notes
+  // Persistent ease-out shooting meteors (always finish their full graceful arc!)
   ctx.save();
   ctx.globalCompositeOperation = 'lighter';
-  for (const note of activeNotes) {
-    if (note.age > 0.65) continue;
-    const t = note.age / 0.65;
-    const startX = w * (0.12 + note.normPitch * 0.72);
-    const startY = h * (0.08 + ((note.pitch * 23) % 28) / 100);
-    const dx = w * 0.14 * t;
-    const dy = h * 0.09 * t;
-    const headX = startX + dx;
-    const headY = startY + dy;
-    const tailX = headX - w * 0.075 * (1 - t * 0.4);
-    const tailY = headY - h * 0.048 * (1 - t * 0.4);
+  for (const p of particles) {
+    const t = easeOutCubic(p.age);
+    const alpha = Math.sin(p.age * Math.PI) * 0.9; // smooth fade-in AND fade-out
+    if (alpha <= 0.02) continue;
+
+    const startX = w * (0.08 + p.normPitch * 0.72);
+    const startY = h * (0.06 + p.seed * 0.28);
+    const headX = startX + w * 0.18 * t;
+    const headY = startY + h * 0.11 * t;
+    const tailLen = 0.075 * (1 - p.age * 0.55);
+    const tailX = headX - w * tailLen;
+    const tailY = headY - h * tailLen * 0.62;
 
     const g = ctx.createLinearGradient(headX, headY, tailX, tailY);
-    g.addColorStop(0, `rgba(255,255,255,${(1 - t) * 0.95})`);
-    g.addColorStop(0.35, `${note.trackColor || palette.accent}cc`);
+    g.addColorStop(0, `rgba(255,255,255,${alpha})`);
+    g.addColorStop(0.35, `${p.color || palette.accent}bb`);
     g.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.strokeStyle = g;
-    ctx.lineWidth = (2.2 + note.velocity * 2.2) * scale;
+    ctx.lineWidth = (1.8 + p.velocity * 2.2) * scale;
     ctx.lineCap = 'round';
     ctx.beginPath();
     ctx.moveTo(headX, headY);
@@ -122,19 +135,18 @@ function renderNeonRainForeground(ctx: CanvasRenderingContext2D, frame: Visualiz
   ctx.restore();
 }
 
-/** HiDPI Foreground Layer 2: Physically-Lit Holographic Vinyl Sanctuary */
+/** HiDPI Foreground Layer 2: Physically-Lit Holographic Vinyl Sanctuary (seamless loop rotation!) */
 function renderVinylForeground(
   ctx: CanvasRenderingContext2D,
   frame: VisualizerFrame,
   coverImg: HTMLImageElement | null,
 ) {
-  const { width: w, height: h, time, bass, kickPulse, spectrum, palette, bloom } = frame;
+  const { width: w, height: h, loopPhase, bass, kickPulse, spectrum, palette, bloom } = frame;
   const cx = w * 0.5;
   const cy = h * 0.47;
   const minDim = Math.min(w, h);
   const discR = minDim * (0.22 + kickPulse * 0.015);
 
-  // 96-bar mirrored silky optical spectrum ring
   const bars = 96;
   ctx.save();
   ctx.translate(cx, cy);
@@ -170,7 +182,6 @@ function renderVinylForeground(
   }
   ctx.restore();
 
-  // Deep ambient shadow under vinyl disc
   ctx.save();
   ctx.translate(cx, cy);
   const dropShadow = ctx.createRadialGradient(0, 0, discR * 0.85, 0, 0, discR * 1.28);
@@ -181,9 +192,9 @@ function renderVinylForeground(
   ctx.arc(0, 0, discR * 1.28, 0, Math.PI * 2);
   ctx.fill();
 
-  // Spinning glossy vinyl body
+  // Exact 4 full rotations per loop cycle -> 100% seamless loop!
   ctx.save();
-  ctx.rotate(time * 0.58);
+  ctx.rotate(loopPhase * Math.PI * 2 * 4);
 
   const vinylGrad = ctx.createRadialGradient(0, 0, discR * 0.1, 0, 0, discR);
   vinylGrad.addColorStop(0, '#12151f');
@@ -194,7 +205,6 @@ function renderVinylForeground(
   ctx.arc(0, 0, discR, 0, Math.PI * 2);
   ctx.fill();
 
-  // Micro-grooves
   ctx.strokeStyle = 'rgba(255,255,255,0.065)';
   ctx.lineWidth = Math.max(0.8, minDim * 0.0012);
   for (let g = 0.56; g <= 0.96; g += 0.045) {
@@ -203,7 +213,6 @@ function renderVinylForeground(
     ctx.stroke();
   }
 
-  // Center Album Cover Art / Holographic Disc Label
   const artR = discR * 0.54;
   ctx.save();
   ctx.beginPath();
@@ -224,7 +233,6 @@ function renderVinylForeground(
   ctx.restore();
   ctx.restore();
 
-  // Non-rotating anisotropic specular sheen across the vinyl glass
   const sheen = ctx.createLinearGradient(-discR, -discR, discR, discR);
   sheen.addColorStop(0, 'rgba(255,255,255,0.22)');
   sheen.addColorStop(0.35, 'rgba(255,255,255,0.02)');
@@ -236,7 +244,6 @@ function renderVinylForeground(
   ctx.arc(0, 0, discR, 0, Math.PI * 2);
   ctx.fill();
 
-  // Outer luminous rim + center spindle
   ctx.strokeStyle = `${palette.primary}99`;
   ctx.lineWidth = Math.max(1.5, minDim * 0.0028);
   ctx.beginPath();
@@ -253,24 +260,27 @@ function renderVinylForeground(
   ctx.restore();
 }
 
-/** HiDPI Foreground Layer 3: Solar Eclipse MIDI Laser Beams */
+/** HiDPI Foreground Layer 3: Solar Eclipse Persistent Laser Beams */
 function renderHorizonForeground(ctx: CanvasRenderingContext2D, frame: VisualizerFrame) {
-  const { width: w, height: h, activeNotes, palette, bloom } = frame;
+  const { width: w, height: h, particles, palette, bloom } = frame;
   const horizonY = h * 0.46;
   const scale = Math.max(0.75, Math.min(w, h) / 720);
 
   ctx.save();
   ctx.globalCompositeOperation = 'lighter';
-  for (const note of activeNotes) {
-    const nx = w * (0.08 + note.normPitch * 0.84);
-    const beamH = h * (0.12 + note.velocity * 0.32) * (1 - note.age * 0.55);
+  for (const p of particles) {
+    const fade = Math.pow(1 - p.age, 1.5);
+    if (fade <= 0.03) continue;
+    const nx = w * (0.08 + p.normPitch * 0.84);
+    const beamH = h * (0.12 + p.velocity * 0.30) * easeOutCubic(Math.min(1, p.age * 4)) * fade;
     const g = ctx.createLinearGradient(nx, horizonY, nx, horizonY - beamH);
-    g.addColorStop(0, `${note.trackColor || palette.accent}cc`);
+    g.addColorStop(0, `${p.color || palette.accent}cc`);
     g.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.globalAlpha = fade;
     ctx.strokeStyle = g;
-    ctx.lineWidth = (2.5 + note.velocity * 3.5) * scale;
+    ctx.lineWidth = (2.2 + p.velocity * 3.2) * scale;
     ctx.shadowBlur = 16 * bloom * scale;
-    ctx.shadowColor = note.trackColor || palette.accent;
+    ctx.shadowColor = p.color || palette.accent;
     ctx.beginPath();
     ctx.moveTo(nx, horizonY);
     ctx.lineTo(nx, horizonY - beamH);
@@ -279,22 +289,25 @@ function renderHorizonForeground(ctx: CanvasRenderingContext2D, frame: Visualize
   ctx.restore();
 }
 
-/** HiDPI Foreground Layer 4: Liquid Aurora Prismatic Note Shockwaves */
+/** HiDPI Foreground Layer 4: Liquid Aurora Persistent Prismatic Shockwaves */
 function renderPrismForeground(ctx: CanvasRenderingContext2D, frame: VisualizerFrame) {
-  const { width: w, height: h, activeNotes, palette, bloom } = frame;
+  const { width: w, height: h, particles, palette, bloom } = frame;
   const scale = Math.max(0.75, Math.min(w, h) / 720);
 
   ctx.save();
   ctx.globalCompositeOperation = 'lighter';
-  for (const note of activeNotes) {
-    const nx = w * (0.12 + note.normPitch * 0.76);
-    const ny = h * (0.28 + ((note.pitch * 37) % 44) / 100);
-    const r = (18 + note.age * 115) * scale;
-    ctx.strokeStyle = note.trackColor || palette.accent;
-    ctx.lineWidth = Math.max(1.2, (3.2 * (1 - note.age)) * scale);
-    ctx.globalAlpha = Math.max(0.02, (1 - note.age) * 0.75);
-    ctx.shadowBlur = 22 * bloom * scale;
-    ctx.shadowColor = note.trackColor || palette.glow;
+  for (const p of particles) {
+    const t = easeOutCubic(p.age);
+    const alpha = Math.pow(1 - p.age, 1.4) * 0.72;
+    if (alpha <= 0.02) continue;
+    const nx = w * (0.12 + p.normPitch * 0.76);
+    const ny = h * (0.24 + p.seed * 0.52);
+    const r = (14 + t * 135) * scale;
+    ctx.strokeStyle = p.color || palette.accent;
+    ctx.lineWidth = Math.max(1.1, 3.0 * (1 - p.age) * scale);
+    ctx.globalAlpha = alpha;
+    ctx.shadowBlur = 20 * bloom * scale;
+    ctx.shadowColor = p.color || palette.glow;
     ctx.beginPath();
     ctx.arc(nx, ny, r, 0, Math.PI * 2);
     ctx.stroke();
@@ -302,42 +315,184 @@ function renderPrismForeground(ctx: CanvasRenderingContext2D, frame: VisualizerF
   ctx.restore();
 }
 
-/** HiDPI Foreground Layer 5: Concert Stage Kinetic Typography */
+/** Word-Synced Karaoke Lyrics Renderer with Font, Style, Position & Size Controls */
+function renderWordSyncedLyrics(
+  ctx: CanvasRenderingContext2D,
+  frame: VisualizerFrame,
+  forceCenter = false,
+) {
+  const { width: w, height: h, syncedPhrase, lyricStyle, kickPulse, palette, bloom } = frame;
+  if (!syncedPhrase || syncedPhrase.words.length === 0) return;
+
+  const minDim = Math.min(w, h);
+  const pad = Math.round(minDim * 0.06);
+  const fontFamily = LYRIC_FONT_STACK[lyricStyle.font] || LYRIC_FONT_STACK.sans;
+  const weight = lyricStyle.font === 'poster' ? '900' : lyricStyle.font === 'serif' ? '700' : '800';
+  const baseFontSize = Math.round(minDim * 0.052 * lyricStyle.size);
+
+  const posY =
+    forceCenter || lyricStyle.position === 'center'
+      ? h * 0.5
+      : lyricStyle.position === 'top'
+      ? pad + baseFontSize * 1.6
+      : h - pad - baseFontSize * 0.75;
+
+  const formatWord = (txt: string) => (lyricStyle.uppercase ? txt.toUpperCase() : txt);
+
+  // Style: Pop Word (single/active kinetic word punch!)
+  if (lyricStyle.style === 'pop_word') {
+    const idx = Math.max(0, syncedPhrase.activeIndex);
+    const activeTok = syncedPhrase.words[idx] || syncedPhrase.words[0];
+    const popProgress = Math.max(0, Math.min(1, activeTok.progress));
+    const popScale = 1 + Math.sin(Math.min(1, popProgress * 2.5) * Math.PI) * 0.14 + kickPulse * 0.04;
+    const popFont = Math.round(baseFontSize * 1.48);
+
+    ctx.save();
+    ctx.translate(w * 0.5, posY);
+    ctx.scale(popScale, popScale);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = `${weight} ${popFont}px ${fontFamily}`;
+    ctx.shadowBlur = 34 * bloom;
+    ctx.shadowColor = palette.glow;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(formatWord(activeTok.word), 0, 0);
+    ctx.restore();
+    return;
+  }
+
+  // Measure full phrase word-by-word for centered karaoke layout
+  ctx.save();
+  ctx.font = `${weight} ${baseFontSize}px ${fontFamily}`;
+  const spaceW = ctx.measureText(' ').width * 1.18;
+  const formatted = syncedPhrase.words.map((tok) => ({
+    tok,
+    text: formatWord(tok.word),
+  }));
+  const widths = formatted.map((f) => ctx.measureText(f.text).width);
+  let totalW = widths.reduce((a, b) => a + b, 0) + spaceW * Math.max(0, formatted.length - 1);
+
+  // Auto-fit if phrase exceeds 86% of canvas width
+  const maxW = w * 0.86;
+  const fitScale = totalW > maxW ? maxW / totalW : 1;
+  const drawFontSize = Math.max(16, Math.round(baseFontSize * fitScale));
+  ctx.font = `${weight} ${drawFontSize}px ${fontFamily}`;
+  const adjSpaceW = ctx.measureText(' ').width * 1.18;
+  const adjWidths = formatted.map((f) => ctx.measureText(f.text).width);
+  totalW = adjWidths.reduce((a, b) => a + b, 0) + adjSpaceW * Math.max(0, formatted.length - 1);
+
+  // Optional Cinema Pill frosted backdrop
+  if (lyricStyle.style === 'cinema_pill') {
+    const pillPadX = Math.round(drawFontSize * 0.72);
+    const pillPadY = Math.round(drawFontSize * 0.42);
+    const pillW = totalW + pillPadX * 2;
+    const pillH = drawFontSize + pillPadY * 2;
+    ctx.save();
+    ctx.fillStyle = 'rgba(7, 10, 20, 0.72)';
+    ctx.strokeStyle = `${palette.primary}66`;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.roundRect(w * 0.5 - pillW * 0.5, posY - pillH * 0.5, pillW, pillH, pillH * 0.36);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  let cursorX = w * 0.5 - totalW * 0.5;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+
+  for (let i = 0; i < formatted.length; i++) {
+    const { tok, text } = formatted[i];
+    const wordW = adjWidths[i];
+    const isActive = tok.active || i === syncedPhrase.activeIndex;
+    const wordCx = cursorX + wordW * 0.5;
+
+    ctx.save();
+    if (isActive) {
+      const spring = 1 + Math.sin(Math.max(0, Math.min(1, tok.progress)) * Math.PI) * 0.09;
+      ctx.translate(wordCx, posY - drawFontSize * 0.05);
+      ctx.scale(spring, spring);
+      ctx.translate(-wordCx, -posY);
+    }
+
+    if (lyricStyle.style === 'outline_neon') {
+      ctx.lineWidth = Math.max(1.5, drawFontSize * 0.045);
+      ctx.strokeStyle = isActive ? palette.accent : tok.sung ? palette.primary : 'rgba(255,255,255,0.42)';
+      ctx.shadowBlur = isActive ? 28 * bloom : 8 * bloom;
+      ctx.shadowColor = isActive ? palette.accent : palette.primary;
+      ctx.strokeText(text, cursorX, posY);
+      if (isActive || tok.sung) {
+        ctx.fillStyle = isActive ? '#ffffff' : `${palette.primary}cc`;
+        ctx.fillText(text, cursorX, posY);
+      }
+    } else {
+      // karaoke_glow & cinema_pill
+      if (isActive) {
+        ctx.fillStyle = palette.primary;
+        ctx.shadowBlur = 26 * bloom;
+        ctx.shadowColor = palette.glow;
+        ctx.fillText(text, cursorX, posY);
+        ctx.shadowBlur = 8;
+        ctx.fillStyle = '#ffffff';
+        ctx.globalAlpha = 0.45;
+        ctx.fillText(text, cursorX, posY);
+      } else if (tok.sung) {
+        ctx.fillStyle = 'rgba(255,255,255,0.92)';
+        ctx.shadowBlur = 10;
+        ctx.shadowColor = 'rgba(0,0,0,0.75)';
+        ctx.fillText(text, cursorX, posY);
+      } else {
+        ctx.fillStyle = 'rgba(255,255,255,0.36)';
+        ctx.shadowBlur = 6;
+        ctx.shadowColor = 'rgba(0,0,0,0.6)';
+        ctx.fillText(text, cursorX, posY);
+      }
+    }
+    ctx.restore();
+    cursorX += wordW + adjSpaceW;
+  }
+  ctx.restore();
+}
+
+/** HiDPI Foreground Layer 5: Concert Stage Typography (shows word-synced lyrics or section hero) */
 function renderKineticForeground(ctx: CanvasRenderingContext2D, frame: VisualizerFrame) {
-  const { width: w, height: h, kickPulse, activeSection, activeLyric, palette, bloom } = frame;
+  if (frame.showLyrics && frame.syncedPhrase) {
+    renderWordSyncedLyrics(ctx, frame, true);
+    return;
+  }
+  const { width: w, height: h, kickPulse, activeSection, palette, bloom, lyricStyle } = frame;
   const cx = w * 0.5;
   const cy = h * 0.5;
   const minDim = Math.min(w, h);
+  const fontFamily = LYRIC_FONT_STACK[lyricStyle.font] || LYRIC_FONT_STACK.sans;
 
-  const heroText = activeLyric?.word || activeSection?.name || frame.project.title;
-  const subText = activeLyric?.line || frame.project.subtitle;
-  const scale = 1 + kickPulse * 0.055;
-  const heroSize = Math.round(minDim * 0.125);
-  const subSize = Math.max(16, Math.round(minDim * 0.032));
+  const heroText = activeSection?.name || frame.project.title;
+  const subText = frame.project.subtitle;
+  const scale = 1 + kickPulse * 0.045;
+  const heroSize = Math.round(minDim * 0.115 * Math.max(0.75, Math.min(1.4, lyricStyle.size)));
+  const subSize = Math.max(16, Math.round(minDim * 0.03));
 
   ctx.save();
   ctx.translate(cx, cy);
   ctx.scale(scale, scale);
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-
-  // Soft volumetric glow pass
-  ctx.font = `900 ${heroSize}px Inter, system-ui, -apple-system, sans-serif`;
-  ctx.shadowBlur = 42 * bloom;
+  ctx.font = `900 ${heroSize}px ${fontFamily}`;
+  ctx.shadowBlur = 38 * bloom;
   ctx.shadowColor = palette.glow;
   ctx.fillStyle = '#ffffff';
   ctx.fillText(heroText.toUpperCase().slice(0, 24), 0, -heroSize * 0.1);
 
-  // Subtle metallic gradient subtitle
-  ctx.shadowBlur = 14 * bloom;
-  ctx.shadowColor = 'rgba(0,0,0,0.8)';
-  ctx.font = `600 ${subSize}px Inter, system-ui, sans-serif`;
+  ctx.shadowBlur = 12;
+  ctx.shadowColor = 'rgba(0,0,0,0.85)';
+  ctx.font = `600 ${subSize}px ${fontFamily}`;
   ctx.fillStyle = palette.primary;
-  ctx.fillText(subText.slice(0, 62), 0, heroSize * 0.62);
+  ctx.fillText(subText.slice(0, 62), 0, heroSize * 0.6);
   ctx.restore();
 }
 
-/** Shared Cinema Overlays: Glassmorphic Cover Art, Crisp HUD, Synced Vocal Captions */
+/** Shared Cinema Overlays: Glassmorphic Cover Art, Crisp HUD, Word-Synced Lyrics */
 export function renderSharedOverlays(
   ctx: CanvasRenderingContext2D,
   frame: VisualizerFrame,
@@ -408,18 +563,9 @@ export function renderSharedOverlays(
     }
   }
 
-  // Synced Vocal Studio Lyric Captions (bottom center)
-  if (frame.showLyrics && frame.activeLyric && effectiveSceneId !== 'kinetic_lyrics') {
-    const capSize = Math.max(22, Math.round(minDim * 0.048));
-    ctx.save();
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'bottom';
-    ctx.font = `800 ${capSize}px Inter, system-ui, sans-serif`;
-    ctx.shadowBlur = 24 * bloom;
-    ctx.shadowColor = palette.glow;
-    ctx.fillStyle = '#ffffff';
-    ctx.fillText(frame.activeLyric.line, w * 0.5, h - pad - Math.round(minDim * 0.02));
-    ctx.restore();
+  // Word-Synced Karaoke Lyrics (rendered on all scenes except kinetic_lyrics which renders centered)
+  if (frame.showLyrics && frame.syncedPhrase && effectiveSceneId !== 'kinetic_lyrics') {
+    renderWordSyncedLyrics(ctx, frame, false);
   }
 
   // Ultra-sleek progress hairline
@@ -437,8 +583,38 @@ export function renderSharedOverlays(
 }
 
 /**
- * Full-GPU + HiDPI 2D Cinema Compositor.
- * Renders the GLSL WebGL shader backdrop first, then composites crisp foreground layers & HUD.
+ * Transparent HiDPI 2D Overlay Pass (stacked directly over the live WebGL GPU canvas — zero readback!)
+ */
+export function renderBuiltinOverlay(
+  ctx: CanvasRenderingContext2D,
+  sceneId: string,
+  frame: VisualizerFrame,
+  coverImg: HTMLImageElement | null,
+) {
+  ctx.clearRect(0, 0, frame.width, frame.height);
+  switch (sceneId) {
+    case 'vinyl_stage':
+      renderVinylForeground(ctx, frame, coverImg);
+      break;
+    case 'horizon_grid':
+      renderHorizonForeground(ctx, frame);
+      break;
+    case 'prism_ribbons':
+      renderPrismForeground(ctx, frame);
+      break;
+    case 'kinetic_lyrics':
+      renderKineticForeground(ctx, frame);
+      break;
+    case 'neon_rain':
+    default:
+      renderNeonRainForeground(ctx, frame);
+      break;
+  }
+  renderSharedOverlays(ctx, frame, coverImg, sceneId);
+}
+
+/**
+ * Unified Compositor for Offline MP4 Export (WebGL GPU shader + HiDPI foreground + word-synced lyrics).
  */
 export function renderBuiltinScene(
   ctx: CanvasRenderingContext2D,
@@ -449,7 +625,6 @@ export function renderBuiltinScene(
 ) {
   const { width: w, height: h, palette } = frame;
 
-  // 1. GPU GLSL Shader Pass
   if (webgl && webgl.available && webgl.render(sceneId, frame)) {
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
@@ -462,7 +637,6 @@ export function renderBuiltinScene(
     ctx.fillRect(0, 0, w, h);
   }
 
-  // 2. Scene-specific HiDPI Foreground Art Pass
   switch (sceneId) {
     case 'vinyl_stage':
       renderVinylForeground(ctx, frame, coverImg);
@@ -482,6 +656,5 @@ export function renderBuiltinScene(
       break;
   }
 
-  // 3. Cinema Overlays (Cover Art, Synced Vocal Lyrics, Track HUD)
   renderSharedOverlays(ctx, frame, coverImg, sceneId);
 }
