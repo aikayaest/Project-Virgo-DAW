@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { useDawStore } from '../store/useDawStore';
 import { MixAnalysis } from '../types/daw';
+import { useI18n } from '../data/i18n';
 
 function readPref<T extends string>(key: string, fallback: T): T {
   try {
@@ -42,6 +43,8 @@ export const MixAnalyzerModal: React.FC = () => {
     canUndo,
     busyLabel,
   } = useDawStore();
+  const { lang } = useI18n();
+  const tr = lang === 'tr';
 
   const [format, setFormat] = useState<'wav' | 'flac' | 'mp3'>(() => readPref('virgo_exp_fmt', 'wav'));
   const [targetLufs, setTargetLufs] = useState<string>(() => readPref('virgo_exp_lufs', '-14'));
@@ -148,7 +151,9 @@ export const MixAnalyzerModal: React.FC = () => {
             <div className="flex items-center gap-2">
               <Activity className="w-4 h-4 text-[var(--v-primary-green)]" />
               <h2 className="text-sm font-semibold text-white">
-                {analyzerModalTab === 'doctor' ? 'Virgo DAW · Mix Doctor' : 'Virgo DAW · Studio & .virgodaw Export'}
+                {analyzerModalTab === 'doctor'
+                  ? tr ? 'Virgo DAW · Mix Doktoru' : 'Virgo DAW · Mix Doctor'
+                  : tr ? 'Virgo DAW · Ses & .virgodaw Dışa Aktar' : 'Virgo DAW · Studio & .virgodaw Export'}
               </h2>
             </div>
             <div className="flex items-center bg-[#090d16] border border-[var(--v-border)] rounded p-0.5 text-[11px]">
@@ -160,7 +165,7 @@ export const MixAnalyzerModal: React.FC = () => {
                     : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
-                <Wand2 className="w-3 h-3" /> Mix Doctor
+                <Wand2 className="w-3 h-3" /> {tr ? 'Mix Doktoru' : 'Mix Doctor'}
               </button>
               <button
                 onClick={() => setAnalyzerModalTab('export')}
@@ -170,7 +175,7 @@ export const MixAnalyzerModal: React.FC = () => {
                     : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
-                <Download className="w-3 h-3" /> Export &amp; .virgodaw
+                <Download className="w-3 h-3" /> {tr ? 'Dışa Aktar & .virgodaw' : 'Export & .virgodaw'}
               </button>
             </div>
           </div>
@@ -178,10 +183,10 @@ export const MixAnalyzerModal: React.FC = () => {
             <button
               onClick={() => (isPlaying ? pause() : play())}
               className={`studio-btn ${isPlaying ? 'border-amber-400/70 text-amber-300' : 'border-emerald-500/60 text-emerald-300'}`}
-              title="Audition your mix live while comparing fixes"
+              title={tr ? 'Düzeltmeleri karşılaştırırken miksini canlı dinle' : 'Audition your mix live while comparing fixes'}
             >
               {isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-              {isPlaying ? 'Pause' : 'Audition Live'}
+              {isPlaying ? (tr ? 'Duraklat' : 'Pause') : (tr ? 'Canlı Dinle' : 'Audition Live')}
             </button>
             <button
               onClick={() => {
@@ -191,7 +196,7 @@ export const MixAnalyzerModal: React.FC = () => {
               disabled={!!busyLabel}
               className="studio-btn"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${busyLabel ? 'animate-spin' : ''}`} /> Re-Analyze
+              <RefreshCw className={`w-3.5 h-3.5 ${busyLabel ? 'animate-spin' : ''}`} /> {tr ? 'Tekrar Analiz Et' : 'Re-Analyze'}
             </button>
             <button onClick={() => setShowAnalyzerModal(false)} className="text-slate-400 hover:text-white">
               <X className="w-4 h-4" />

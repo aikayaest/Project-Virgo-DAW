@@ -43,7 +43,8 @@ export const VirgoTitleBar: React.FC = () => {
   const [openMenu, setOpenMenu] = useState<MenuKey>(null);
   const [isMaximized, setIsMaximized] = useState(false);
   const [appVersion, setAppVersion] = useState<string>('1.7.0');
-  const { t } = useI18n();
+  const { lang, t } = useI18n();
+  const isTr = lang === 'tr';
   const [updateInfo, setUpdateInfo] = useState<{
     currentVersion: string;
     latestVersion: string;
@@ -260,17 +261,17 @@ export const VirgoTitleBar: React.FC = () => {
           <button
             onClick={() => void handleRunUpdate()}
             className="mr-1.5 px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-gradient-to-r from-[var(--v-primary-green)] to-[var(--v-primary-yellow)] text-black hover:brightness-110 flex items-center gap-1 shadow-[0_0_10px_rgba(74,222,128,0.4)] transition-all"
-            title={`New version v${updateInfo.latestVersion} is available — click to update!`}
+            title={isTr ? `Yeni sürüm v${updateInfo.latestVersion} mevcut — güncellemek için tıkla!` : `New version v${updateInfo.latestVersion} is available — click to update!`}
           >
             <ArrowUpCircle className="w-3 h-3" />
-            <span>Update v{updateInfo.latestVersion}</span>
+            <span>{t('update_btn')} v{updateInfo.latestVersion}</span>
           </button>
         )}
 
         <button
           onClick={() => setShowSettingsModal(true)}
           className="h-full px-2.5 flex items-center gap-1 text-[var(--v-muted)] hover:text-[var(--v-primary-yellow)] hover:bg-white/5 transition-colors"
-          title="Studio Settings — Audio Devices, Preferences & Themes (Ctrl+,)"
+          title={isTr ? 'Stüdyo Ayarları — Ses Aygıtları, Tercihler ve Temalar (Ctrl+,)' : 'Studio Settings — Audio Devices, Preferences & Themes (Ctrl+,)'}
         >
           <Settings className="w-3.5 h-3.5" />
           <span className="hidden sm:inline text-[10.5px]">{t('settings_btn')}</span>
@@ -281,7 +282,7 @@ export const VirgoTitleBar: React.FC = () => {
             <button
               onClick={() => desktop.windowMinimize()}
               className="h-full w-11 flex items-center justify-center text-slate-400 hover:text-white hover:bg-white/10 transition-colors"
-              title="Minimize"
+              title={isTr ? 'Küçült' : 'Minimize'}
               aria-label="Minimize"
             >
               <Minus className="w-3.5 h-3.5" />
@@ -289,7 +290,7 @@ export const VirgoTitleBar: React.FC = () => {
             <button
               onClick={() => desktop.windowMaximizeToggle()}
               className="h-full w-11 flex items-center justify-center text-slate-400 hover:text-white hover:bg-white/10 transition-colors"
-              title={isMaximized ? 'Restore Down' : 'Maximize'}
+              title={isMaximized ? (isTr ? 'Önceki Boyut' : 'Restore Down') : (isTr ? 'Ekranı Kapla' : 'Maximize')}
               aria-label={isMaximized ? 'Restore Down' : 'Maximize'}
             >
               {isMaximized ? <Copy className="w-3 h-3" /> : <Square className="w-3 h-3" />}
@@ -297,7 +298,7 @@ export const VirgoTitleBar: React.FC = () => {
             <button
               onClick={() => desktop.windowClose()}
               className="h-full w-11 flex items-center justify-center text-slate-400 hover:text-white hover:bg-rose-600 transition-colors"
-              title="Close"
+              title={isTr ? 'Kapat' : 'Close'}
               aria-label="Close"
             >
               <X className="w-4 h-4" />

@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Check, Edit3, FolderOpen, Plus, X } from 'lucide-react';
 import { useDawStore } from '../store/useDawStore';
 import { NOTE_NAMES, SCALE_LABELS } from '../audio/musicTheory';
+import { useI18n } from '../data/i18n';
 
 export const ProjectSessionModal: React.FC = () => {
   const {
@@ -15,6 +16,8 @@ export const ProjectSessionModal: React.FC = () => {
     saveProject,
     notify,
   } = useDawStore();
+  const { lang, t } = useI18n();
+  const tr = lang === 'tr';
 
   // Edit Current Session state
   const [curName, setCurName] = useState('');
@@ -101,7 +104,7 @@ export const ProjectSessionModal: React.FC = () => {
       <div className="virgo-panel border border-[var(--v-border)] rounded-lg w-full max-w-3xl max-h-[90vh] flex flex-col overflow-hidden shadow-2xl">
         <div className="virgo-accent-bar" />
         <div className="px-4 py-3 border-b border-[var(--v-border)] flex items-center justify-between shrink-0">
-          <span className="text-sm font-semibold text-white">Virgo DAW · Session Details, New Session &amp; Saved Projects</span>
+          <span className="text-sm font-semibold text-white">{t('sess_title')}</span>
           <button onClick={() => setShowProjectModal(false)} className="text-slate-400 hover:text-white">
             <X className="w-4 h-4" />
           </button>
@@ -113,16 +116,16 @@ export const ProjectSessionModal: React.FC = () => {
             <div className="virgo-bg border border-cyan-500/40 rounded p-3 space-y-2.5">
               <div className="flex items-center justify-between">
                 <span className="font-semibold text-cyan-300 flex items-center gap-1.5">
-                  <Edit3 className="w-3.5 h-3.5" /> Current Session Details
+                  <Edit3 className="w-3.5 h-3.5" /> {t('sess_current')}
                 </span>
                 <span className="text-[10px] font-mono text-slate-400">
-                  Changes apply immediately &amp; save to disk
+                  {tr ? 'Değişiklikler anında uygulanır ve diske kaydedilir' : 'Changes apply immediately & save to disk'}
                 </span>
               </div>
 
               <div className="grid grid-cols-12 gap-2.5">
                 <div className="col-span-5">
-                  <div className="text-[10px] text-[var(--v-muted)] mb-1">Session Name</div>
+                  <div className="text-[10px] text-[var(--v-muted)] mb-1">{tr ? 'Oturum Adı' : 'Session Name'}</div>
                   <input
                     value={curName}
                     onChange={(e) => setCurName(e.target.value)}
@@ -130,16 +133,16 @@ export const ProjectSessionModal: React.FC = () => {
                       if (e.key === 'Enter') void handleSaveCurrentDetails();
                     }}
                     className="studio-input w-full"
-                    placeholder="Enter song / session title..."
+                    placeholder={tr ? 'Şarkı / oturum başlığı girin...' : 'Enter song / session title...'}
                   />
                 </div>
                 <div className="col-span-3">
-                  <div className="text-[10px] text-[var(--v-muted)] mb-1">Genre / Vibe</div>
+                  <div className="text-[10px] text-[var(--v-muted)] mb-1">{tr ? 'Tür / Hava' : 'Genre / Vibe'}</div>
                   <input
                     value={curGenre}
                     onChange={(e) => setCurGenre(e.target.value)}
                     className="studio-input w-full"
-                    placeholder="e.g. Chill, Gothic, Pop..."
+                    placeholder={tr ? 'Örn. Chill, Pop, Rock...' : 'e.g. Chill, Gothic, Pop...'}
                   />
                 </div>
                 <div className="col-span-2">
@@ -154,7 +157,7 @@ export const ProjectSessionModal: React.FC = () => {
                   />
                 </div>
                 <div className="col-span-2">
-                  <div className="text-[10px] text-[var(--v-muted)] mb-1">Length (Bars)</div>
+                  <div className="text-[10px] text-[var(--v-muted)] mb-1">{tr ? 'Uzunluk (Ölçü)' : 'Length (Bars)'}</div>
                   <input
                     type="number"
                     min={1}
@@ -168,13 +171,13 @@ export const ProjectSessionModal: React.FC = () => {
 
               <div className="grid grid-cols-12 gap-2.5 items-end">
                 <div className="col-span-2">
-                  <div className="text-[10px] text-[var(--v-muted)] mb-1">Key</div>
+                  <div className="text-[10px] text-[var(--v-muted)] mb-1">{tr ? 'Ton' : 'Key'}</div>
                   <select value={curKey} onChange={(e) => setCurKey(e.target.value)} className="studio-input w-full">
                     {NOTE_NAMES.map((k) => <option key={k} value={k}>{k}</option>)}
                   </select>
                 </div>
                 <div className="col-span-3">
-                  <div className="text-[10px] text-[var(--v-muted)] mb-1">Scale</div>
+                  <div className="text-[10px] text-[var(--v-muted)] mb-1">{tr ? 'Gam' : 'Scale'}</div>
                   <select value={curScale} onChange={(e) => setCurScale(e.target.value)} className="studio-input w-full">
                     {Object.entries(SCALE_LABELS).map(([k, lbl]) => (
                       <option key={k} value={k}>{lbl}</option>
@@ -182,7 +185,7 @@ export const ProjectSessionModal: React.FC = () => {
                   </select>
                 </div>
                 <div className="col-span-2">
-                  <div className="text-[10px] text-[var(--v-muted)] mb-1">Time Sig</div>
+                  <div className="text-[10px] text-[var(--v-muted)] mb-1">{tr ? 'Ölçü Birimi' : 'Time Sig'}</div>
                   <select value={curTimeSigNum} onChange={(e) => setCurTimeSigNum(Number(e.target.value))} className="studio-input w-full font-mono">
                     <option value={4}>4/4</option>
                     <option value={3}>3/4</option>
@@ -195,19 +198,19 @@ export const ProjectSessionModal: React.FC = () => {
                     onClick={handleSaveCurrentDetails}
                     className="w-full py-1.5 rounded font-bold text-xs bg-gradient-to-r from-cyan-400 to-emerald-400 text-black hover:brightness-110 flex items-center justify-center gap-1.5"
                   >
-                    <Check className="w-3.5 h-3.5" /> Save Session Details
+                    <Check className="w-3.5 h-3.5" /> {t('sess_save_details')}
                   </button>
                 </div>
               </div>
 
               <div>
-                <div className="text-[10px] text-[var(--v-muted)] mb-1">Session Notes / Lyrics Scratchpad</div>
+                <div className="text-[10px] text-[var(--v-muted)] mb-1">{tr ? 'Oturum Notları / Söz Defteri' : 'Session Notes / Lyrics Scratchpad'}</div>
                 <textarea
                   rows={2}
                   value={curNotes}
                   onChange={(e) => setCurNotes(e.target.value)}
                   className="studio-input w-full text-xs resize-none"
-                  placeholder="Jot down lyrics, vocal ideas, or mix notes for this session..."
+                  placeholder={tr ? 'Şarkı sözleri, vokal fikirleri veya miks notları yazın...' : 'Jot down lyrics, vocal ideas, or mix notes for this session...'}
                 />
               </div>
             </div>
@@ -216,17 +219,17 @@ export const ProjectSessionModal: React.FC = () => {
           <div className="grid grid-cols-2 gap-4">
           {/* Open-Ended Custom Session Creator */}
           <div className="space-y-3 virgo-bg border border-[var(--v-border)] rounded p-3">
-            <div className="font-semibold text-[var(--v-primary-green)]">Create Any Style Session</div>
+            <div className="font-semibold text-[var(--v-primary-green)]">{t('sess_create')}</div>
             <div>
-              <div className="text-[10px] text-[var(--v-muted)] mb-1">Song Title</div>
+              <div className="text-[10px] text-[var(--v-muted)] mb-1">{tr ? 'Şarkı Başlığı' : 'Song Title'}</div>
               <input value={name} onChange={(e) => setName(e.target.value)} className="studio-input w-full" />
             </div>
             <div>
-              <div className="text-[10px] text-[var(--v-muted)] mb-1">Style / Vibe Label (type anything!)</div>
+              <div className="text-[10px] text-[var(--v-muted)] mb-1">{tr ? 'Stil / Hava Etiketi (istediğini yaz!)' : 'Style / Vibe Label (type anything!)'}</div>
               <input
                 value={styleTag}
                 onChange={(e) => setStyleTag(e.target.value)}
-                placeholder="e.g. Dream Pop, Jazz, Trap, Acoustic, Orchestral, Custom..."
+                placeholder={tr ? 'Örn. Dream Pop, Jazz, Trap, Akustik...' : 'e.g. Dream Pop, Jazz, Trap, Acoustic, Orchestral, Custom...'}
                 className="studio-input w-full"
               />
             </div>
@@ -237,13 +240,13 @@ export const ProjectSessionModal: React.FC = () => {
                 <input type="number" min={40} max={240} value={bpm} onChange={(e) => setBpm(Number(e.target.value))} className="studio-input w-full" />
               </div>
               <div>
-                <div className="text-[10px] text-[var(--v-muted)] mb-1">Key</div>
+                <div className="text-[10px] text-[var(--v-muted)] mb-1">{tr ? 'Ton' : 'Key'}</div>
                 <select value={key} onChange={(e) => setKey(e.target.value)} className="studio-input w-full">
                   {NOTE_NAMES.map((k) => <option key={k} value={k}>{k}</option>)}
                 </select>
               </div>
               <div>
-                <div className="text-[10px] text-[var(--v-muted)] mb-1">Scale</div>
+                <div className="text-[10px] text-[var(--v-muted)] mb-1">{tr ? 'Gam' : 'Scale'}</div>
                 <select value={scale} onChange={(e) => setScale(e.target.value)} className="studio-input w-full">
                   {Object.entries(SCALE_LABELS).map(([k, lbl]) => (
                     <option key={k} value={k}>{lbl}</option>
@@ -258,7 +261,7 @@ export const ProjectSessionModal: React.FC = () => {
                 checked={blankCanvas}
                 onChange={(e) => setBlankCanvas(e.target.checked)}
               />
-              <span>Start Blank Canvas (0 tracks — build completely from scratch)</span>
+              <span>{t('sess_blank_canvas')}</span>
             </label>
 
             <button
@@ -279,16 +282,18 @@ export const ProjectSessionModal: React.FC = () => {
               }}
               className="w-full py-2 rounded font-bold text-xs bg-gradient-to-r from-[var(--v-primary-green)] to-[var(--v-primary-yellow)] text-black hover:brightness-110 flex items-center justify-center gap-1.5"
             >
-              <Plus className="w-4 h-4" /> Create Session
+              <Plus className="w-4 h-4" /> {t('sess_create_btn')}
             </button>
           </div>
 
           {/* Saved Projects List */}
           <div className="space-y-2 virgo-bg border border-[var(--v-border)] rounded p-3 flex flex-col">
-            <div className="font-semibold text-[var(--v-primary-yellow)]">Saved Projects (`projects/`)</div>
+            <div className="font-semibold text-[var(--v-primary-yellow)]">{t('sess_saved')} (`projects/`)</div>
             <div className="flex-1 overflow-y-auto space-y-1.5 max-h-64">
               {saved.length === 0 && (
-                <div className="text-[var(--v-muted)] py-8 text-center">No saved projects yet. Hit Save (Ctrl+S) to store a session.</div>
+                <div className="text-[var(--v-muted)] py-8 text-center">
+                  {tr ? 'Henüz kayıtlı proje yok. Kaydet (Ctrl+S) ile oturumu saklayın.' : 'No saved projects yet. Hit Save (Ctrl+S) to store a session.'}
+                </div>
               )}
               {saved.map((p) => (
                 <button

@@ -5,6 +5,7 @@ import { audioEngine } from '../audio/AudioEngine';
 import { isBlackKey, isPitchInScale, isRootPitch, midiToNoteName } from '../audio/musicTheory';
 import { MidiNote } from '../types/daw';
 import { HelpTip } from './HelpTip';
+import { useI18n } from '../data/i18n';
 
 const PITCH_MAX = 84; // C6
 const PITCH_MIN = 36; // C2
@@ -31,6 +32,8 @@ export const PianoRoll: React.FC = () => {
     generateChords,
     humanizeMidi,
   } = useDawStore();
+  const { lang } = useI18n();
+  const tr = lang === 'tr';
 
   const [snapBeats, setSnapBeats] = useState(0.25);
   const [scaleHighlight, setScaleHighlight] = useState(true);
@@ -66,7 +69,13 @@ export const PianoRoll: React.FC = () => {
   }, [track, selectedClipId]);
 
   if (!project || !track) {
-    return <div className="p-6 text-xs text-slate-400">Select or add a MIDI / SoundFont track to open the Piano Roll.</div>;
+    return (
+      <div className="p-6 text-xs text-slate-400">
+        {tr
+          ? 'Piano Roll ekranını açmak için bir MIDI / SoundFont kanalı seçin veya ekleyin.'
+          : 'Select or add a MIDI / SoundFont track to open the Piano Roll.'}
+      </div>
+    );
   }
 
   const pitches = Array.from({ length: PITCH_MAX - PITCH_MIN + 1 }, (_, i) => PITCH_MAX - i);
@@ -177,7 +186,7 @@ export const PianoRoll: React.FC = () => {
           <span className="font-semibold text-[var(--v-primary-green)]">{track.name}</span>
           <span className="text-slate-500">|</span>
           <label className="text-[11px] text-slate-400 inline-flex items-center">
-            Snap <HelpTip topicId="piano-roll-snap" />:
+            {tr ? 'Izgara' : 'Snap'} <HelpTip topicId="piano-roll-snap" />:
           </label>
           <select
             value={snapBeats}
@@ -186,7 +195,7 @@ export const PianoRoll: React.FC = () => {
           >
             {SNAP_OPTIONS.map((o) => (
               <option key={o.label} value={o.beats}>
-                {o.label}
+                {o.label === 'Off' && tr ? 'Kapalı' : o.label}
               </option>
             ))}
           </select>
@@ -195,7 +204,7 @@ export const PianoRoll: React.FC = () => {
             onClick={() => setScaleHighlight((v) => !v)}
             className={`studio-btn ${scaleHighlight ? 'studio-btn-active' : ''}`}
           >
-            Scale Guide ({project.transport.key} {project.transport.scale})
+            {tr ? 'Gam Rehberi' : 'Scale Guide'} ({project.transport.key} {project.transport.scale})
           </button>
 
           <button
@@ -210,17 +219,17 @@ export const PianoRoll: React.FC = () => {
               )
             }
             className="studio-btn text-emerald-300 border-emerald-500/30"
-            title="Quantize all notes cleanly onto the active Snap grid"
+            title={tr ? 'Tüm notaları seçili ızgaraya (Snap) tam oturt' : 'Quantize all notes cleanly onto the active Snap grid'}
           >
-            Quantize
+            {tr ? 'Hizala (Quantize)' : 'Quantize'}
           </button>
 
           <button
             onClick={() => humanizeMidi(track.id, clip?.id)}
             className="studio-btn text-amber-300 border-amber-500/30"
-            title="Add natural micro-timing & velocity variation"
+            title={tr ? 'Notalara doğal zamanlama ve şiddet varyasyonu ekle' : 'Add natural micro-timing & velocity variation'}
           >
-            <Sparkles className="w-3.5 h-3.5" /> Humanize
+            <Sparkles className="w-3.5 h-3.5" /> {tr ? 'Doğallaştır' : 'Humanize'}
           </button>
           <HelpTip topicId="humanize-and-chords" />
         </div>
@@ -232,17 +241,17 @@ export const PianoRoll: React.FC = () => {
             onChange={(e) => setChordProg(e.target.value)}
             className="studio-input w-28 font-mono text-[11px]"
             placeholder="vi,IV,I,V"
-            title="Roman numerals or chord names separated by commas"
+            title={tr ? 'Virgülle ayrılmış Roma rakamları veya akor adları' : 'Roman numerals or chord names separated by commas'}
           />
           <select
             value={chordVoicing}
             onChange={(e) => setChordVoicing(e.target.value as any)}
             className="studio-input py-0.5 text-[11px]"
           >
-            <option value="block">Block Chords</option>
-            <option value="arpeggio">Arpeggio</option>
-            <option value="strum">Guitar Strum</option>
-            <option value="pulse">Synth Pulse</option>
+            <option value="block">{tr ? 'Blok Akorlar' : 'Block Chords'}</option>
+            <option value="arpeggio">{tr ? 'Arpej' : 'Arpeggio'}</option>
+            <option value="strum">{tr ? 'Gitar Taraması' : 'Guitar Strum'}</option>
+            <option value="pulse">{tr ? 'Synth Nabız' : 'Synth Pulse'}</option>
           </select>
           <button
             onClick={() =>
@@ -255,12 +264,12 @@ export const PianoRoll: React.FC = () => {
             }
             className="studio-btn bg-violet-500/20 border-violet-500/40 text-violet-200 hover:bg-violet-500/30"
           >
-            <Wand2 className="w-3.5 h-3.5" /> Insert Chords
+            <Wand2 className="w-3.5 h-3.5" /> {tr ? 'Akor Ekle' : 'Insert Chords'}
           </button>
           <button
             onClick={() => ensureClipAndMutate(() => [], 'Cleared MIDI clip')}
             className="studio-btn hover:text-rose-400"
-            title="Clear all notes in clip"
+            title={tr ? 'Klipteki tüm notaları temizle' : 'Clear all notes in clip'}
           >
             <Trash2 className="w-3.5 h-3.5" />
           </button>
@@ -271,7 +280,7 @@ export const PianoRoll: React.FC = () => {
             value={pxPerBeat}
             onChange={(e) => setPxPerBeat(Number(e.target.value))}
             className="w-16"
-            title="Horizontal Zoom"
+            title={tr ? 'Yatay Yakınlaştırma' : 'Horizontal Zoom'}
           />
         </div>
       </div>
@@ -403,7 +412,7 @@ export const PianoRoll: React.FC = () => {
       {/* Bottom Velocity Lane */}
       <div className="h-14 virgo-panel border-t border-[var(--v-border)] flex shrink-0 overflow-hidden">
         <div className="w-14 shrink-0 border-r border-[#242c3e] flex items-center justify-center text-[9px] font-mono text-slate-500 uppercase">
-          Velocity
+          {tr ? 'Şiddet' : 'Velocity'}
         </div>
         <div className="flex-1 relative overflow-x-auto">
           <div className="relative h-full" style={{ width: gridWidth }}>

@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import { useDawStore } from '../store/useDawStore';
 import { Clip, Track } from '../types/daw';
+import { useI18n } from '../data/i18n';
 
 function formatTimecode(beat: number, bpm: number): string {
   const sec = Math.max(0, beat * (60 / Math.max(20, bpm)));
@@ -177,6 +178,8 @@ export const ArrangementView: React.FC = () => {
     duplicateSelectedClip: duplicateSelectedClipAction,
     deleteSelectedClip: deleteSelectedClipAction,
   } = useDawStore();
+  const { lang } = useI18n();
+  const tr = lang === 'tr';
 
   const audioFileInputRef = useRef<HTMLInputElement | null>(null);
   const [isFileDragging, setIsFileDragging] = useState(false);
@@ -627,65 +630,67 @@ export const ArrangementView: React.FC = () => {
           className="absolute inset-0 z-50 bg-emerald-950/75 backdrop-blur-xs border-2 border-dashed border-[var(--v-primary-green)] flex flex-col items-center justify-center gap-2 pointer-events-auto"
         >
           <Upload className="w-9 h-9 text-[var(--v-primary-green)] animate-bounce" />
-          <div className="text-sm font-semibold text-white">Drop Audio File Onto Timeline</div>
+          <div className="text-sm font-semibold text-white">
+            {tr ? 'Ses Dosyasını Zaman Çizelgesine Bırak' : 'Drop Audio File Onto Timeline'}
+          </div>
           <div className="text-xs text-emerald-200 font-mono">
-            MP3 · WAV · M4A (Phone Recordings) · OGG · FLAC
+            {tr ? 'MP3 · WAV · M4A (Telefon Kayıtları) · OGG · FLAC' : 'MP3 · WAV · M4A (Phone Recordings) · OGG · FLAC'}
           </div>
         </div>
       )}
 
       {/* Pro Arrangement Toolbar */}
-      <div className="h-10 virgo-panel border-b border-[var(--v-border)] px-3 flex items-center justify-between gap-2 shrink-0">
-        <div className="flex items-center gap-1.5">
+      <div className="h-10 virgo-panel border-b border-[var(--v-border)] px-3 flex items-center justify-between gap-2 shrink-0 overflow-x-auto">
+        <div className="flex items-center gap-1.5 shrink-0">
           <div className="flex items-center gap-1.5 mr-2">
             <AudioLines className="w-3.5 h-3.5 text-[var(--v-primary-yellow)]" />
             <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--v-primary-yellow)]">
-              Arrangement
+              {tr ? 'Düzenleme' : 'Arrangement'}
             </span>
           </div>
           <button onClick={() => addTrack('Synth Track', 'midi')} className="studio-btn">
             <Plus className="w-3 h-3 text-[var(--v-primary-green)]" /> Synth
           </button>
           <button onClick={() => addTrack('Acoustic SF2', 'sf2')} className="studio-btn">
-            <Music className="w-3 h-3 text-[var(--v-primary-yellow)]" /> Real Inst
+            <Music className="w-3 h-3 text-[var(--v-primary-yellow)]" /> {tr ? 'Gerçek Enstr.' : 'Real Inst'}
           </button>
           <button onClick={() => addTrack('Drums', 'drums')} className="studio-btn">
-            <Disc3 className="w-3 h-3 text-[var(--v-support-purple)]" /> Drums
+            <Disc3 className="w-3 h-3 text-[var(--v-support-purple)]" /> {tr ? 'Davul' : 'Drums'}
           </button>
           <button onClick={() => addTrack('Vocal Track', 'audio')} className="studio-btn">
-            <Mic className="w-3 h-3 text-[var(--v-support-pink)]" /> Vocal
+            <Mic className="w-3 h-3 text-[var(--v-support-pink)]" /> {tr ? 'Vokal' : 'Vocal'}
           </button>
           <button
             onClick={() => audioFileInputRef.current?.click()}
             className="studio-btn border-sky-400/50 text-sky-200"
-            title="Import MP3, WAV, M4A (phone recordings), OGG or FLAC onto timeline (or drag & drop files directly)"
+            title={tr ? 'MP3, WAV, M4A (telefon kayıtları), OGG veya FLAC dosyasını içe aktar' : 'Import MP3, WAV, M4A (phone recordings), OGG or FLAC onto timeline (or drag & drop files directly)'}
           >
-            <Upload className="w-3 h-3 text-sky-300" /> Import Audio
+            <Upload className="w-3 h-3 text-sky-300" /> {tr ? 'Ses İçe Aktar' : 'Import Audio'}
           </button>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             onClick={splitSelectedClip}
             disabled={!selectedClipId}
             className="studio-btn disabled:opacity-35"
-            title="Split Selected Clip at Playhead"
+            title={tr ? 'Seçili Klibi İmleçten Böl (Ctrl+B)' : 'Split Selected Clip at Playhead'}
           >
-            <Scissors className="w-3 h-3" /> Split
+            <Scissors className="w-3 h-3" /> {tr ? 'Böl' : 'Split'}
           </button>
           <button
             onClick={duplicateSelectedClip}
             disabled={!selectedClipId}
             className="studio-btn disabled:opacity-35"
-            title="Duplicate Selected Clip"
+            title={tr ? 'Seçili Klibi Çoğalt (Ctrl+D)' : 'Duplicate Selected Clip'}
           >
-            <Copy className="w-3 h-3" /> Dup
+            <Copy className="w-3 h-3" /> {tr ? 'Çoğalt' : 'Dup'}
           </button>
           <button
             onClick={deleteSelectedClip}
             disabled={!selectedClipId}
             className="studio-btn disabled:opacity-35 hover:text-rose-400"
-            title="Delete Selected Clip"
+            title={tr ? 'Seçili Klibi Sil' : 'Delete Selected Clip'}
           >
             <Trash2 className="w-3 h-3" />
           </button>
@@ -693,20 +698,20 @@ export const ArrangementView: React.FC = () => {
           <div className="h-4 w-px bg-[var(--v-border)] mx-1" />
 
           {/* Grid Snap Selector */}
-          <span className="text-[10px] text-[var(--v-muted)] font-mono">Snap:</span>
+          <span className="text-[10px] text-[var(--v-muted)] font-mono">{tr ? 'Izgara:' : 'Snap:'}</span>
           <select
             value={snapDiv}
             onChange={(e) => setSnapDiv(Number(e.target.value))}
             className="studio-input py-0.5 px-1.5 text-[10px] font-mono"
-            title="Timeline Grid Snap Resolution"
+            title={tr ? 'Zaman Çizelgesi Izgara Hassasiyeti' : 'Timeline Grid Snap Resolution'}
           >
             <option value={4}>1/16</option>
             <option value={2}>1/8</option>
-            <option value={1}>Beat</option>
-            <option value={0}>Free</option>
+            <option value={1}>{tr ? 'Vuruş' : 'Beat'}</option>
+            <option value={0}>{tr ? 'Serbest' : 'Free'}</option>
           </select>
 
-          <span className="text-[10px] text-[var(--v-muted)] font-mono ml-1">Loop:</span>
+          <span className="text-[10px] text-[var(--v-muted)] font-mono ml-1">{tr ? 'Döngü:' : 'Loop:'}</span>
           <input
             type="number"
             min={1}
@@ -717,7 +722,7 @@ export const ArrangementView: React.FC = () => {
               updateTransport({ loop_end_beat: bars * beatsPerBar });
             }}
             className="studio-input w-12 text-center font-mono text-[11px]"
-            title="Loop Length in Bars"
+            title={tr ? 'Ölçü Cinsinden Döngü Uzunluğu' : 'Loop Length in Bars'}
           />
 
           <div className="h-4 w-px bg-[var(--v-border)] mx-0.5" />
@@ -729,25 +734,25 @@ export const ArrangementView: React.FC = () => {
                 ? 'bg-[var(--v-primary-green)]/20 border-[var(--v-primary-green)]/70 text-[var(--v-primary-green)] shadow-[0_0_8px_rgba(74,222,128,0.2)]'
                 : 'bg-[var(--v-surface)] border-[var(--v-border)] text-slate-400 hover:text-slate-200'
             }`}
-            title={followPlayhead ? 'Follow Playhead: ON (click to disable auto-scroll)' : 'Follow Playhead: OFF (click to auto-scroll timeline during playback)'}
+            title={followPlayhead ? (tr ? 'İmleci Takip Et: AÇIK' : 'Follow Playhead: ON (click to disable auto-scroll)') : (tr ? 'İmleci Takip Et: KAPALI' : 'Follow Playhead: OFF (click to auto-scroll timeline during playback)')}
           >
-            <ArrowRightToLine className="w-3 h-3" /> Follow
+            <ArrowRightToLine className="w-3 h-3" /> {tr ? 'Takip' : 'Follow'}
           </button>
 
           <button
             onClick={() => setLaneHeight((h) => (h === 84 ? 106 : h === 106 ? 68 : 84))}
             className="studio-btn px-1.5 text-[10px] font-mono"
-            title="Cycle Track Lane Height"
+            title={tr ? 'Kanal Yüksekliğini Değiştir' : 'Cycle Track Lane Height'}
           >
-            {laneHeight === 106 ? 'Tall' : laneHeight === 68 ? 'Slim' : 'Med'}
+            {laneHeight === 106 ? (tr ? 'Büyük' : 'Tall') : laneHeight === 68 ? (tr ? 'İnce' : 'Slim') : (tr ? 'Orta' : 'Med')}
           </button>
-          <button onClick={fitToSong} className="studio-btn px-1.5" title="Fit Entire Song to View">
+          <button onClick={fitToSong} className="studio-btn px-1.5" title={tr ? 'Tüm Şarkıyı Ekrana Sığdır' : 'Fit Entire Song to View'}>
             <Maximize2 className="w-3 h-3" />
           </button>
-          <button onClick={() => setPxPerBeat((z) => Math.max(12, z - 5))} className="studio-btn px-1.5" title="Zoom Out">
+          <button onClick={() => setPxPerBeat((z) => Math.max(12, z - 5))} className="studio-btn px-1.5" title={tr ? 'Uzaklaştır' : 'Zoom Out'}>
             <ZoomOut className="w-3.5 h-3.5" />
           </button>
-          <button onClick={() => setPxPerBeat((z) => Math.min(84, z + 5))} className="studio-btn px-1.5" title="Zoom In">
+          <button onClick={() => setPxPerBeat((z) => Math.min(84, z + 5))} className="studio-btn px-1.5" title={tr ? 'Yakınlaştır' : 'Zoom In'}>
             <ZoomIn className="w-3.5 h-3.5" />
           </button>
           <button
@@ -757,9 +762,9 @@ export const ArrangementView: React.FC = () => {
                 ? 'bg-sky-500/20 border-sky-400/70 text-sky-200'
                 : 'bg-[var(--v-surface)] border-[var(--v-border)] text-slate-400 hover:text-slate-200'
             }`}
-            title="Toggle Right-Side Properties & Voice Changer Inspector"
+            title={tr ? 'Sağ Özellikler ve Ses Değiştirici Panelini Aç/Kapat' : 'Toggle Right-Side Properties & Voice Changer Inspector'}
           >
-            <PanelRight className="w-3 h-3" /> Props
+            <PanelRight className="w-3 h-3" /> {tr ? 'Özellikler' : 'Props'}
           </button>
         </div>
       </div>
@@ -767,11 +772,11 @@ export const ArrangementView: React.FC = () => {
       {/* Main Split: Fixed Pro Track Headers + Scrollable Studio Timeline */}
       <div ref={scrollContainerRef} className="flex-1 flex overflow-auto relative">
         {/* Track Header Column */}
-        <div className="w-[268px] shrink-0 virgo-panel border-r border-[var(--v-border)] sticky left-0 z-30 shadow-[4px_0_16px_rgba(0,0,0,0.35)]">
+        <div className="w-[268px] shrink-0 min-h-full h-max virgo-panel border-r border-[var(--v-border)] sticky left-0 z-30 shadow-[4px_0_16px_rgba(0,0,0,0.35)]">
           {/* Ruler Header Corner */}
-          <div className="h-10 border-b border-[var(--v-border)] px-3 flex items-center justify-between text-[10px] text-[var(--v-muted)] font-mono bg-[var(--v-surface)]/80">
+          <div className="h-10 border-b border-[var(--v-border)] px-3 flex items-center justify-between text-[10px] text-[var(--v-muted)] font-mono bg-[var(--v-surface)]/80 sticky top-0 z-30">
             <div className="flex items-center gap-2">
-              <span className="uppercase tracking-wider font-semibold text-slate-300">Tracks</span>
+              <span className="uppercase tracking-wider font-semibold text-slate-300">{tr ? 'Kanallar' : 'Tracks'}</span>
               <span className="px-1.5 py-0.5 rounded bg-[var(--v-elevated)] text-[var(--v-primary-yellow)] text-[9px]">
                 {project.tracks.length}
               </span>
@@ -947,17 +952,17 @@ export const ArrangementView: React.FC = () => {
 
                 {autoOpen && (
                   <div className="h-14 bg-[#0d111a] px-3 py-1.5 flex flex-col justify-center gap-1 border-t border-[#1e2638]">
-                    <div className="text-[9px] uppercase text-violet-400 font-mono tracking-wider">Automation</div>
+                    <div className="text-[9px] uppercase text-violet-400 font-mono tracking-wider">{tr ? 'Otomasyon' : 'Automation'}</div>
                     <select
                       value={autoTarget}
                       onChange={(e) => setAutoTarget(e.target.value as any)}
                       className="studio-input py-0.5 text-[10px]"
                     >
-                      <option value="volume">Volume</option>
+                      <option value="volume">{tr ? 'Ses Seviyesi' : 'Volume'}</option>
                       <option value="pan">Pan</option>
-                      <option value="filter_cutoff">Filter Cutoff</option>
-                      <option value="reverb_send">Reverb Send</option>
-                      <option value="delay_send">Delay Send</option>
+                      <option value="filter_cutoff">{tr ? 'Filtre Kesimi' : 'Filter Cutoff'}</option>
+                      <option value="reverb_send">{tr ? 'Reverb Gönder' : 'Reverb Send'}</option>
+                      <option value="delay_send">{tr ? 'Delay Gönder' : 'Delay Send'}</option>
                     </select>
                   </div>
                 )}
@@ -967,7 +972,7 @@ export const ArrangementView: React.FC = () => {
         </div>
 
         {/* Scrollable Studio Timeline Grid */}
-        <div ref={timelineRef} className="relative flex-1" style={{ minWidth: timelineWidth }}>
+        <div ref={timelineRef} className="relative flex-1 min-h-full h-max flex flex-col" style={{ minWidth: timelineWidth }}>
           {/* Two-Tier Interactive Ruler (Loop Brace + Bars/Beats/Timecode + Smooth Drag Scrub) */}
           <div
             onMouseDown={handleRulerMouseDown}
@@ -1052,7 +1057,7 @@ export const ArrangementView: React.FC = () => {
           </div>
 
           {/* Alternating Bar Background Bands (behind all track lanes) */}
-          <div className="relative" style={{ width: timelineWidth }}>
+          <div className="relative flex-1" style={{ width: timelineWidth }}>
             {/* Subtle alternating 2-bar shading for immediate visual musical phrasing */}
             <div className="absolute inset-0 pointer-events-none z-0">
               {Array.from({ length: totalBars }).map((_, barIdx) => (
@@ -1289,9 +1294,9 @@ export const ArrangementView: React.FC = () => {
             })}
           </div>
 
-          {/* Crisp Full-Height Vertical Playhead Laser */}
+          {/* Crisp Full-Height Vertical Playhead Laser (spans entire expanded Arrangement & all tracks) */}
           <div
-            className="absolute top-3.5 bottom-0 w-[2px] pointer-events-none z-25"
+            className="absolute top-3.5 bottom-0 w-[2px] pointer-events-none z-[25]"
             style={{
               left: currentBeat * pxPerBeat,
               background: 'linear-gradient(180deg, var(--v-primary-yellow) 0%, var(--v-primary-green) 100%)',
@@ -1319,7 +1324,7 @@ export const ArrangementView: React.FC = () => {
             }}
             className="w-full px-3 py-1.5 text-left hover:bg-white/10 flex items-center justify-between"
           >
-            <span className="flex items-center gap-2"><Sliders className="w-3.5 h-3.5 text-sky-300" /> Properties (Basic)</span>
+            <span className="flex items-center gap-2"><Sliders className="w-3.5 h-3.5 text-sky-300" /> {tr ? 'Özellikler (Temel)' : 'Properties (Basic)'}</span>
           </button>
 
           <button
@@ -1329,7 +1334,7 @@ export const ArrangementView: React.FC = () => {
             }}
             className="w-full px-3 py-1.5 text-left hover:bg-white/10 flex items-center justify-between"
           >
-            <span className="flex items-center gap-2"><Waves className="w-3.5 h-3.5 text-emerald-300" /> Reverb, Echo &amp; FX...</span>
+            <span className="flex items-center gap-2"><Waves className="w-3.5 h-3.5 text-emerald-300" /> {tr ? 'Reverb, Yankı & Efektler...' : 'Reverb, Echo & FX...'}</span>
           </button>
 
           <button
@@ -1339,7 +1344,7 @@ export const ArrangementView: React.FC = () => {
             }}
             className="w-full px-3 py-1.5 text-left hover:bg-white/10 flex items-center justify-between"
           >
-            <span className="flex items-center gap-2"><Wand2 className="w-3.5 h-3.5 text-fuchsia-300" /> Voice Changer...</span>
+            <span className="flex items-center gap-2"><Wand2 className="w-3.5 h-3.5 text-fuchsia-300" /> {tr ? 'Ses Değiştirici...' : 'Voice Changer...'}</span>
           </button>
 
           <button
@@ -1349,7 +1354,7 @@ export const ArrangementView: React.FC = () => {
             }}
             className="w-full px-3 py-1.5 text-left hover:bg-white/10 flex items-center justify-between"
           >
-            <span className="flex items-center gap-2"><Gauge className="w-3.5 h-3.5 text-amber-300" /> Speed &amp; Reverse...</span>
+            <span className="flex items-center gap-2"><Gauge className="w-3.5 h-3.5 text-amber-300" /> {tr ? 'Hız & Ters Çevir...' : 'Speed & Reverse...'}</span>
           </button>
 
           <div className="my-1 border-t border-[var(--v-border-soft)]" />
@@ -1361,7 +1366,7 @@ export const ArrangementView: React.FC = () => {
             }}
             className="w-full px-3 py-1.5 text-left hover:bg-white/10 flex items-center justify-between"
           >
-            <span className="flex items-center gap-2"><Scissors className="w-3.5 h-3.5" /> Split at Playhead</span>
+            <span className="flex items-center gap-2"><Scissors className="w-3.5 h-3.5" /> {tr ? 'İmleçten Böl' : 'Split at Playhead'}</span>
             <span className="text-[10px] font-mono text-slate-500">Ctrl+B</span>
           </button>
 
@@ -1372,7 +1377,7 @@ export const ArrangementView: React.FC = () => {
             }}
             className="w-full px-3 py-1.5 text-left hover:bg-white/10 flex items-center justify-between"
           >
-            <span className="flex items-center gap-2"><Copy className="w-3.5 h-3.5" /> Duplicate Clip</span>
+            <span className="flex items-center gap-2"><Copy className="w-3.5 h-3.5" /> {tr ? 'Klibi Çoğalt' : 'Duplicate Clip'}</span>
             <span className="text-[10px] font-mono text-slate-500">Ctrl+D</span>
           </button>
 
@@ -1383,7 +1388,7 @@ export const ArrangementView: React.FC = () => {
             }}
             className="w-full px-3 py-1.5 text-left hover:bg-white/10 flex items-center gap-2"
           >
-            <Edit3 className="w-3.5 h-3.5" /> Rename Clip
+            <Edit3 className="w-3.5 h-3.5" /> {tr ? 'Klibi Yeniden Adlandır' : 'Rename Clip'}
           </button>
 
           <button
@@ -1394,7 +1399,7 @@ export const ArrangementView: React.FC = () => {
             className="w-full px-3 py-1.5 text-left hover:bg-white/10 flex items-center gap-2"
           >
             {ctxClip.muted ? <Volume2 className="w-3.5 h-3.5 text-emerald-300" /> : <VolumeX className="w-3.5 h-3.5 text-amber-300" />}
-            {ctxClip.muted ? 'Unmute Clip' : 'Mute Clip'}
+            {ctxClip.muted ? (tr ? 'Klibin Sesini Aç' : 'Unmute Clip') : (tr ? 'Klibi Sustur' : 'Mute Clip')}
           </button>
 
           {ctxClip.type === 'audio' ? (
@@ -1405,7 +1410,7 @@ export const ArrangementView: React.FC = () => {
               }}
               className="w-full px-3 py-1.5 text-left hover:bg-white/10 flex items-center gap-2"
             >
-              <RotateCcw className="w-3.5 h-3.5 text-amber-300" /> {ctxClip.reversed ? 'Un-Reverse Audio' : 'Reverse Audio'}
+              <RotateCcw className="w-3.5 h-3.5 text-amber-300" /> {ctxClip.reversed ? (tr ? 'Ters Çevirmeyi Kaldır' : 'Un-Reverse Audio') : (tr ? 'Sesi Ters Çevir' : 'Reverse Audio')}
             </button>
           ) : (
             <button
@@ -1415,7 +1420,7 @@ export const ArrangementView: React.FC = () => {
               }}
               className="w-full px-3 py-1.5 text-left hover:bg-white/10 flex items-center gap-2 text-emerald-300"
             >
-              <Waves className="w-3.5 h-3.5" /> Bounce to Audio Waveform
+              <Waves className="w-3.5 h-3.5" /> {tr ? 'Ses Dalgasına Dönüştür' : 'Bounce to Audio Waveform'}
             </button>
           )}
 
@@ -1430,7 +1435,7 @@ export const ArrangementView: React.FC = () => {
                 }}
                 className="w-4 h-4 rounded-full border border-white/30 hover:scale-110 transition-transform"
                 style={{ backgroundColor: sw }}
-                title="Set Clip Color"
+                title={tr ? 'Klip Rengini Değiştir' : 'Set Clip Color'}
               />
             ))}
           </div>
@@ -1443,7 +1448,7 @@ export const ArrangementView: React.FC = () => {
             }}
             className="w-full px-3 py-1.5 text-left hover:bg-rose-500/20 text-rose-300 flex items-center justify-between"
           >
-            <span className="flex items-center gap-2"><Trash2 className="w-3.5 h-3.5" /> Delete Clip</span>
+            <span className="flex items-center gap-2"><Trash2 className="w-3.5 h-3.5" /> {tr ? 'Klibi Sil' : 'Delete Clip'}</span>
             <span className="text-[10px] font-mono text-rose-400/70">Del</span>
           </button>
         </div>
@@ -1459,7 +1464,7 @@ export const ArrangementView: React.FC = () => {
             onClick={(e) => e.stopPropagation()}
             className="virgo-panel border border-[var(--v-border)] rounded-lg w-full max-w-xs p-3.5 space-y-3 shadow-2xl"
           >
-            <div className="text-xs font-semibold text-white">Rename Clip</div>
+            <div className="text-xs font-semibold text-white">{tr ? 'Klibi Yeniden Adlandır' : 'Rename Clip'}</div>
             <input
               autoFocus
               type="text"
@@ -1476,7 +1481,7 @@ export const ArrangementView: React.FC = () => {
               className="studio-input w-full text-xs"
             />
             <div className="flex justify-end gap-2">
-              <button onClick={() => setRenamingClip(null)} className="studio-btn">Cancel</button>
+              <button onClick={() => setRenamingClip(null)} className="studio-btn">{tr ? 'İptal' : 'Cancel'}</button>
               <button
                 onClick={() => {
                   if (renamingClip.draft.trim()) {
@@ -1486,7 +1491,7 @@ export const ArrangementView: React.FC = () => {
                 }}
                 className="studio-btn bg-emerald-500/20 border-emerald-400/60 text-emerald-200"
               >
-                Save Name
+                {tr ? 'Kaydet' : 'Save Name'}
               </button>
             </div>
           </div>

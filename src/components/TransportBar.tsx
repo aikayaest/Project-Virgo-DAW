@@ -73,7 +73,8 @@ export const TransportBar: React.FC = () => {
     selectedTrackId,
     notify,
   } = useDawStore();
-  const { t } = useI18n();
+  const { lang, t } = useI18n();
+  const isTr = lang === 'tr';
 
   const [typingPianoOn, setTypingPianoOn] = useState(false);
   const [typingOctave, setTypingOctave] = useState(4);
@@ -161,7 +162,7 @@ export const TransportBar: React.FC = () => {
   if (!project) {
     return (
       <div className="h-14 virgo-header-bar flex items-center px-4 text-xs text-[var(--v-muted)]">
-        Connecting to Virgo DAW Audio Lab...
+        {isTr ? 'Virgo DAW Ses Motoruna bağlanılıyor...' : 'Connecting to Virgo DAW Audio Lab...'}
       </div>
     );
   }
@@ -193,13 +194,13 @@ export const TransportBar: React.FC = () => {
               </div>
               {uiMode === 'play' ? (
                 <div className="text-[10px] text-[var(--v-primary-green)] font-medium truncate max-w-[140px]">
-                  Play Mode · Sandbox
+                  {isTr ? 'Play Mode · Çalışma Alanı' : 'Play Mode · Sandbox'}
                 </div>
               ) : (
                 <button
                   onClick={() => setShowProjectModal(true)}
                   className="text-[10px] text-[var(--v-muted)] hover:text-white truncate max-w-[130px] xl:max-w-[158px] text-left block transition-colors"
-                  title="Click to rename session or edit session details"
+                  title={isTr ? 'Oturumu yeniden adlandır veya ayrıntıları düzenle' : 'Click to rename session or edit session details'}
                 >
                   {project.name} · <span className="text-[var(--v-primary-yellow)]">{project.genre}</span>
                 </button>
@@ -214,17 +215,17 @@ export const TransportBar: React.FC = () => {
                 ? 'bg-gradient-to-r from-[var(--v-primary-green)] to-[var(--v-primary-yellow)] text-black border-yellow-300 shadow-[0_0_12px_rgba(74,222,128,0.4)]'
                 : 'bg-[var(--v-surface)] border-[var(--v-primary-green)]/60 text-[var(--v-primary-yellow)] hover:bg-[var(--v-elevated)]'
             }`}
-            title={uiMode === 'play' ? 'Switch back to Pro Studio DAW' : 'Switch to Play Mode (Mini-DAW Sandbox)'}
+            title={uiMode === 'play' ? (isTr ? 'Pro Studio DAW görünümüne dön' : 'Switch back to Pro Studio DAW') : (isTr ? 'Play Mode (Mini-DAW) moduna geç' : 'Switch to Play Mode (Mini-DAW Sandbox)')}
           >
             {uiMode === 'play' ? (
               <>
                 <Sliders className="w-3.5 h-3.5" />
-                <span>Pro Studio</span>
+                <span>{t('pro_studio')}</span>
               </>
             ) : (
               <>
                 <Gamepad2 className="w-3.5 h-3.5 text-[var(--v-primary-green)]" />
-                <span>Play Mode</span>
+                <span>{t('play_mode')}</span>
               </>
             )}
           </button>
@@ -234,15 +235,15 @@ export const TransportBar: React.FC = () => {
               <button
                 onClick={() => setShowProjectModal(true)}
                 className="studio-btn shrink-0"
-                title="New or Open Project"
+                title={isTr ? 'Yeni veya Kayıtlı Proje Aç' : 'New or Open Project'}
               >
                 <FolderOpen className="w-3.5 h-3.5 text-[var(--v-primary-yellow)]" />
-                <span className="hidden 2xl:inline">Session</span>
+                <span className="hidden 2xl:inline">{t('session_btn')}</span>
               </button>
               <button
                 onClick={() => saveProject()}
                 className="studio-btn shrink-0"
-                title="Save Project (Ctrl+S)"
+                title={isTr ? 'Projeyi Kaydet (Ctrl+S)' : 'Save Project (Ctrl+S)'}
               >
                 <Save className="w-3.5 h-3.5 text-[var(--v-primary-green)]" />
               </button>
@@ -252,7 +253,7 @@ export const TransportBar: React.FC = () => {
                   onClick={() => undo()}
                   disabled={!canUndo}
                   className="studio-btn disabled:opacity-35 px-1.5"
-                  title="Undo (Ctrl+Z)"
+                  title={isTr ? 'Geri Al (Ctrl+Z)' : 'Undo (Ctrl+Z)'}
                 >
                   <Undo2 className="w-3.5 h-3.5" />
                 </button>
@@ -260,7 +261,7 @@ export const TransportBar: React.FC = () => {
                   onClick={() => redo()}
                   disabled={!canRedo}
                   className="studio-btn disabled:opacity-35 px-1.5"
-                  title="Redo (Ctrl+Y)"
+                  title={isTr ? 'İleri Al (Ctrl+Y)' : 'Redo (Ctrl+Y)'}
                 >
                   <Redo2 className="w-3.5 h-3.5" />
                 </button>
@@ -275,7 +276,7 @@ export const TransportBar: React.FC = () => {
             <span className="w-2 h-2 rounded-full bg-[var(--v-primary-green)] shadow-[0_0_8px_rgba(74,222,128,0.8)]" />
             <span className="font-semibold text-[var(--v-primary-yellow)]">PLAY MODE</span>
             <span className="text-[var(--v-muted)]">·</span>
-            <span className="text-slate-300">Mini-DAW Sandbox</span>
+            <span className="text-slate-300">{isTr ? 'Mini-DAW Çalışma Alanı' : 'Mini-DAW Sandbox'}</span>
           </div>
         ) : (
           <div className="flex items-center gap-1.5 xl:gap-2 shrink-0">
@@ -287,14 +288,14 @@ export const TransportBar: React.FC = () => {
                     ? 'bg-emerald-500/25 text-[var(--v-primary-green)] shadow-[0_0_10px_rgba(74,222,128,0.25)]'
                     : 'text-slate-200 hover:bg-[var(--v-elevated)]'
                 }`}
-                title="Play / Pause (Space)"
+                title={isTr ? 'Oynat / Duraklat (Space)' : 'Play / Pause (Space)'}
               >
                 {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
               </button>
               <button
                 onClick={() => stop()}
                 className="px-1.5 xl:px-2 py-1.5 rounded text-slate-300 hover:bg-[var(--v-elevated)]"
-                title="Stop"
+                title={isTr ? 'Durdur' : 'Stop'}
               >
                 <Square className="w-3.5 h-3.5" />
               </button>
@@ -305,7 +306,7 @@ export const TransportBar: React.FC = () => {
                     ? 'bg-rose-600 text-white animate-pulse'
                     : 'text-rose-400 hover:bg-rose-500/15'
                 }`}
-                title="Record Vocal Mic Synced to Timeline (R)"
+                title={isTr ? 'Mikrofondan Vokal Kaydet (R)' : 'Record Vocal Mic Synced to Timeline (R)'}
               >
                 <Circle className="w-3.5 h-3.5 fill-current" />
               </button>
@@ -316,7 +317,7 @@ export const TransportBar: React.FC = () => {
                     ? 'bg-yellow-400/20 text-[var(--v-primary-yellow)]'
                     : 'text-[var(--v-muted)] hover:bg-[var(--v-elevated)]'
                 }`}
-                title="Toggle Loop Region (L)"
+                title={t('loop_title')}
               >
                 <Repeat className="w-3.5 h-3.5" />
               </button>
@@ -327,7 +328,7 @@ export const TransportBar: React.FC = () => {
                     ? 'bg-pink-500/20 text-[var(--v-support-pink)]'
                     : 'text-[var(--v-muted)] hover:bg-[var(--v-elevated)]'
                 }`}
-                title="Toggle Metronome Click"
+                title={t('metronome_title')}
               >
                 <Timer className="w-3.5 h-3.5" />
               </button>
@@ -336,7 +337,7 @@ export const TransportBar: React.FC = () => {
             {/* Studio LCD Display */}
             <div data-tour="pro-lcd" className="virgo-bg border border-[var(--v-border)] rounded-md px-2 xl:px-3 py-1 flex items-center gap-2 xl:gap-3 font-mono text-xs">
               <div className="flex flex-col">
-                <span className="text-[9px] text-[var(--v-muted)] uppercase">Bar.Beat</span>
+                <span className="text-[9px] text-[var(--v-muted)] uppercase">{isTr ? 'Ölçü.Vuruş' : 'Bar.Beat'}</span>
                 <span className="text-[var(--v-primary-green)] font-semibold w-12 xl:w-14">
                   {countInBeats > 0 ? `IN ${Math.ceil(countInBeats)}` : formatBeatTime(currentBeat, tr.time_signature_num)}
                 </span>
@@ -378,7 +379,12 @@ export const TransportBar: React.FC = () => {
                   const next = !typingPianoOn;
                   setTypingPianoOn(next);
                   if (next) {
-                    notify(`Typing Piano ON (Z–M / Q–U, Oct C${typingOctave}, -/+ octave)`, 'ui');
+                    notify(
+                      isTr
+                        ? `Klavye Piyanosu AÇIK (Z–M / Q–U, Oktav C${typingOctave}, -/+ oktav)`
+                        : `Typing Piano ON (Z–M / Q–U, Oct C${typingOctave}, -/+ octave)`,
+                      'ui'
+                    );
                   }
                 }}
                 className={`px-1.5 xl:px-2 py-1 rounded text-[10px] font-semibold flex items-center gap-1 border transition-all ${
@@ -396,7 +402,7 @@ export const TransportBar: React.FC = () => {
 
               <div className="hidden md:flex flex-col">
                 <span className="text-[9px] text-[var(--v-muted)] uppercase inline-flex items-center">
-                  Time <HelpTip topicId="time-signature" />
+                  {isTr ? 'Ölçü' : 'Time'} <HelpTip topicId="time-signature" />
                 </span>
                 <select
                   value={`${tr.time_signature_num}/${tr.time_signature_den}`}
@@ -418,7 +424,7 @@ export const TransportBar: React.FC = () => {
 
               <div className="flex flex-col">
                 <span className="text-[9px] text-[var(--v-muted)] uppercase inline-flex items-center">
-                  Key / Scale <HelpTip topicId="key-and-scale" />
+                  {isTr ? 'Ton / Gam' : 'Key / Scale'} <HelpTip topicId="key-and-scale" />
                 </span>
                 <div className="flex items-center gap-1">
                   <select
@@ -449,15 +455,15 @@ export const TransportBar: React.FC = () => {
               <div className="h-6 w-px bg-[var(--v-border)] hidden lg:block" />
 
               <div className="hidden lg:flex flex-col">
-                <span className="text-[9px] text-[var(--v-muted)] uppercase">Count-In</span>
+                <span className="text-[9px] text-[var(--v-muted)] uppercase">{isTr ? 'Ön Sayım' : 'Count-In'}</span>
                 <select
                   value={tr.count_in_bars}
                   onChange={(e) => updateTransport({ count_in_bars: Number(e.target.value) })}
                   className="bg-transparent text-slate-300 focus:outline-none cursor-pointer"
                 >
-                  <option value={0} style={{ background: 'var(--v-panel)' }}>Off</option>
-                  <option value={1} style={{ background: 'var(--v-panel)' }}>1 Bar</option>
-                  <option value={2} style={{ background: 'var(--v-panel)' }}>2 Bars</option>
+                  <option value={0} style={{ background: 'var(--v-panel)' }}>{isTr ? 'Kapalı' : 'Off'}</option>
+                  <option value={1} style={{ background: 'var(--v-panel)' }}>{isTr ? '1 Ölçü' : '1 Bar'}</option>
+                  <option value={2} style={{ background: 'var(--v-panel)' }}>{isTr ? '2 Ölçü' : '2 Bars'}</option>
                 </select>
               </div>
             </div>
@@ -476,7 +482,7 @@ export const TransportBar: React.FC = () => {
               value={tr.master_volume}
               onChange={(e) => updateTransport({ master_volume: Number(e.target.value) })}
               className="w-12 xl:w-14 h-1.5"
-              title={`Master Volume (${Math.round(tr.master_volume * 100)}%)`}
+              title={`${isTr ? 'Ana Ses Seviyesi' : 'Master Volume'} (${Math.round(tr.master_volume * 100)}%)`}
             />
             {uiMode === 'pro' && (
               <>
@@ -516,29 +522,29 @@ export const TransportBar: React.FC = () => {
                     ? 'bg-emerald-500/15 border-emerald-400/50 text-[var(--v-primary-green)]'
                     : 'bg-rose-500/15 border-rose-500/40 text-rose-400'
                 }`}
-                title="Real-time WebSocket sync with Python Audio Lab & External MCP Agents"
+                title={isTr ? 'Python Ses Motoru ve MCP ile canlı bağlantı' : 'Real-time WebSocket sync with Python Audio Lab & External MCP Agents'}
               >
                 <Radio className={`w-3 h-3 ${wsConnected ? 'animate-pulse' : ''}`} />
-                <span className="hidden 2xl:inline">{wsConnected ? 'MCP LIVE' : 'OFFLINE'}</span>
+                <span className="hidden 2xl:inline">{wsConnected ? 'MCP LIVE' : (isTr ? 'ÇEVRİMDIŞI' : 'OFFLINE')}</span>
               </div>
 
               <button
                 onClick={() => setShowAnalyzerModal(true, 'doctor')}
                 className="studio-btn border-amber-400/50 text-amber-200"
-                title="Mix Doctor: Diagnose mix issues, apply one-click fixes, audition live, and undo with Ctrl+Z"
+                title={isTr ? 'Mix Doktoru: Miks sorunlarını bul ve tek tıkla düzelt' : 'Mix Doctor: Diagnose mix issues, apply one-click fixes, audition live, and undo with Ctrl+Z'}
               >
                 <Wand2 className="w-3.5 h-3.5 text-amber-300" />
-                <span className="hidden xl:inline">Mix Doctor</span>
+                <span className="hidden xl:inline">{isTr ? 'Mix Doktoru' : 'Mix Doctor'}</span>
               </button>
 
               <button
                 data-tour="pro-export"
                 onClick={() => setShowAnalyzerModal(true, 'export')}
                 className="studio-btn border-[var(--v-primary-green)]/50 text-[var(--v-primary-yellow)]"
-                title="Export Master, Stems & Raw DAW Project (.virgodaw / .dawproject / .mid)"
+                title={isTr ? 'Master, Kanallar (Stems) veya Ham DAW Projesi Dışa Aktar' : 'Export Master, Stems & Raw DAW Project (.virgodaw / .dawproject / .mid)'}
               >
                 <Download className="w-3.5 h-3.5 text-[var(--v-primary-green)]" />
-                <span className="hidden xl:inline">Export</span>
+                <span className="hidden xl:inline">{isTr ? 'Dışa Aktar' : 'Export'}</span>
               </button>
             </>
           )}
@@ -548,7 +554,7 @@ export const TransportBar: React.FC = () => {
               <button
                 onClick={() => setShowBrainDrawer(!showBrainDrawer)}
                 className={`studio-btn ${showBrainDrawer ? 'studio-btn-active' : 'border-[var(--v-support-purple)]/50'}`}
-                title="Parthenos Brain Musical Memory & Recipes"
+                title={isTr ? 'Parthenos Brain Müzikal Hafıza & Tarifler' : 'Parthenos Brain Musical Memory & Recipes'}
               >
                 <Brain className="w-3.5 h-3.5 text-[var(--v-support-pink)]" />
                 <span className="hidden 2xl:inline">Parthenos</span>
@@ -563,16 +569,16 @@ export const TransportBar: React.FC = () => {
                 setShowGuideModal(true);
               }}
               className="studio-btn border-[var(--v-accent-blue)]/50 text-slate-100"
-              title="Open Searchable Studio Guidebook & Interactive Walkthrough Tours"
+              title={isTr ? 'Aranabilir Başlangıç Rehberi & Etkileşimli Turlar' : 'Open Searchable Studio Guidebook & Interactive Walkthrough Tours'}
             >
               <BookOpen className="w-3.5 h-3.5 text-[var(--v-accent-blue)]" />
-              <span className="hidden xl:inline">Guide</span>
+              <span className="hidden xl:inline">{t('guidebook_btn')}</span>
             </button>
 
             <button
               onClick={() => setHelpTipsEnabled(!helpTipsEnabled)}
               className={`studio-btn px-1.5 ${helpTipsEnabled ? 'studio-btn-active' : 'opacity-65'}`}
-              title={helpTipsEnabled ? 'Hide ? hover explanations in studio' : 'Show ? hover explanations on studio controls'}
+              title={helpTipsEnabled ? (isTr ? '? yardım ipuçlarını gizle' : 'Hide ? hover explanations in studio') : (isTr ? '? yardım ipuçlarını göster' : 'Show ? hover explanations on studio controls')}
             >
               <HelpCircle className="w-3.5 h-3.5" />
             </button>

@@ -22,6 +22,7 @@ import { InspectorTab, useDawStore } from '../store/useDawStore';
 import { Clip, FXModule, FXType, VoiceChangerPresetMeta } from '../types/daw';
 import { BUILTIN_VOICE_CHANGER_PRESETS } from '../data/presetsFallback';
 import { InstrumentInspector } from './InstrumentInspector';
+import { useI18n } from '../data/i18n';
 
 const CLIP_SWATCHES = ['#38bdf8', '#a855f7', '#ec4899', '#f59e0b', '#22c55e', '#f43f5e', '#2dd4bf', '#eab308'];
 
@@ -122,6 +123,8 @@ export const ClipPropertiesInspector: React.FC = () => {
     canUndo,
     busyLabel,
   } = useDawStore();
+  const { lang } = useI18n();
+  const tr = lang === 'tr';
 
   const track = useMemo(
     () => project?.tracks.find((t) => t.id === selectedTrackId) || project?.tracks[0] || null,
@@ -357,11 +360,11 @@ export const ClipPropertiesInspector: React.FC = () => {
   };
 
   const tabs: Array<{ id: InspectorTab; label: string; icon: React.ReactNode }> = [
-    { id: 'basic', label: 'Basic', icon: <Sliders className="w-3 h-3" /> },
-    { id: 'fx', label: 'FX', icon: <Waves className="w-3 h-3" /> },
-    { id: 'voice_changer', label: 'Voice', icon: <Wand2 className="w-3 h-3" /> },
-    { id: 'speed', label: 'Speed', icon: <Gauge className="w-3 h-3" /> },
-    { id: 'instrument', label: 'Inst', icon: <Sparkles className="w-3 h-3" /> },
+    { id: 'basic', label: tr ? 'Temel' : 'Basic', icon: <Sliders className="w-3 h-3" /> },
+    { id: 'fx', label: tr ? 'Efekt' : 'FX', icon: <Waves className="w-3 h-3" /> },
+    { id: 'voice_changer', label: tr ? 'Ses' : 'Voice', icon: <Wand2 className="w-3 h-3" /> },
+    { id: 'speed', label: tr ? 'Hız' : 'Speed', icon: <Gauge className="w-3 h-3" /> },
+    { id: 'instrument', label: tr ? 'Enstr.' : 'Inst', icon: <Sparkles className="w-3 h-3" /> },
   ];
 
   const revMod = getFx('reverb');
@@ -381,10 +384,10 @@ export const ClipPropertiesInspector: React.FC = () => {
       <div className="px-3 py-2 border-b border-[var(--v-border)] flex items-center justify-between gap-2 shrink-0">
         <div className="min-w-0">
           <div className="text-[10px] uppercase tracking-wider text-[var(--v-primary-yellow)] font-mono">
-            Properties &amp; Effects
+            {tr ? 'Özellikler & Efektler' : 'Properties & Effects'}
           </div>
           <div className="text-xs font-semibold text-white truncate">
-            {clip ? `${clip.name}` : track?.name || 'No Selection'}
+            {clip ? `${clip.name}` : track?.name || (tr ? 'Seçim Yok' : 'No Selection')}
           </div>
         </div>
         <div className="flex items-center gap-1">

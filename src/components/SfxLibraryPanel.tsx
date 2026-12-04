@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { FolderOpen, Play, Plus, RefreshCw, Search, Sparkles, Upload, Volume2 } from 'lucide-react';
 import { useDawStore } from '../store/useDawStore';
 import { audioEngine } from '../audio/AudioEngine';
+import { useI18n } from '../data/i18n';
 
 export const SfxLibraryPanel: React.FC = () => {
   const {
@@ -12,6 +13,8 @@ export const SfxLibraryPanel: React.FC = () => {
     currentBeat,
     busyLabel,
   } = useDawStore();
+  const { lang } = useI18n();
+  const tr = lang === 'tr';
 
   const [category, setCategory] = useState<string>('All');
   const [uploadCat, setUploadCat] = useState<string>('Custom');
@@ -81,9 +84,9 @@ export const SfxLibraryPanel: React.FC = () => {
       <div className="h-10 virgo-panel border-b border-[var(--v-border)] px-3 flex items-center justify-between gap-2 shrink-0 text-xs">
         <div className="flex items-center gap-2">
           <Volume2 className="w-4 h-4 text-amber-300" />
-          <span className="font-semibold text-amber-200">Sound Effects (SFX) Library</span>
+          <span className="font-semibold text-amber-200">{tr ? 'Ses Efektleri (SFX) Kütüphanesi' : 'Sound Effects (SFX) Library'}</span>
           <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#141926] text-slate-300">
-            {sfxLibrary?.items.length ?? 0} files
+            {sfxLibrary?.items.length ?? 0} {tr ? 'dosya' : 'files'}
           </span>
         </div>
 
@@ -94,7 +97,7 @@ export const SfxLibraryPanel: React.FC = () => {
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search SFX..."
+              placeholder={tr ? 'SFX Ara...' : 'Search SFX...'}
               className="studio-input pl-6 py-0.5 text-[11px] w-40"
             />
           </div>
@@ -103,11 +106,11 @@ export const SfxLibraryPanel: React.FC = () => {
             value={uploadCat}
             onChange={(e) => setUploadCat(e.target.value)}
             className="studio-input py-0.5 text-[10.5px]"
-            title="Destination category when importing SFX files"
+            title={tr ? 'İçe aktarılan SFX dosyalarının ekleneceği klasör' : 'Destination category when importing SFX files'}
           >
             {(sfxLibrary?.categories || ['Foley', 'Impacts', 'Transitions', 'Ambience', 'UI_Glitch', 'Custom']).map((c) => (
               <option key={c} value={c}>
-                Folder: {c}
+                {tr ? 'Klasör:' : 'Folder:'} {c}
               </option>
             ))}
           </select>
@@ -117,7 +120,7 @@ export const SfxLibraryPanel: React.FC = () => {
             disabled={!!busyLabel}
             className="studio-btn border-amber-400/60 text-amber-200"
           >
-            <Upload className="w-3 h-3" /> Import SFX
+            <Upload className="w-3 h-3" /> {tr ? 'SFX İçe Aktar' : 'Import SFX'}
           </button>
 
           <button

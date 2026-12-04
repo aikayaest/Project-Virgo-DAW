@@ -3,10 +3,13 @@ import { Dices, RotateCcw } from 'lucide-react';
 import { useDawStore } from '../store/useDawStore';
 import { audioEngine } from '../audio/AudioEngine';
 import { HelpTip } from './HelpTip';
+import { useI18n } from '../data/i18n';
 
 export const StepSequencer: React.FC = () => {
   const { project, catalog, selectedTrackId, currentBeat, isPlaying, commitProject, setTrackInstrument } =
     useDawStore();
+  const { lang } = useI18n();
+  const tr = lang === 'tr';
   const [editMode, setEditMode] = useState<'toggle' | 'velocity' | 'probability'>('toggle');
 
   const track = useMemo(
@@ -20,7 +23,9 @@ export const StepSequencer: React.FC = () => {
   if (!project || !track || !track.step_sequencer) {
     return (
       <div className="p-6 text-xs text-slate-400">
-        Select or add a Drum track to open the 16/32/64-Step Sequencer.
+        {tr
+          ? '16/32/64 Adımlı Davul Sıralayıcısını açmak için bir Davul kanalı seçin veya ekleyin.'
+          : 'Select or add a Drum track to open the 16/32/64-Step Sequencer.'}
       </div>
     );
   }
@@ -152,21 +157,21 @@ export const StepSequencer: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-1.5">
-          <span className="text-[10px] text-slate-400">Click Mode:</span>
+          <span className="text-[10px] text-slate-400">{tr ? 'Tıklama Modu:' : 'Click Mode:'}</span>
           {(['toggle', 'velocity', 'probability'] as const).map((m) => (
             <button
               key={m}
               onClick={() => setEditMode(m)}
               className={`studio-btn capitalize ${editMode === m ? 'studio-btn-active' : ''}`}
             >
-              {m}
+              {tr ? (m === 'toggle' ? 'Aç/Kapat' : m === 'velocity' ? 'Şiddet' : 'Olasılık') : m}
             </button>
           ))}
           <button onClick={randomizeGroove} className="studio-btn text-emerald-300">
-            <Dices className="w-3.5 h-3.5" /> Groove
+            <Dices className="w-3.5 h-3.5" /> {tr ? 'Ritim Üret' : 'Groove'}
           </button>
           <button onClick={clearAll} className="studio-btn hover:text-rose-400">
-            <RotateCcw className="w-3.5 h-3.5" /> Clear
+            <RotateCcw className="w-3.5 h-3.5" /> {tr ? 'Temizle' : 'Clear'}
           </button>
         </div>
       </div>

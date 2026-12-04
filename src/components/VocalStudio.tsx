@@ -5,6 +5,7 @@ import { NOTE_NAMES, SCALE_LABELS } from '../audio/musicTheory';
 import { VocaloidPersonaMeta } from '../types/daw';
 import { BUILTIN_VOCALOID_PERSONAS } from '../data/presetsFallback';
 import { HelpTip } from './HelpTip';
+import { useI18n } from '../data/i18n';
 
 const MELODY_PRESETS: Record<string, { label: string; desc: string; degrees: number[] }> = {
   lullaby: { label: 'Gentle Lullaby', desc: 'Soft, chill falling melody', degrees: [4, 3, 2, 0, 2, 1, 0, 0] },
@@ -65,6 +66,8 @@ export const VocalStudio: React.FC = () => {
     generateElevenLabsTts,
     busyLabel,
   } = useDawStore();
+  const { lang } = useI18n();
+  const tr = lang === 'tr';
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [subTab, setSubTab] = useState<'vocaloid' | 'elevenlabs' | 'autotune' | 'chain' | 'voice_changer'>('vocaloid');
@@ -332,13 +335,13 @@ export const VocalStudio: React.FC = () => {
       {/* Vocal Header Bar */}
       <div className="h-9 virgo-panel border-b border-[var(--v-border)] px-3 flex items-center justify-between gap-2 shrink-0 text-xs">
         <div className="flex items-center gap-2">
-          <span className="font-semibold text-[var(--v-support-pink)]">Vocal Studio · {vocalTrack.name}</span>
+          <span className="font-semibold text-[var(--v-support-pink)]">{tr ? 'Vokal Stüdyo' : 'Vocal Studio'} · {vocalTrack.name}</span>
           <select
             value={clip?.id || ''}
             onChange={(e) => selectTrack(vocalTrack.id, e.target.value)}
             className="studio-input py-0.5 max-w-[180px]"
           >
-            {vocalTrack.clips.length === 0 && <option value="">No vocal clip yet</option>}
+            {vocalTrack.clips.length === 0 && <option value="">{tr ? 'Henüz vokal klibi yok' : 'No vocal clip yet'}</option>}
             {vocalTrack.clips.map((c) => (
               <option key={c.id} value={c.id}>
                 {c.name}
@@ -350,7 +353,7 @@ export const VocalStudio: React.FC = () => {
             onClick={() => toggleRecord()}
             className={`studio-btn ${isRecording ? 'bg-rose-600 text-white border-rose-400 animate-pulse' : 'text-rose-300'}`}
           >
-            <Mic className="w-3.5 h-3.5" /> {isRecording ? 'Stop Rec' : 'Record Mic'}
+            <Mic className="w-3.5 h-3.5" /> {isRecording ? (tr ? 'Kaydı Durdur' : 'Stop Rec') : (tr ? 'Mikrofon Kaydet' : 'Record Mic')}
           </button>
 
           <button
@@ -360,9 +363,9 @@ export const VocalStudio: React.FC = () => {
                 ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-200'
                 : 'text-slate-400 border-slate-700'
             }`}
-            title="Live Microphone Noise Suppression & Echo Cancellation during recording"
+            title={tr ? 'Kayıt sırasında canlı gürültü ve yankı engelleme' : 'Live Microphone Noise Suppression & Echo Cancellation during recording'}
           >
-            Noise Cancel: {micNoiseCancel ? 'ON' : 'OFF'}
+            {tr ? 'Gürültü Engelle:' : 'Noise Cancel:'} {micNoiseCancel ? (tr ? 'AÇIK' : 'ON') : (tr ? 'KAPALI' : 'OFF')}
           </button>
 
           <input
@@ -373,7 +376,7 @@ export const VocalStudio: React.FC = () => {
             className="hidden"
           />
           <button onClick={() => fileInputRef.current?.click()} className="studio-btn">
-            <Upload className="w-3.5 h-3.5" /> Import Vocal / TTS
+            <Upload className="w-3.5 h-3.5" /> {tr ? 'Vokal / TTS İçe Aktar' : 'Import Vocal / TTS'}
           </button>
         </div>
 
@@ -383,9 +386,9 @@ export const VocalStudio: React.FC = () => {
               <button
                 onClick={() => updateClipLocal({ use_processed: !clip.use_processed })}
                 className={`studio-btn font-mono ${clip.use_processed ? 'studio-btn-active' : 'text-amber-300'}`}
-                title="Non-destructive A/B comparison: raw original take is always preserved on disk"
+                title={tr ? 'Orijinal ham kayıtla işlenmiş sesi karşılaştır' : 'Non-destructive A/B comparison: raw original take is always preserved on disk'}
               >
-                {clip.use_processed ? 'A/B: PROCESSED' : 'A/B: RAW ORIGINAL'}
+                {clip.use_processed ? (tr ? 'A/B: İŞLENMİŞ' : 'A/B: PROCESSED') : (tr ? 'A/B: HAM ORİJİNAL' : 'A/B: RAW ORIGINAL')}
               </button>
               <button
                 onClick={() =>
@@ -397,7 +400,7 @@ export const VocalStudio: React.FC = () => {
                 }
                 className="studio-btn bg-sky-500/20 border-sky-400/50 text-sky-200 hover:bg-sky-500/30"
               >
-                <Sparkles className="w-3.5 h-3.5" /> Process Vocal Chain
+                <Sparkles className="w-3.5 h-3.5" /> {tr ? 'Vokal Zincirini İşle' : 'Process Vocal Chain'}
               </button>
             </>
           )}

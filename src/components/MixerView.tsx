@@ -3,6 +3,7 @@ import { ArrowDown, ArrowUp, Plus, Power, Trash2 } from 'lucide-react';
 import { useDawStore } from '../store/useDawStore';
 import { FXModule, FXType, Track } from '../types/daw';
 import { linearToDbString } from '../audio/musicTheory';
+import { useI18n } from '../data/i18n';
 
 const FX_TYPES: Array<{ type: FXType; label: string }> = [
   { type: 'eq', label: 'Parametric EQ' },
@@ -44,6 +45,8 @@ export const MixerView: React.FC = () => {
     addOrUpdateFX,
     commitProject,
   } = useDawStore();
+  const { lang } = useI18n();
+  const tr = lang === 'tr';
 
   const [expandedFxId, setExpandedFxId] = useState<string | null>(null);
   const [addMenuTrackId, setAddMenuTrackId] = useState<string | null>(null);
@@ -274,12 +277,12 @@ export const MixerView: React.FC = () => {
   const renderFXRack = (ownerId: string, fxList: FXModule[]) => (
     <div className="space-y-1">
       <div className="flex items-center justify-between text-[9px] uppercase text-slate-500 font-mono">
-        <span>Insert FX</span>
+        <span>{tr ? 'Kanal Efektleri' : 'Insert FX'}</span>
         <button
           onClick={() => setAddMenuTrackId(addMenuTrackId === ownerId ? null : ownerId)}
           className="text-sky-400 hover:text-sky-300 flex items-center gap-0.5"
         >
-          <Plus className="w-3 h-3" /> Add
+          <Plus className="w-3 h-3" /> {tr ? 'Ekle' : 'Add'}
         </button>
       </div>
 
@@ -357,7 +360,7 @@ export const MixerView: React.FC = () => {
           {/* Sends */}
           <div className="pt-1 border-t border-[#1f2738] space-y-1 text-[10px]">
             <div className="flex items-center justify-between gap-1">
-              <span className="text-slate-400">Rev Send</span>
+              <span className="text-slate-400">{tr ? 'Reverb Gönd.' : 'Rev Send'}</span>
               <input
                 type="range"
                 min={0}
@@ -369,7 +372,7 @@ export const MixerView: React.FC = () => {
               />
             </div>
             <div className="flex items-center justify-between gap-1">
-              <span className="text-slate-400">Del Send</span>
+              <span className="text-slate-400">{tr ? 'Delay Gönd.' : 'Del Send'}</span>
               <input
                 type="range"
                 min={0}

@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { BookmarkPlus, Brain, Check, Download, Search, X } from 'lucide-react';
 import { useDawStore } from '../store/useDawStore';
 import { VaultMemoryItem } from '../types/daw';
+import { useI18n } from '../data/i18n';
 
 export const BrainMemoryDrawer: React.FC = () => {
   const {
@@ -17,6 +18,8 @@ export const BrainMemoryDrawer: React.FC = () => {
     setTrackInstrument,
     notify,
   } = useDawStore();
+  const { lang } = useI18n();
+  const tr = lang === 'tr';
 
   const [query, setQuery] = useState('aether-daw');
   const [sessionSummary, setSessionSummary] = useState('');
@@ -48,7 +51,9 @@ export const BrainMemoryDrawer: React.FC = () => {
       <div className="px-3 py-2.5 border-b border-[var(--v-border)] flex items-center justify-between">
         <div className="flex items-center gap-2">
           <Brain className="w-4 h-4 text-[var(--v-support-pink)]" />
-          <span className="text-xs font-semibold text-white">Parthenos Brain · Virgo Musical Memory</span>
+          <span className="text-xs font-semibold text-white">
+            {tr ? 'Parthenos Brain · Müzikal Hafıza' : 'Parthenos Brain · Virgo Musical Memory'}
+          </span>
         </div>
         <button onClick={() => setShowBrainDrawer(false)} className="text-slate-400 hover:text-white">
           <X className="w-4 h-4" />
@@ -57,7 +62,9 @@ export const BrainMemoryDrawer: React.FC = () => {
 
       {/* Quick Save Actions */}
       <div className="p-3 border-b border-[#222a3d] space-y-2 bg-[#0d1018]">
-        <div className="text-[10px] font-mono uppercase text-slate-400">Save to Parthenos Vault (Public Non-Private Only)</div>
+        <div className="text-[10px] font-mono uppercase text-slate-400">
+          {tr ? 'Parthenos Kasasına Kaydet (Sadece Genel Notlar)' : 'Save to Parthenos Vault (Public Non-Private Only)'}
+        </div>
         <div className="grid grid-cols-2 gap-1.5">
           <button
             onClick={() =>
@@ -71,7 +78,7 @@ export const BrainMemoryDrawer: React.FC = () => {
             }
             className="studio-btn justify-center text-violet-200 border-violet-500/40"
           >
-            <BookmarkPlus className="w-3.5 h-3.5" /> Save Song Hub
+            <BookmarkPlus className="w-3.5 h-3.5" /> {tr ? 'Şarkıyı Kaydet' : 'Save Song Hub'}
           </button>
           <button
             disabled={!selectedTrack}
@@ -87,7 +94,7 @@ export const BrainMemoryDrawer: React.FC = () => {
             }
             className="studio-btn justify-center text-sky-200 border-sky-500/40"
           >
-            <BookmarkPlus className="w-3.5 h-3.5" /> Save Track Recipe
+            <BookmarkPlus className="w-3.5 h-3.5" /> {tr ? 'Kanal Tarifini Kaydet' : 'Save Track Recipe'}
           </button>
         </div>
 
@@ -96,7 +103,7 @@ export const BrainMemoryDrawer: React.FC = () => {
           <input
             value={sessionSummary}
             onChange={(e) => setSessionSummary(e.target.value)}
-            placeholder="Log session receipt to Brain..."
+            placeholder={tr ? 'Oturum özetini Parthenos\'a kaydet...' : 'Log session receipt to Brain...'}
             className="studio-input flex-1"
           />
           <button
