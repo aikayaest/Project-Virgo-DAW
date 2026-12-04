@@ -924,6 +924,61 @@ fn compile_track_audio_clips(
     clips
 }
 
+/// Expand any non-destructive Compound Clips in `project` into concrete per-track clips so
+/// single-track and cross-track Compound Clips play seamlessly through each child's original track DSP.
+fn expand_compound_clips_for_render(project: &ProjectState) -> ProjectState {
+    let has_any_compound = project
+        .tracks
+        .iter()
+        .any(|t| t.clips.iter().any(|c| c.is_compound && !c.compound_children.is_empty()));
+    if !has_any_compound {
+        return project.clone();
+    }
+    let mut expanded = project.clone();
+    let track_idx_by_id: HashMap<String, usize> = expanded
+        .tracks
+        .iter()
+        .enumerate()
+        .map(|(i, t)| (t.id.clone(), i))
+        .collect();
+    let mut additions: Vec<(usize, Clip)> = Vec::new();
+    for (ti, trk) in expanded.tracks.iter_mut().enumerate() {
+        let mut kept = Vec::with_capacity(trk.clips.len());
+        for c in std::mem::take(&mut trk.clips) {
+            if c.is_compound && !c.compound_children.is_empty() {
+                if c.muted {
+                    continue;
+                }
+                let parent_end = c.start_beat + c.duration_beats.max(0.0);
+                for ch in &c.compound_children {
+                    if ch.clip.muted {
+                        continue;
+                    }
+                    let mut child = ch.clip.clone();
+                    child.start_beat = (c.start_beat + child.start_beat).max(0.0);
+                    let remaining = (parent_end - child.start_beat).max(0.0);
+                    if remaining <= 0.01 {
+                        continue;
+                    }
+                    child.duration_beats = child.duration_beats.min(remaining);
+                    child.gain = (child.gain * c.gain).clamp(0.0, 2.0);
+                    let dest_idx = track_idx_by_id.get(&ch.track_id).copied().unwrap_or(ti);
+                    additions.push((dest_idx, child));
+                }
+            } else {
+                kept.push(c);
+            }
+        }
+        trk.clips = kept;
+    }
+    for (dest_idx, child) in additions {
+        if let Some(t) = expanded.tracks.get_mut(dest_idx) {
+            t.clips.push(child);
+        }
+    }
+    expanded
+}
+
 impl GraphRenderer {
     /// Compile a full [`ProjectState`] into an allocation-free real-time / offline audio graph.
     pub fn compile(
@@ -971,6 +1026,8 @@ impl GraphRenderer {
         plugin_host: Option<Arc<dyn PluginSlotProcessor>>,
         realtime_plugins: bool,
     ) -> Self {
+        let expanded_proj = expand_compound_clips_for_render(project);
+        let project = &expanded_proj;
         let sr = sample_rate.clamp(16_000, 192_000);
         let tempo_map = CompiledTempoMap::from_transport(&project.transport);
         let bpm = tempo_map.bpm_at_beat(0.0);

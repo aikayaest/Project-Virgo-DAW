@@ -301,6 +301,30 @@ export const StudioDockShell: React.FC = () => {
     const z = docks[zone];
     const isDropPrimary = hoveredDrop && hoveredDrop.zone === zone;
 
+    // Auto-hide completely when empty — and reveal a glowing drop-preview strip when dragging a panel!
+    if (z.panels.length === 0) {
+      if (!isDraggingPanel) return null;
+      return (
+        <div
+          data-panel-drop={`${zone}-primary`}
+          className={`w-12 ${
+            zone === 'left' ? 'border-r' : 'border-l'
+          } border-2 border-dashed flex flex-col items-center justify-center gap-1 px-1 text-center select-none shrink-0 virgo-drop-zone ${
+            isDropPrimary
+              ? 'virgo-drop-active text-[var(--v-primary-green)]'
+              : 'border-[var(--v-primary-green)]/45 bg-[var(--v-primary-green)]/[0.06] text-[var(--v-muted)]'
+          }`}
+        >
+          <span
+            className="text-[9px] font-mono uppercase tracking-wider font-semibold"
+            style={{ writingMode: 'vertical-rl' }}
+          >
+            {zone === 'left' ? 'Open Left Dock' : 'Open Right Dock'}
+          </span>
+        </div>
+      );
+    }
+
     return (
       <div
         data-panel-drop={`${zone}-primary`}

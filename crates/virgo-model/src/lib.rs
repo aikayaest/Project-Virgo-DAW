@@ -1052,6 +1052,18 @@ pub fn evaluate_automation_curve(t: f64, curve: f64) -> f64 {
     }
 }
 
+/// One child clip nested inside a reversible Compound Clip.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CompoundChildClip {
+    /// Original track id where this clip lived (used both for cross-track playback routing and lossless Unpack).
+    pub track_id: String,
+    /// Original track name at pack time (display cue inside the Compound Clip editor).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub track_name: String,
+    /// Child clip whose `start_beat` is relative to the parent Compound Clip's `start_beat`.
+    pub clip: Clip,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Clip {
@@ -1089,6 +1101,15 @@ pub struct Clip {
     pub vocaloid_lyrics: Option<String>,
     pub vocaloid_backend: String,
     pub voicebank: Option<String>,
+    /// Optional clip-group identifier so grouped clips move & edit together without flattening.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clip_group_id: Option<String>,
+    /// True when this clip acts as a non-destructive Compound Clip container wrapping [`Self::compound_children`].
+    #[serde(default)]
+    pub is_compound: bool,
+    /// Nested child clips inside a Compound Clip (their `start_beat` is relative to this clip's `start_beat`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub compound_children: Vec<CompoundChildClip>,
     /// Multi-take audio lanes for non-destructive vocal/instrument comping.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub takes: Vec<TakeLane>,
@@ -1128,6 +1149,9 @@ impl Default for Clip {
             vocaloid_lyrics: None,
             vocaloid_backend: "diffsinger_onnx".to_string(),
             voicebank: None,
+            clip_group_id: None,
+            is_compound: false,
+            compound_children: Vec::new(),
             takes: Vec::new(),
             comp_regions: Vec::new(),
         }

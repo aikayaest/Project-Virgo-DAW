@@ -3,7 +3,6 @@ import { ArrowDown, ArrowUp, GripVertical, Plus, Power, Trash2 } from 'lucide-re
 import { useShallow } from 'zustand/react/shallow';
 import { useDawStore } from '../store/useDawStore';
 import { usePlaybackStore } from '../store/usePlaybackStore';
-import { useDragStore } from '../store/useDragStore';
 import { FXModule, FXType, Track } from '../types/daw';
 import { linearToDbString } from '../audio/musicTheory';
 import { useI18n } from '../data/i18n';
@@ -67,6 +66,7 @@ export const MixerView: React.FC = () => {
   const [addMenuTrackId, setAddMenuTrackId] = useState<string | null>(null);
   const [dragFxKey, setDragFxKey] = useState<string | null>(null);
   const [dropFxKey, setDropFxKey] = useState<string | null>(null);
+  const [fxDragDy, setFxDragDy] = useState<number>(0);
   const { openAutomateMenu, automateMenuPortal } = useAutomateParamMenu();
 
   if (!project) return null;
@@ -95,41 +95,35 @@ export const MixerView: React.FC = () => {
     const myKey = `${ownerId}:${mod.id}`;
 
     const onMove = (me: MouseEvent) => {
-      if (!active && Math.abs(me.clientY - startY) < 4) return;
-      const under = document.elementFromPoint(me.clientX, me.clientY) as HTMLElement | null;
-      const slotEl = under?.closest(`[data-fx-owner="${ownerId}"]`) as HTMLElement | null;
-      const slotIdxStr = slotEl?.getAttribute('data-fx-idx');
-      const slotId = slotEl?.getAttribute('data-fx-id');
-      if (slotIdxStr !== null && slotIdxStr !== undefined) {
-        targetIdx = Number(slotIdxStr);
-      }
-      setDropFxKey(slotId && slotId !== mod.id ? `${ownerId}:${slotId}` : null);
-      const hint = slotId && slotId !== mod.id ? `Move to FX Slot #${targetIdx + 1}` : 'Drag up/down to reorder FX chain';
-
+      const dy = me.clientY - startY;
+      if (!active && Math.abs(dy) < 4) return;
       if (!active) {
         active = true;
         setDragFxKey(myKey);
-        useDragStore.getState().startDrag({
-          payload: { kind: 'fx_module', ownerId, fxId: mod.id, fxType: mod.type, index: idx },
-          title: mod.type.toUpperCase(),
-          subtitle: 'Insert FX Slot',
-          badge: `#${idx + 1}`,
-          accent: '#38bdf8',
-          x: me.clientX,
-          y: me.clientY,
-          hint,
-          validDrop: Boolean(slotId && slotId !== mod.id),
-        });
-      } else {
-        useDragStore.getState().moveDrag(me.clientX, me.clientY, hint, Boolean(slotId && slotId !== mod.id));
+        document.body.classList.add('virgo-dragging');
       }
+      setFxDragDy(dy);
+      const stack = document.elementsFromPoint(me.clientX, me.clientY) as HTMLElement[];
+      let foundDrop: string | null = null;
+      for (const el of stack) {
+        const slotEl = el.closest(`[data-fx-owner="${ownerId}"]`) as HTMLElement | null;
+        const slotId = slotEl?.getAttribute('data-fx-id');
+        if (slotEl && slotId && slotId !== mod.id) {
+          const slotIdxStr = slotEl.getAttribute('data-fx-idx');
+          if (slotIdxStr !== null) targetIdx = Number(slotIdxStr);
+          foundDrop = `${ownerId}:${slotId}`;
+          break;
+        }
+      }
+      setDropFxKey(foundDrop);
     };
     const onUp = () => {
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
+      document.body.classList.remove('virgo-dragging');
       setDragFxKey(null);
+      setFxDragDy(0);
       setDropFxKey(null);
-      useDragStore.getState().endDrag();
       if (active && targetIdx !== idx) {
         moveFxIndex(ownerId, idx, targetIdx);
       }
@@ -430,43 +424,67 @@ export const MixerView: React.FC = () => {
             data-fx-owner={ownerId}
             data-fx-id={mod.id}
             data-fx-idx={idx}
-            className={`bg-[#161b28] border rounded p-1 transition-all ${
+            style={
+              isDraggingThis
+                ? { transform: `translateY(${fxDragDy}px)`, zIndex: 30, position: 'relative' }
+                : undefined
+            }
+            className={`bg-[#161b28] border rounded p-1 ${
+              isDraggingThis
+                ? 'ring-2 ring-sky-400 shadow-2xl border-sky-400'
+                : 'transition-colors'
+            } ${
               isDropTarget
                 ? 'border-t-2 border-t-sky-400 border-sky-400/60 shadow-[inset_0_2px_0_0_#38bdf8]'
                 : 'border-[#263047]'
-            } ${isDraggingThis ? 'opacity-40 scale-[0.98]' : ''}`}
+            }`}
           >
             <div className="flex items-center justify-between gap-1">
               <span
                 onMouseDown={(e) => startFxDrag(e, ownerId, mod, idx)}
                 className="cursor-grab active:cursor-grabbing text-slate-500 hover:text-sky-300 shrink-0"
-                data-vtip-title="Drag to Reorder FX"
-                data-vtip-desc="Grab and drag vertically to change signal processing order."
+                data-vtip-title="Reorder FX Slot"
+                data-vtip-desc="Grab and drag this FX unit directly up or down in the signal chain."
               >
                 <GripVertical className="w-3 h-3" />
               </span>
               <button
                 onClick={() => addOrUpdateFX(ownerId, mod.type, undefined, !mod.enabled, mod.id, false)}
                 className={`p-0.5 rounded ${mod.enabled ? 'text-emerald-400' : 'text-slate-600'}`}
-                title="Toggle FX Bypass"
+                data-vtip-title={mod.enabled ? `Bypass ${mod.type.toUpperCase()}` : `Enable ${mod.type.toUpperCase()}`}
+                data-vtip-desc="Toggle this insert effect on or off in the channel chain."
               >
                 <Power className="w-3 h-3" />
               </button>
               <button
                 onClick={() => setExpandedFxId(expandedFxId === mod.id ? null : mod.id)}
                 className="flex-1 text-left text-[10px] font-medium uppercase truncate text-slate-200 hover:text-sky-300"
+                data-vtip-title={`Edit ${mod.type.toUpperCase()}`}
+                data-vtip-desc="Expand or collapse inline knobs and curves for this effect."
               >
                 {mod.type}
               </button>
-              <button onClick={() => reorderFX(ownerId, idx, -1)} className="text-slate-500 hover:text-white">
+              <button
+                onClick={() => reorderFX(ownerId, idx, -1)}
+                className="text-slate-500 hover:text-white"
+                data-vtip-title="Move FX Earlier"
+                data-vtip-desc="Move this effect one slot earlier in the signal chain."
+              >
                 <ArrowUp className="w-2.5 h-2.5" />
               </button>
-              <button onClick={() => reorderFX(ownerId, idx, 1)} className="text-slate-500 hover:text-white">
+              <button
+                onClick={() => reorderFX(ownerId, idx, 1)}
+                className="text-slate-500 hover:text-white"
+                data-vtip-title="Move FX Later"
+                data-vtip-desc="Move this effect one slot later in the signal chain."
+              >
                 <ArrowDown className="w-2.5 h-2.5" />
               </button>
               <button
                 onClick={() => addOrUpdateFX(ownerId, mod.type, undefined, false, mod.id, true)}
                 className="text-slate-500 hover:text-rose-400"
+                data-vtip-title={`Remove ${mod.type.toUpperCase()}`}
+                data-vtip-desc="Delete this effect from the track rack."
               >
                 <Trash2 className="w-2.5 h-2.5" />
               </button>
@@ -583,6 +601,9 @@ export const MixerView: React.FC = () => {
               className={`flex-1 py-0.5 rounded text-[10px] font-bold ${
                 track.mute ? 'bg-amber-500 text-black' : 'bg-[#1c2334] text-slate-400'
               }`}
+              data-vtip-title={track.mute ? 'Unmute Channel' : 'Mute Channel'}
+              data-vtip-key="M"
+              data-vtip-desc="Silence or restore this channel in the master mix."
             >
               M
             </button>
@@ -591,6 +612,9 @@ export const MixerView: React.FC = () => {
               className={`flex-1 py-0.5 rounded text-[10px] font-bold ${
                 track.solo ? 'bg-sky-400 text-black' : 'bg-[#1c2334] text-slate-400'
               }`}
+              data-vtip-title={track.solo ? 'Unsolo Channel' : 'Solo Channel'}
+              data-vtip-key="S"
+              data-vtip-desc="Isolate this channel so only soloed channels play."
             >
               S
             </button>
@@ -599,6 +623,8 @@ export const MixerView: React.FC = () => {
               className={`flex-1 py-0.5 rounded text-[10px] font-bold ${
                 track.armed ? 'bg-rose-500 text-white' : 'bg-[#1c2334] text-slate-400'
               }`}
+              data-vtip-title={track.armed ? 'Disarm Channel' : 'Record Arm'}
+              data-vtip-desc="Arm this track to capture live audio or MIDI recording."
             >
               R
             </button>

@@ -15,7 +15,6 @@ import {
 import { useShallow } from 'zustand/react/shallow';
 import { useDawStore } from '../store/useDawStore';
 import { usePlaybackStore } from '../store/usePlaybackStore';
-import { useDragStore } from '../store/useDragStore';
 import { audioEngine } from '../audio/AudioEngine';
 import { isBlackKey, isPitchInScale, isRootPitch, midiToNoteName } from '../audio/musicTheory';
 import { Clip, MidiCcEvent, MidiNote, ProjectState } from '../types/daw';
@@ -85,6 +84,7 @@ export const PianoRoll: React.FC = () => {
   const [foldMode, setFoldMode] = useState<FoldMode>('all');
   const [bottomLane, setBottomLane] = useState<BottomLaneMode>('velocity');
   const [selectedNoteIds, setSelectedNoteIds] = useState<Set<string>>(() => new Set());
+  const [noteDragBadge, setNoteDragBadge] = useState<string | null>(null);
   const [marquee, setMarquee] = useState<MarqueeRect | null>(null);
   const [lastNoteDuration, setLastNoteDuration] = useState(1);
   const [pxPerBeat, setPxPerBeat] = useState(56);
@@ -639,8 +639,9 @@ export const PianoRoll: React.FC = () => {
     }
     if (e.button !== 0) return;
 
-    // Shift+Click toggles selection
-    if (e.shiftKey) {
+    // Shift+Click toggles selection cleanly without browser text highlight
+    if (e.shiftKey || e.ctrlKey || e.metaKey) {
+      e.preventDefault();
       setSelectedNoteIds((prev) => {
         const next = new Set(prev);
         if (next.has(note.id)) next.delete(note.id);
@@ -707,26 +708,12 @@ export const PianoRoll: React.FC = () => {
 
       const barNum = Math.floor((anchorOrig.start_beat + dBeats) / beatsPerBar) + 1;
       const beatFrac = ((anchorOrig.start_beat + dBeats) % beatsPerBar + 1).toFixed(2).replace(/\.00$/, '');
-      const dragLabel =
+      setNoteDragBadge(
         activeGroup.size > 1
-          ? `${activeGroup.size} MIDI Notes`
-          : `${midiToNoteName(anchorNextPitch)} · Vel ${note.velocity}`;
-      const dragHint = `Pitch ${midiToNoteName(anchorNextPitch)} · Bar ${barNum}.${beatFrac}`;
-      if (!wasMoved) {
-        useDragStore.getState().startDrag({
-          payload: { kind: 'note', label: dragLabel, count: activeGroup.size, color: track.color },
-          title: dragLabel,
-          subtitle: track.name,
-          badge: 'MIDI',
-          accent: track.color,
-          x: me.clientX,
-          y: me.clientY,
-          hint: dragHint,
-          validDrop: true,
-        });
-      } else {
-        useDragStore.getState().moveDrag(me.clientX, me.clientY, dragHint, true);
-      }
+          ? `${activeGroup.size} notes · ${midiToNoteName(anchorNextPitch)} · Bar ${barNum}.${beatFrac}`
+          : `${midiToNoteName(anchorNextPitch)} · Bar ${barNum}.${beatFrac}`
+      );
+      if (!wasMoved) document.body.classList.add('virgo-dragging');
 
       const latest = useDawStore.getState().project;
       if (!latest) return;
@@ -752,7 +739,8 @@ export const PianoRoll: React.FC = () => {
     const onUp = () => {
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
-      useDragStore.getState().endDrag();
+      document.body.classList.remove('virgo-dragging');
+      setNoteDragBadge(null);
       if (moved) {
         const latest = useDawStore.getState().project;
         if (latest) {
@@ -947,6 +935,11 @@ export const PianoRoll: React.FC = () => {
               {selectedNoteIds.size} {tr ? 'seçili' : 'sel'}
             </span>
           )}
+          {noteDragBadge && (
+            <span className="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-400/50 text-amber-200 text-[10px] font-mono font-semibold">
+              {noteDragBadge}
+            </span>
+          )}
 
           <label className="text-[11px] text-slate-400 inline-flex items-center">
             {tr ? 'Izgara' : 'Snap'} <HelpTip topicId="piano-roll-snap" />:
@@ -984,6 +977,8 @@ export const PianoRoll: React.FC = () => {
           <button
             onClick={() => setScaleHighlight((v) => !v)}
             className={`studio-btn ${scaleHighlight ? 'studio-btn-active' : ''}`}
+            data-vtip-title="Scale Highlight"
+            data-vtip-desc={`Highlight notes belonging to ${project.transport.key} ${project.transport.scale} directly on the Piano Roll grid.`}
           >
             {project.transport.key} {project.transport.scale}
           </button>
@@ -991,7 +986,8 @@ export const PianoRoll: React.FC = () => {
           <button
             onClick={() => setShowGhostNotes((v) => !v)}
             className={`studio-btn ${showGhostNotes ? 'studio-btn-active' : ''}`}
-            title={tr ? 'Diğer MIDI kanallarındaki hayalet notaları arka planda göster' : 'Show dimmed Ghost Notes from other MIDI tracks'}
+            data-vtip-title="Ghost Notes"
+            data-vtip-desc={tr ? 'Diğer MIDI kanallarındaki notaları arka planda soluk göster.' : 'Show dimmed reference notes from other MIDI tracks in the background.'}
           >
             <Eye className="w-3.5 h-3.5" /> {tr ? 'Hayalet' : 'Ghost'}
           </button>
@@ -1033,7 +1029,8 @@ export const PianoRoll: React.FC = () => {
               )
             }
             className="studio-btn text-emerald-300 border-emerald-500/30"
-            title={tr ? 'Seçili (veya tüm) notaları ızgaraya oturt' : 'Quantize selected (or all) notes to Snap grid'}
+            data-vtip-title={tr ? 'Notaları Hizala' : 'Quantize Notes'}
+            data-vtip-desc={tr ? 'Seçili (veya tüm) notaları aktif ızgara adımına oturt.' : 'Snap selected (or all) MIDI notes tightly to the active beat grid.'}
           >
             {tr ? 'Hizala' : 'Quantize'}
           </button>
@@ -1041,7 +1038,8 @@ export const PianoRoll: React.FC = () => {
           <button
             onClick={applyLegato}
             className="studio-btn text-sky-300 border-sky-500/30"
-            title={tr ? 'Notaları bir sonraki notaya kadar pürüzsüzce uzat (Legato)' : 'Extend selected (or all) notes cleanly to next note start (Legato)'}
+            data-vtip-title="Legato"
+            data-vtip-desc={tr ? 'Notaları bir sonraki notanın başlangıcına kadar pürüzsüzce uzat.' : 'Extend selected (or all) notes cleanly so there are zero gaps between them.'}
           >
             <AlignHorizontalJustifyStart className="w-3 h-3" /> Legato
           </button>
@@ -1049,7 +1047,8 @@ export const PianoRoll: React.FC = () => {
           <button
             onClick={applyStrum}
             className="studio-btn text-indigo-300 border-indigo-500/30"
-            title={tr ? 'Akor notalarını gitar/arp gibi doğal olarak kaydır (Strum)' : 'Stagger stacked chord voices for natural guitar/harp strum'}
+            data-vtip-title="Strum Chords"
+            data-vtip-desc={tr ? 'Akor notalarını gitar veya arp gibi doğal olarak kaydır.' : 'Stagger stacked chord notes slightly for natural guitar or harp strumming.'}
           >
             <GitCommitHorizontal className="w-3 h-3" /> Strum
           </button>
@@ -1057,7 +1056,8 @@ export const PianoRoll: React.FC = () => {
           <button
             onClick={() => humanizeMidi(track.id, clip?.id)}
             className="studio-btn text-amber-300 border-amber-500/30"
-            title={tr ? 'Notalara doğal zamanlama ve şiddet varyasyonu ekle' : 'Add natural micro-timing & velocity variation'}
+            data-vtip-title={tr ? 'Doğallaştır' : 'Humanize Notes'}
+            data-vtip-desc={tr ? 'Notalara doğal mikro zamanlama ve şiddet varyasyonu ekle.' : 'Add subtle live-musician timing and velocity feel to robotic MIDI notes.'}
           >
             <Sparkles className="w-3.5 h-3.5" /> {tr ? 'Doğallaştır' : 'Humanize'}
           </button>
@@ -1065,7 +1065,8 @@ export const PianoRoll: React.FC = () => {
           <button
             onClick={handleCaptureRetrospectiveMidi}
             className="studio-btn text-rose-300 border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20"
-            title={tr ? 'Son 25 saniyede çaldığınız notaları klibe yakala (Retrospective Capture)' : 'Capture live notes played on QWERTY or piano keys in the last 25s without pressing Record'}
+            data-vtip-title={tr ? 'Geriye Dönük MIDI Yakala' : 'Retrospective Capture MIDI'}
+            data-vtip-desc={tr ? 'Son 25 saniyede çaldığınız notaları kayıt basmadan klibe aktar.' : 'Recover notes you improvised in the last 25 seconds even without pressing Record.'}
           >
             <Disc className="w-3 h-3" /> {tr ? 'MIDI Yakala' : 'Capture MIDI'}
           </button>
@@ -1085,6 +1086,8 @@ export const PianoRoll: React.FC = () => {
             value={chordVoicing}
             onChange={(e) => setChordVoicing(e.target.value as any)}
             className="studio-input py-0.5 text-[11px]"
+            data-vtip-title="Chord Voicing Style"
+            data-vtip-desc="Choose how generated chords are played: Block, Arpeggio, Strum, or Pulse."
           >
             <option value="block">{tr ? 'Blok' : 'Block'}</option>
             <option value="arpeggio">{tr ? 'Arpej' : 'Arp'}</option>
@@ -1101,6 +1104,8 @@ export const PianoRoll: React.FC = () => {
               })
             }
             className="studio-btn bg-violet-500/20 border-violet-500/40 text-violet-200 hover:bg-violet-500/30"
+            data-vtip-title="Generate Chord Progression"
+            data-vtip-desc="Automatically write the typed chord progression into this MIDI clip in the song's key."
           >
             <Wand2 className="w-3.5 h-3.5" /> {tr ? 'Akor' : 'Chords'}
           </button>
@@ -1110,7 +1115,8 @@ export const PianoRoll: React.FC = () => {
               ensureClipAndMutate(() => [], 'Cleared MIDI clip');
             }}
             className="studio-btn hover:text-rose-400"
-            title={tr ? 'Klipteki tüm notaları temizle' : 'Clear all notes in clip'}
+            data-vtip-title={tr ? 'Tüm Notaları Temizle' : 'Clear MIDI Clip'}
+            data-vtip-desc="Remove every note from the currently active MIDI clip (Undoable)."
           >
             <Trash2 className="w-3.5 h-3.5" />
           </button>

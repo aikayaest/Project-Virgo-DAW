@@ -141,6 +141,8 @@ export const TransportBar: React.FC = () => {
   const setTransportCompact = useWorkspaceStore((s) => s.setTransportCompact);
   const showToolbarLabels = useWorkspaceStore((s) => s.showToolbarLabels);
   const setShowToolbarLabels = useWorkspaceStore((s) => s.setShowToolbarLabels);
+  const showIconDescriptions = useWorkspaceStore((s) => s.showIconDescriptions);
+  const setShowIconDescriptions = useWorkspaceStore((s) => s.setShowIconDescriptions);
   const activeLayoutPreset = useWorkspaceStore((s) => s.activeLayoutPreset);
   const applyLayoutPreset = useWorkspaceStore((s) => s.applyLayoutPreset);
   const resetLayout = useWorkspaceStore((s) => s.resetLayout);
@@ -250,16 +252,18 @@ export const TransportBar: React.FC = () => {
       <div
         className={`${
           transportCompact ? 'min-h-10 py-1' : 'min-h-12 py-1'
-        } px-2.5 lg:px-3 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 w-full transition-[min-height] duration-150`}
+        } px-2.5 lg:px-3 grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-x-2 gap-y-1 w-full transition-[min-height] duration-150`}
       >
         {/* Left Module: Session Pill + Save + Undo/Redo */}
-        <div className="flex items-center gap-1.5 shrink-0 min-w-0">
+        <div className="flex items-center gap-1.5 shrink-0 min-w-0 justify-self-start">
           {modules.sessionControls && (
             <>
               <button
                 onClick={() => setShowProjectModal(true)}
-                className="studio-btn max-w-[180px] lg:max-w-[220px] py-1"
-                title={isTr ? 'Oturum Yöneticisi & Yeni Proje (Ctrl+O)' : 'Open Sessions & Edit Project Details (Ctrl+O)'}
+                className="studio-btn max-w-[172px] xl:max-w-[210px] py-1"
+                data-vtip-title="Session Manager"
+                data-vtip-key="Ctrl+O"
+                data-vtip-desc="Switch projects, view snapshot history, or edit project metadata."
               >
                 <FolderOpen className="w-3.5 h-3.5 text-[var(--v-primary-yellow)] shrink-0" />
                 <span className="truncate font-semibold">{project.name}</span>
@@ -267,7 +271,9 @@ export const TransportBar: React.FC = () => {
               <button
                 onClick={() => void saveProject()}
                 className="studio-btn px-2 py-1"
-                title={isTr ? 'Projeyi Kaydet (Ctrl+S)' : 'Save Project (Ctrl+S)'}
+                data-vtip-title="Save Project"
+                data-vtip-key="Ctrl+S"
+                data-vtip-desc="Write all changes and record a named checkpoint to SQLite history."
               >
                 <Save className="w-3.5 h-3.5 text-[var(--v-primary-green)]" />
                 {showToolbarLabels && <span>{isTr ? 'Kaydet' : 'Save'}</span>}
@@ -278,18 +284,22 @@ export const TransportBar: React.FC = () => {
           {modules.undoRedo && (
             <div className="flex items-center gap-0.5">
               <button
-                onClick={() => void undo()}
-                disabled={!canUndo}
-                className="studio-btn disabled:opacity-35 px-1.5 py-1"
-                title={isTr ? 'Geri Al (Ctrl+Z)' : 'Undo (Ctrl+Z)'}
+                onClick={() => { if (canUndo) void undo(); }}
+                aria-disabled={!canUndo}
+                className={`studio-btn px-1.5 py-1 ${!canUndo ? 'opacity-35 cursor-not-allowed' : ''}`}
+                data-vtip-title="Undo"
+                data-vtip-key="Ctrl+Z"
+                data-vtip-desc="Revert the last timeline, mixer, note, or AI edit."
               >
                 <Undo2 className="w-3.5 h-3.5" />
               </button>
               <button
-                onClick={() => void redo()}
-                disabled={!canRedo}
-                className="studio-btn disabled:opacity-35 px-1.5 py-1"
-                title={isTr ? 'İleri Al (Ctrl+Y)' : 'Redo (Ctrl+Y)'}
+                onClick={() => { if (canRedo) void redo(); }}
+                aria-disabled={!canRedo}
+                className={`studio-btn px-1.5 py-1 ${!canRedo ? 'opacity-35 cursor-not-allowed' : ''}`}
+                data-vtip-title="Redo"
+                data-vtip-key="Ctrl+Y"
+                data-vtip-desc="Re-apply the most recently undone edit."
               >
                 <Redo2 className="w-3.5 h-3.5" />
               </button>
@@ -297,8 +307,8 @@ export const TransportBar: React.FC = () => {
           )}
         </div>
 
-        {/* Center Module: Tactile Hardware Transport + Recessed Studio LCD */}
-        <div className="flex items-center gap-2 shrink-0">
+        {/* Center Module: Dead-Centered Tactile Hardware Transport + Recessed Studio LCD */}
+        <div className="flex items-center justify-center gap-2 shrink-0 justify-self-center">
           <div
             data-tour="pro-transport"
             className="flex items-center virgo-bg border border-[var(--v-border)] rounded-lg p-0.5 gap-0.5 shadow-inner"
@@ -468,7 +478,7 @@ export const TransportBar: React.FC = () => {
         </div>
 
         {/* Right Module: Pure Essentials — Master Meter, Export, Guide, Layout Presets & Lock */}
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0 justify-self-end">
           {modules.masterMeters && (
             <div className="virgo-bg border border-[var(--v-border)] rounded-lg px-2 py-1 flex items-center gap-2">
               <Volume2 className="w-3.5 h-3.5 text-[var(--v-primary-yellow)] shrink-0" />
@@ -648,6 +658,15 @@ export const TransportBar: React.FC = () => {
                   </div>
                 </div>
                 <div className="space-y-1">
+                  <button
+                    onClick={() => setShowIconDescriptions(!showIconDescriptions)}
+                    className="w-full px-2 py-1.5 rounded-md bg-[var(--v-surface)] hover:bg-[var(--v-elevated)] border border-[var(--v-border-soft)] flex items-center justify-between text-[11px] text-[var(--v-text)] transition-colors mb-1"
+                  >
+                    <span>Hover Descriptions</span>
+                    <span className="text-[9.5px] font-mono text-[var(--v-primary-green)]">
+                      {showIconDescriptions ? 'ON (Full)' : 'OFF (Name+Key)'}
+                    </span>
+                  </button>
                   {MODULE_LABELS.map((item) => {
                     const enabled = modules[item.key];
                     return (

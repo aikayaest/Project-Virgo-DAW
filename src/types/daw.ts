@@ -201,6 +201,12 @@ export interface PluginSlot {
   params: Record<string, number>;
 }
 
+export interface CompoundChildClip {
+  track_id: string;
+  track_name?: string;
+  clip: Clip;
+}
+
 export interface Clip {
   id: string;
   name: string;
@@ -217,6 +223,9 @@ export interface Clip {
   muted?: boolean;
   color?: string | null;
   pattern_id?: string | null;
+  clip_group_id?: string | null;
+  is_compound?: boolean;
+  compound_children?: CompoundChildClip[];
   notes: MidiNote[];
   cc_events?: MidiCcEvent[];
   raw_audio_path?: string | null;

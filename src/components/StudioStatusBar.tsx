@@ -70,7 +70,8 @@ export const StudioStatusBar: React.FC = () => {
           <button
             onClick={() => openSettingsTab('audio')}
             className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-400/50 hover:bg-amber-500/30 transition-colors"
-            title={audioStartupWarning}
+            data-vtip-title="Audio Engine Offline"
+            data-vtip-desc={audioStartupWarning}
           >
             <AlertTriangle className="w-3 h-3" />
             <span className="font-mono font-semibold">Audio Offline — Fix Device</span>
@@ -79,7 +80,8 @@ export const StudioStatusBar: React.FC = () => {
           <button
             onClick={() => openSettingsTab('audio')}
             className="hover:text-[var(--v-text)] transition-colors"
-            title="Click to configure Native WASAPI audio device, sample rate & buffer size"
+            data-vtip-title="Native Audio Engine Telemetry"
+            data-vtip-desc="Click to configure WASAPI audio device, sample rate, buffer latency & MIDI ports."
           >
             <LiveEngineTelemetryLeaf />
           </button>
@@ -91,7 +93,8 @@ export const StudioStatusBar: React.FC = () => {
           className={`inline-flex items-center gap-1 font-mono ${
             wsConnected ? 'text-[var(--v-primary-green)]' : 'text-rose-400'
           }`}
-          title="Native Named-Pipe MCP Bridge (zero open TCP ports)"
+          data-vtip-title={wsConnected ? 'MCP Agent Bridge: Ready' : 'MCP Agent Bridge: Offline'}
+          data-vtip-desc="Secure local Named-Pipe bridge connecting AI coding agents directly to Virgo Studio with zero open TCP ports."
         >
           <Radio className={`w-2.5 h-2.5 ${wsConnected ? 'animate-pulse' : ''}`} />
           <span>{wsConnected ? 'MCP Ready' : 'MCP Offline'}</span>
@@ -108,18 +111,32 @@ export const StudioStatusBar: React.FC = () => {
               ? 'text-[var(--v-muted)] hover:text-[var(--v-text)]'
               : 'text-amber-300/80 hover:text-amber-200'
           }`}
-          title={
+          data-vtip-title={
             dirtyOnDisk
               ? tr
-                ? 'Kaydedilmemiş değişiklikler var — şimdi kaydetmek için tıkla (Ctrl+S)'
-                : 'Unsaved changes pending — click to save now (Ctrl+S)'
+                ? 'Kaydedilmemiş Değişiklikler'
+                : 'Unsaved Changes'
               : autosaveEnabled
               ? tr
-                ? 'Otomatik kaydetme AÇIK — tüm değişiklikler diske kaydedildi'
-                : 'Auto-Save ON — all edits saved to disk'
+                ? 'Otomatik Kayıt Aktif'
+                : 'Auto-Save Active'
               : tr
-                ? 'Otomatik kaydetme KAPALI — ayarlamak için tıkla'
-                : 'Auto-Save PAUSED — click to configure in Workflow settings'
+                ? 'Otomatik Kayıt Kapalı'
+                : 'Auto-Save Paused'
+          }
+          data-vtip-key="Ctrl+S"
+          data-vtip-desc={
+            dirtyOnDisk
+              ? tr
+                ? 'Şimdi diske kaydetmek için tıkla.'
+                : 'Click to save pending edits to disk immediately.'
+              : autosaveEnabled
+              ? tr
+                ? 'Tüm değişiklikler otomatik olarak diske kaydedildi.'
+                : 'All edits are safely synced to disk. Click to configure auto-save settings.'
+              : tr
+                ? 'Otomatik kaydetme ayarlarını açmak için tıkla.'
+                : 'Click to re-enable background Auto-Save in Workflow settings.'
           }
         >
           {dirtyOnDisk ? (
@@ -147,7 +164,8 @@ export const StudioStatusBar: React.FC = () => {
       <button
         onClick={() => openSettingsTab('diagnostics')}
         className="px-1.5 py-0.5 rounded inline-flex items-center gap-1 text-[var(--v-muted)] hover:text-[var(--v-primary-yellow)] transition-colors"
-        title="Open Diagnostics, Crash Logs & Bug Report Exporter"
+        data-vtip-title={tr ? 'Tanı & Günlükler' : 'Diagnostics & Logs'}
+        data-vtip-desc="View live engine logs, crash reports, and export sanitized bug bundles."
       >
         <Terminal className="w-3 h-3" />
         <span>{tr ? 'Tanı & Günlükler' : 'Diagnostics & Logs'}</span>

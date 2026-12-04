@@ -128,6 +128,8 @@ export const StepSequencer: React.FC = () => {
             value={track.instrument.drum_kit}
             onChange={(e) => setTrackInstrument(track.id, { engine: 'drums', drum_kit: e.target.value })}
             className="studio-input py-0.5"
+            data-vtip-title="Drum Kit Selector"
+            data-vtip-desc="Switch between built-in genre drum kits and your imported custom sample kits."
           >
             {kitList.map((k) => (
               <option key={k.id} value={k.id}>
@@ -142,6 +144,8 @@ export const StepSequencer: React.FC = () => {
                 key={len}
                 onClick={() => setLength(len)}
                 className={`studio-btn px-2 ${seq.length === len ? 'studio-btn-active' : ''}`}
+                data-vtip-title={`${len}-Step Pattern`}
+                data-vtip-desc={`Set drum pattern length to ${len} sixteenth-note steps (${len / 16} bar${len > 16 ? 's' : ''}).`}
               >
                 {len}
               </button>
@@ -173,14 +177,34 @@ export const StepSequencer: React.FC = () => {
               key={m}
               onClick={() => setEditMode(m)}
               className={`studio-btn capitalize ${editMode === m ? 'studio-btn-active' : ''}`}
+              data-vtip-title={
+                m === 'toggle' ? 'Step Toggle Mode' : m === 'velocity' ? 'Step Velocity Mode' : 'Step Probability Mode'
+              }
+              data-vtip-desc={
+                m === 'toggle'
+                  ? 'Click pads to switch drum hits on or off.'
+                  : m === 'velocity'
+                  ? 'Click pads to cycle loudness accents (ghost hit to full punch).'
+                  : 'Click pads to set trigger chance (25%–100%) for evolving human fills.'
+              }
             >
               {tr ? (m === 'toggle' ? 'Aç/Kapat' : m === 'velocity' ? 'Şiddet' : 'Olasılık') : m}
             </button>
           ))}
-          <button onClick={randomizeGroove} className="studio-btn text-emerald-300">
+          <button
+            onClick={randomizeGroove}
+            className="studio-btn text-emerald-300"
+            data-vtip-title={tr ? 'Ritim Üret' : 'Generate Drum Groove'}
+            data-vtip-desc="Instantly generate a fresh playable kick, snare, hat & percussion pattern."
+          >
             <Dices className="w-3.5 h-3.5" /> {tr ? 'Ritim Üret' : 'Groove'}
           </button>
-          <button onClick={clearAll} className="studio-btn hover:text-rose-400">
+          <button
+            onClick={clearAll}
+            className="studio-btn hover:text-rose-400"
+            data-vtip-title={tr ? 'Tüm Adımları Temizle' : 'Clear All Steps'}
+            data-vtip-desc="Turn off every hit in this drum pattern (Undoable)."
+          >
             <RotateCcw className="w-3.5 h-3.5" /> {tr ? 'Temizle' : 'Clear'}
           </button>
         </div>

@@ -20,6 +20,7 @@ import { BrainMemoryDrawer } from './components/BrainMemoryDrawer';
 import { ChannelRackOverlay } from './components/ChannelRackOverlay';
 import { VirgoTooltipLayer } from './components/VirgoTooltipLayer';
 import { ProjectSessionModal } from './components/ProjectSessionModal';
+import { ProjectHubView } from './components/ProjectHubView';
 import { ThemeSettingsModal } from './components/ThemeSettingsModal';
 import { PlayModeView } from './components/PlayModeView';
 import { GuidebookModal } from './components/GuidebookModal';
@@ -58,6 +59,7 @@ export default function App() {
   const setShowFirstSongMission = useWorkspaceStore((s) => s.setShowFirstSongMission);
   const showCompTempoModal = useWorkspaceStore((s) => s.showCompTempoModal);
   const setShowCompTempoModal = useWorkspaceStore((s) => s.setShowCompTempoModal);
+  const showProjectHub = useWorkspaceStore((s) => s.showProjectHub);
 
   const [keybinds, setKeybinds] = useState<KeybindMap>(() => loadKeybinds());
   const { t } = useI18n();
@@ -84,6 +86,21 @@ export default function App() {
     }
   }, [init]);
 
+  // Suppress native WebView2/browser gray context menu on empty workspace areas
+  // (keeps standard Cut/Copy/Paste context menu inside text inputs & editable fields)
+  useEffect(() => {
+    const onContextMenu = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || target?.isContentEditable) {
+        return;
+      }
+      e.preventDefault();
+    };
+    window.addEventListener('contextmenu', onContextMenu);
+    return () => window.removeEventListener('contextmenu', onContextMenu);
+  }, []);
+
   // Global Customizable DAW Keyboard Shortcuts (cleanly guarded when ANY modal or text input is focused)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -103,7 +120,7 @@ export default function App() {
         return;
       }
 
-      // Pause all workspace shortcuts while ANY blocking modal is open! (Docked AI sidebar stays non-blocking!)
+      // Pause all workspace shortcuts while ANY blocking modal or Project Hub is open! (Docked AI sidebar stays non-blocking!)
       const anyModal =
         daw.showSettingsModal ||
         daw.showProjectModal ||
@@ -113,7 +130,8 @@ export default function App() {
         ws.showFirstSongMission ||
         ws.showCompTempoModal ||
         ws.showCommandPalette ||
-        ws.showChangelogModal;
+        ws.showChangelogModal ||
+        ws.showProjectHub;
       if (anyModal) return;
 
       // Global shortcuts available in both Pro Studio and Play Mode
@@ -306,7 +324,7 @@ export default function App() {
   return (
     <div className="h-screen w-screen flex flex-col virgo-bg text-[var(--v-text)] overflow-hidden">
       <VirgoTitleBar />
-      <TransportBar />
+      {!(hasProject && showProjectHub) && <TransportBar />}
 
       {!hasProject ? (
         <div className="flex-1 flex flex-col items-center justify-center p-6 text-center select-none">
@@ -360,6 +378,8 @@ export default function App() {
             </>
           )}
         </div>
+      ) : showProjectHub ? (
+        <ProjectHubView />
       ) : uiMode === 'play' ? (
         <PlayModeView />
       ) : (
@@ -367,7 +387,7 @@ export default function App() {
       )}
 
       {/* Slim Bottom Status Bar */}
-      {hasProject && <StudioStatusBar />}
+      {hasProject && !showProjectHub && <StudioStatusBar />}
 
       {/* Overlays, Tactile Drag Ghost & Modals */}
       <StudioDragOverlay />

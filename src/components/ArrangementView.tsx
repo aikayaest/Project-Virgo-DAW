@@ -2,10 +2,14 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Activity,
+  ArrowLeft,
   ArrowRightToLine,
   AudioLines,
+  Box,
   ChevronDown,
   ChevronUp,
+  Clipboard,
+  ClipboardPaste,
   Copy,
   Disc3,
   Edit3,
@@ -13,13 +17,12 @@ import {
   FolderPlus,
   Gauge,
   GripVertical,
+  Group,
   Layers,
   Link2,
   Maximize2,
   Mic,
-  MousePointer2,
   Music,
-  Paintbrush,
   Plus,
   RotateCcw,
   Scissors,
@@ -28,6 +31,7 @@ import {
   Snowflake,
   Sparkles,
   Trash2,
+  Ungroup,
   Unlink,
   Upload,
   Volume2,
@@ -44,7 +48,7 @@ import { usePlaybackStore } from '../store/usePlaybackStore';
 import { useWorkspaceStore } from '../store/useWorkspaceStore';
 import { useDragStore } from '../store/useDragStore';
 import { virgoBridge } from '../ipc/virgoBridge';
-import { AutomationPoint, Clip, TempoChange, Track } from '../types/daw';
+import { AutomationPoint, Clip, CompoundChildClip, TempoChange, Track } from '../types/daw';
 import { useI18n } from '../data/i18n';
 import { PortalPopover } from './PortalPopover';
 import { evaluateAutomationCurve, useAutomateParamMenu } from './AutomateParamMenu';
@@ -466,17 +470,23 @@ export const ArrangementView: React.FC = () => {
   const [showRangeMenu, setShowRangeMenu] = useState(false);
   const [dragTrackId, setDragTrackId] = useState<string | null>(null);
   const [dropTargetTrackId, setDropTargetTrackId] = useState<string | null>(null);
+  const [trackDragDy, setTrackDragDy] = useState<number>(0);
   const [draggingClipIds, setDraggingClipIds] = useState<Set<string>>(() => new Set());
+  const [clipDragVisual, setClipDragVisual] = useState<{ dy: number; hint: string; x: number; y: number } | null>(null);
   const [clipHoverTrackId, setClipHoverTrackId] = useState<string | null>(null);
   const [assetHoverTrackId, setAssetHoverTrackId] = useState<string | null>(null);
+  const [clipboardClips, setClipboardClips] = useState<Array<{ trackId: string; clip: Clip }>>([]);
+  const [editingCompound, setEditingCompound] = useState<{ trackId: string; clipId: string } | null>(null);
+  const [emptyCtxMenu, setEmptyCtxMenu] = useState<{ x: number; y: number; trackId: string; beat: number } | null>(null);
   const [showAddTrackMenu, setShowAddTrackMenu] = useState(false);
   const addTrackBtnRef = useRef<HTMLButtonElement>(null);
   const markerBtnRef = useRef<HTMLButtonElement>(null);
   const rangeBtnRef = useRef<HTMLButtonElement>(null);
   const lanesContainerRef = useRef<HTMLDivElement | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const lastAnchorClipRef = useRef<{ trackId: string; clipId: string } | null>(null);
 
-  // React to Quick-Tools Rail & keyboard triggers (Add Track, Group, Marker, Import, Range)
+  // React to Quick-Tools Rail & keyboard triggers
   useEffect(() => {
     if (!arrangementAction) return;
     if (arrangementAction.kind === 'add_track') {
@@ -490,8 +500,27 @@ export const ArrangementView: React.FC = () => {
       audioFileInputRef.current?.click();
     } else if (arrangementAction.kind === 'range_ops') {
       setShowRangeMenu(true);
+    } else if (arrangementAction.kind === 'copy_clips') {
+      copySelectedClips();
+    } else if (arrangementAction.kind === 'paste_clips') {
+      pasteClipsAt(snapBeat(usePlaybackStore.getState().currentBeat));
     }
   }, [arrangementAction]);
+
+  // Close empty-lane context menu on click or Escape
+  useEffect(() => {
+    if (!emptyCtxMenu) return;
+    const close = () => setEmptyCtxMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setEmptyCtxMenu(null);
+    };
+    window.addEventListener('click', close);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('click', close);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [emptyCtxMenu]);
 
   // Clear asset hover highlight whenever a global drag finishes
   useEffect(() => {
@@ -782,27 +811,79 @@ export const ArrangementView: React.FC = () => {
     mode: 'move' | 'trim-right' | 'trim-left' | 'fade-in' | 'fade-out'
   ) => {
     if (e.button !== 0) return;
+    e.preventDefault();
     e.stopPropagation();
     rootRef.current?.focus();
     setCtxMenu(null);
+    setEmptyCtxMenu(null);
 
-    // Shift+Click / Ctrl+Click toggles multi-clip selection
+    // Helper: expand clip id to include any members sharing its clip_group_id
+    const expandGroup = (cid: string): string[] => {
+      let gid: string | null | undefined = null;
+      for (const t of project.tracks) {
+        const found = t.clips.find((c) => c.id === cid);
+        if (found) {
+          gid = found.clip_group_id;
+          break;
+        }
+      }
+      if (!gid) return [cid];
+      const members: string[] = [];
+      for (const t of project.tracks) {
+        for (const c of t.clips) {
+          if (c.clip_group_id === gid) members.push(c.id);
+        }
+      }
+      return members.length > 0 ? members : [cid];
+    };
+
+    // Shift+Click (range on same track OR additive cross-track) & Ctrl/Cmd+Click (toggle)
     if (mode === 'move' && (e.shiftKey || e.ctrlKey || e.metaKey)) {
+      const anchor = lastAnchorClipRef.current || (selectedClipId ? { trackId: selectedTrackId || track.id, clipId: selectedClipId } : null);
       selectTrack(track.id, clip.id);
+
       setSelectedClipIds((prev) => {
-        const base = prev.length > 0 ? prev : selectedClipId ? [selectedClipId] : [];
-        return base.includes(clip.id) ? base.filter((id) => id !== clip.id) : [...base, clip.id];
+        const base = new Set<string>(prev.length > 0 ? prev : selectedClipId ? [selectedClipId] : []);
+        if (e.shiftKey && !e.ctrlKey && !e.metaKey && anchor && anchor.trackId === track.id) {
+          // Inclusive beat-range selection across clips on the same track
+          const sorted = [...track.clips].sort((a, b) => a.start_beat - b.start_beat);
+          const idxA = sorted.findIndex((c) => c.id === anchor.clipId);
+          const idxB = sorted.findIndex((c) => c.id === clip.id);
+          if (idxA >= 0 && idxB >= 0) {
+            const lo = Math.min(idxA, idxB);
+            const hi = Math.max(idxA, idxB);
+            for (let i = lo; i <= hi; i++) {
+              expandGroup(sorted[i].id).forEach((id) => base.add(id));
+            }
+            return Array.from(base);
+          }
+        }
+        // Cross-track Shift+Click or Ctrl+Click: toggle clicked clip (and its group)
+        const groupMembers = expandGroup(clip.id);
+        if (e.ctrlKey || e.metaKey) {
+          if (base.has(clip.id)) groupMembers.forEach((id) => base.delete(id));
+          else groupMembers.forEach((id) => base.add(id));
+        } else {
+          // Shift+Click cross-track is always additive (or toggles off if already selected & multiple exist)
+          if (base.has(clip.id) && base.size > 1) groupMembers.forEach((id) => base.delete(id));
+          else groupMembers.forEach((id) => base.add(id));
+        }
+        return Array.from(base);
       });
+      lastAnchorClipRef.current = { trackId: track.id, clipId: clip.id };
       return;
     }
 
     selectTrack(track.id, clip.id);
+    lastAnchorClipRef.current = { trackId: track.id, clipId: clip.id };
+
+    const groupMembers = expandGroup(clip.id);
     const activeGroup =
       mode === 'move' && selectedClipIds.includes(clip.id) && selectedClipIds.length > 1
         ? [...selectedClipIds]
-        : [clip.id];
-    if (mode === 'move' && !selectedClipIds.includes(clip.id)) {
-      setSelectedClipIds([clip.id]);
+        : groupMembers;
+    if (mode === 'move' && (!selectedClipIds.includes(clip.id) || groupMembers.length > 1)) {
+      setSelectedClipIds(activeGroup);
     }
 
     const groupOrigStarts = new Map<string, number>();
@@ -817,6 +898,7 @@ export const ArrangementView: React.FC = () => {
 
     const origOffset = clip.offset_beats || 0;
     const origNotes = clip.type === 'midi' ? structuredClone(clip.notes) : [];
+    const startMouseY = e.clientY;
     dragRef.current = {
       mode,
       trackId: track.id,
@@ -834,30 +916,14 @@ export const ArrangementView: React.FC = () => {
 
     const onMove = (me: MouseEvent) => {
       if (!dragRef.current || !project) return;
-      if (!moved && Math.hypot(me.clientX - dragRef.current.origX, me.clientY - e.clientY) > 4) {
+      if (!moved && Math.hypot(me.clientX - dragRef.current.origX, me.clientY - startMouseY) > 4) {
         moved = true;
+        document.body.classList.add('virgo-dragging');
         setDraggingClipIds(new Set(activeGroup));
-        useDragStore.getState().startDrag({
-          payload: {
-            kind: 'clip',
-            trackId: track.id,
-            clipId: clip.id,
-            clipName: clip.name,
-            count: activeGroup.length,
-            color: clip.color || track.color,
-            clipType: clip.type,
-          },
-          title: activeGroup.length > 1 ? `${activeGroup.length} Selected Clips` : clip.name,
-          subtitle: mode === 'move' ? 'Drag horizontally or onto another track' : mode.replace('-', ' '),
-          badge: clip.type.toUpperCase(),
-          accent: clip.color || track.color,
-          x: me.clientX,
-          y: me.clientY,
-          validDrop: true,
-        });
       }
       if (!moved) return;
       const dxBeats = (me.clientX - dragRef.current.origX) / pxPerBeat;
+      const dyPx = isSingleMove ? me.clientY - startMouseY : 0;
       const next = structuredClone(project);
       const trk = next.tracks.find((t) => t.id === dragRef.current!.trackId);
       const cl = trk?.clips.find((c) => c.id === dragRef.current!.clipId);
@@ -881,28 +947,29 @@ export const ArrangementView: React.FC = () => {
               }
             }
           }
-          dragHint = `Move ${groupOrigStarts.size} clips (${delta >= 0 ? '+' : ''}${delta.toFixed(2)} beats)`;
+          dragHint = `${groupOrigStarts.size} clips · ${delta >= 0 ? '+' : ''}${delta.toFixed(2)}b`;
         } else {
           cl.start_beat = snapBeat(dragRef.current.origStart + dxBeats);
           const barNum = Math.floor(cl.start_beat / beatsPerBar) + 1;
           const beatInBar = (cl.start_beat % beatsPerBar + 1).toFixed(1).replace(/\.0$/, '');
           dragHint = `Bar ${barNum}.${beatInBar}`;
 
-          // Check vertical cross-track drag target!
+          // Physically check cross-track lane under cursor (temporarily ignoring pointer-events on dragged clip)
           if (isSingleMove) {
-            const under = document.elementFromPoint(me.clientX, me.clientY) as HTMLElement | null;
-            const laneEl = under?.closest('[data-drop-track-id]') as HTMLElement | null;
+            const elements = document.elementsFromPoint(me.clientX, me.clientY) as HTMLElement[];
+            const laneEl = elements.find((el) => el.hasAttribute('data-drop-track-id')) || null;
             const candId = laneEl?.getAttribute('data-drop-track-id') || track.id;
             const candTrack = next.tracks.find((t) => t.id === candId);
             const compatible =
               candTrack &&
-              ((cl.type === 'audio' && candTrack.type === 'audio') ||
+              (cl.is_compound ||
+                (cl.type === 'audio' && candTrack.type === 'audio') ||
                 (cl.type !== 'audio' && candTrack.type !== 'audio'));
             if (compatible && candTrack) {
               targetCrossTrackId = candTrack.id;
               setClipHoverTrackId(candTrack.id !== track.id ? candTrack.id : null);
               if (candTrack.id !== track.id) {
-                dragHint = `Move to "${candTrack.name}" · Bar ${barNum}.${beatInBar}`;
+                dragHint = `→ ${candTrack.name} · Bar ${barNum}.${beatInBar}`;
               }
             } else {
               targetCrossTrackId = track.id;
@@ -912,13 +979,13 @@ export const ArrangementView: React.FC = () => {
         }
       } else if (dragRef.current.mode === 'trim-right') {
         cl.duration_beats = Math.max(0.5, snapBeat(dragRef.current.origDur + dxBeats));
-        dragHint = `Length: ${cl.duration_beats.toFixed(2)} beats`;
+        dragHint = `${cl.duration_beats.toFixed(2)}b`;
       } else if (dragRef.current.mode === 'fade-in') {
         cl.fade_in_beats = Math.max(0, Math.min(cl.duration_beats * 0.48, Number((dragRef.current.origFadeIn + dxBeats).toFixed(2))));
-        dragHint = `Fade In: ${cl.fade_in_beats.toFixed(2)}b`;
+        dragHint = `Fade In ${cl.fade_in_beats.toFixed(2)}b`;
       } else if (dragRef.current.mode === 'fade-out') {
         cl.fade_out_beats = Math.max(0, Math.min(cl.duration_beats * 0.48, Number((dragRef.current.origFadeOut - dxBeats).toFixed(2))));
-        dragHint = `Fade Out: ${cl.fade_out_beats.toFixed(2)}b`;
+        dragHint = `Fade Out ${cl.fade_out_beats.toFixed(2)}b`;
       } else {
         const minStart = cl.type === 'audio' ? Math.max(0, dragRef.current.origStart - origOffset) : 0;
         const newStart = Math.max(
@@ -931,7 +998,7 @@ export const ArrangementView: React.FC = () => {
         const delta = newStart - dragRef.current.origStart;
         cl.start_beat = newStart;
         cl.duration_beats = Math.max(0.5, dragRef.current.origDur - delta);
-        dragHint = `Trim Start · ${cl.duration_beats.toFixed(2)}b`;
+        dragHint = `${cl.duration_beats.toFixed(2)}b`;
         if (cl.type === 'audio') {
           cl.offset_beats = Math.max(0, Number((origOffset + delta).toFixed(4)));
         } else if (cl.type === 'midi') {
@@ -948,16 +1015,17 @@ export const ArrangementView: React.FC = () => {
             );
         }
       }
-      useDragStore.getState().moveDrag(me.clientX, me.clientY, dragHint, true);
+      setClipDragVisual({ dy: dyPx, hint: dragHint, x: me.clientX, y: me.clientY });
       useDawStore.setState({ project: next });
     };
 
     const onUp = () => {
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
+      document.body.classList.remove('virgo-dragging');
       setDraggingClipIds(new Set());
+      setClipDragVisual(null);
       setClipHoverTrackId(null);
-      useDragStore.getState().endDrag();
       const latest = useDawStore.getState().project;
       if (latest && dragRef.current && moved) {
         let finalProj = latest;
@@ -968,7 +1036,6 @@ export const ArrangementView: React.FC = () => {
             ? `Moved ${activeGroup.length} clips`
             : 'Moved/trimmed clip';
 
-        // Apply cross-track transfer cleanly if dropped onto another compatible track
         if (isSingleMove && targetCrossTrackId !== dragRef.current.trackId) {
           const cloned = structuredClone(latest);
           const srcTrk = cloned.tracks.find((t) => t.id === dragRef.current!.trackId);
@@ -996,12 +1063,42 @@ export const ArrangementView: React.FC = () => {
   const openClipContextMenu = (e: React.MouseEvent, track: Track, clip: Clip) => {
     e.preventDefault();
     e.stopPropagation();
-    selectTrack(track.id, clip.id);
-    const menuW = 224;
-    const menuH = 340;
+    setEmptyCtxMenu(null);
+    // Preserve multi-selection when right-clicking an already selected clip
+    if (selectedClipIds.includes(clip.id)) {
+      selectTrack(track.id, clip.id);
+    } else if (clip.clip_group_id) {
+      const grpIds: string[] = [];
+      for (const t of project.tracks) {
+        for (const c of t.clips) {
+          if (c.clip_group_id === clip.clip_group_id) grpIds.push(c.id);
+        }
+      }
+      setSelectedClipIds(grpIds.length > 0 ? grpIds : [clip.id]);
+      selectTrack(track.id, clip.id);
+    } else {
+      setSelectedClipIds([clip.id]);
+      selectTrack(track.id, clip.id);
+    }
+    const menuW = 244;
+    const menuH = 440;
     const x = Math.min(window.innerWidth - menuW - 12, Math.max(8, e.clientX));
     const y = Math.min(window.innerHeight - menuH - 12, Math.max(8, e.clientY));
     setCtxMenu({ x, y, trackId: track.id, clipId: clip.id });
+  };
+
+  const openEmptyLaneContextMenu = (e: React.MouseEvent<HTMLDivElement>, track: Track) => {
+    if (e.target !== e.currentTarget) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setCtxMenu(null);
+    const rect = e.currentTarget.getBoundingClientRect();
+    const beat = snapBeat(Math.max(0, (e.clientX - rect.left) / pxPerBeat));
+    const menuW = 228;
+    const menuH = 180;
+    const x = Math.min(window.innerWidth - menuW - 12, Math.max(8, e.clientX));
+    const y = Math.min(window.innerHeight - menuH - 12, Math.max(8, e.clientY));
+    setEmptyCtxMenu({ x, y, trackId: track.id, beat });
   };
 
   const patchClip = (trackId: string, clipId: string, patch: Partial<Clip>, summary: string) => {
@@ -1103,10 +1200,211 @@ export const ArrangementView: React.FC = () => {
     void deleteSelectedClipAction();
   };
 
+  // --- Copy / Paste / Group / Ungroup / Compound Clip Operations ---
+  const getActiveClipIds = (): string[] => {
+    if (selectedClipIds.length > 0) return selectedClipIds;
+    return selectedClipId ? [selectedClipId] : [];
+  };
+
+  const copySelectedClips = () => {
+    const ids = new Set(getActiveClipIds());
+    if (ids.size === 0 || !project) return;
+    const collected: Array<{ trackId: string; clip: Clip }> = [];
+    for (const t of project.tracks) {
+      for (const c of t.clips) {
+        if (ids.has(c.id)) collected.push({ trackId: t.id, clip: structuredClone(c) });
+      }
+    }
+    if (collected.length === 0) return;
+    setClipboardClips(collected);
+    notify(collected.length === 1 ? `Copied '${collected[0].clip.name}'` : `Copied ${collected.length} clips`, 'ui');
+  };
+
+  const pasteClipsAt = (targetBeat: number, preferredTrackId?: string) => {
+    if (clipboardClips.length === 0 || !project) {
+      notify('Clipboard is empty — copy a clip first (Ctrl+C)', 'ui');
+      return;
+    }
+    const minStart = Math.min(...clipboardClips.map((it) => it.clip.start_beat));
+    const next = structuredClone(project);
+    const createdIds: string[] = [];
+    const singleSourceTrack = new Set(clipboardClips.map((it) => it.trackId)).size === 1;
+
+    for (const item of clipboardClips) {
+      const targetTrk =
+        (singleSourceTrack && preferredTrackId
+          ? next.tracks.find((t) => t.id === preferredTrackId)
+          : null) ||
+        next.tracks.find((t) => t.id === item.trackId) ||
+        next.tracks.find((t) => t.id === selectedTrackId) ||
+        next.tracks[0];
+      if (!targetTrk) continue;
+      const clone = structuredClone(item.clip);
+      clone.id = `clip_${Math.random().toString(16).slice(2, 10)}`;
+      clone.start_beat = Math.max(0, Number((targetBeat + (item.clip.start_beat - minStart)).toFixed(4)));
+      clone.notes = clone.notes.map((n) => ({ ...n, id: `note_${Math.random().toString(16).slice(2, 10)}` }));
+      targetTrk.clips.push(clone);
+      createdIds.push(clone.id);
+    }
+    if (createdIds.length > 0) {
+      setSelectedClipIds(createdIds);
+      void commitProject(next, createdIds.length === 1 ? 'Pasted clip' : `Pasted ${createdIds.length} clips`, true);
+    }
+  };
+
+  const groupSelectedClips = () => {
+    const ids = new Set(getActiveClipIds());
+    if (ids.size < 2 || !project) return;
+    const gid = `cgrp_${Math.random().toString(16).slice(2, 10)}`;
+    const next = structuredClone(project);
+    let count = 0;
+    for (const t of next.tracks) {
+      for (const c of t.clips) {
+        if (ids.has(c.id)) {
+          c.clip_group_id = gid;
+          count++;
+        }
+      }
+    }
+    if (count >= 2) {
+      void commitProject(next, `Grouped ${count} clips`, true);
+      notify(`Grouped ${count} clips — they now move together`, 'ui');
+    }
+  };
+
+  const ungroupSelectedClips = (targetGroupId?: string | null) => {
+    if (!project) return;
+    const ids = new Set(getActiveClipIds());
+    const groupIdsToClear = new Set<string>();
+    if (targetGroupId) groupIdsToClear.add(targetGroupId);
+    for (const t of project.tracks) {
+      for (const c of t.clips) {
+        if (ids.has(c.id) && c.clip_group_id) groupIdsToClear.add(c.clip_group_id);
+      }
+    }
+    if (groupIdsToClear.size === 0) return;
+    const next = structuredClone(project);
+    let ungrouped = 0;
+    for (const t of next.tracks) {
+      for (const c of t.clips) {
+        if (c.clip_group_id && groupIdsToClear.has(c.clip_group_id)) {
+          c.clip_group_id = null;
+          ungrouped++;
+        }
+      }
+    }
+    if (ungrouped > 0) {
+      void commitProject(next, `Ungrouped ${ungrouped} clips`, true);
+      notify(`Ungrouped ${ungrouped} clips`, 'ui');
+    }
+  };
+
+  const createCompoundClip = () => {
+    const ids = new Set(getActiveClipIds());
+    if (ids.size < 2 || !project) return;
+    const next = structuredClone(project);
+    const items: Array<{ track: Track; clip: Clip }> = [];
+    for (const t of next.tracks) {
+      for (const c of t.clips) {
+        if (ids.has(c.id)) items.push({ track: t, clip: c });
+      }
+    }
+    if (items.length < 2) return;
+    const minStart = Math.min(...items.map((x) => x.clip.start_beat));
+    const maxEnd = Math.max(...items.map((x) => x.clip.start_beat + x.clip.duration_beats));
+    const hostTrack = items[0].track;
+
+    // Build nested children with start_beat relative to compound start
+    const children: CompoundChildClip[] = items.map(({ track: trk, clip: cl }) => {
+      const childCopy = structuredClone(cl);
+      childCopy.start_beat = Math.max(0, Number((cl.start_beat - minStart).toFixed(4)));
+      childCopy.clip_group_id = null;
+      return { track_id: trk.id, track_name: trk.name, clip: childCopy };
+    });
+
+    // Remove original clips from their tracks
+    for (const t of next.tracks) {
+      t.clips = t.clips.filter((c) => !ids.has(c.id));
+    }
+
+    const compoundId = `clip_${Math.random().toString(16).slice(2, 10)}`;
+    const first = items[0].clip;
+    const allMidi = items.every((x) => x.clip.type === 'midi');
+    const mergedNotes = allMidi
+      ? children.flatMap((ch) =>
+          ch.clip.notes.map((n) => ({
+            ...n,
+            id: `note_${Math.random().toString(16).slice(2, 10)}`,
+            start_beat: Number((ch.clip.start_beat + n.start_beat).toFixed(4)),
+          }))
+        )
+      : [];
+
+    const compoundClip: Clip = {
+      ...structuredClone(first),
+      id: compoundId,
+      name: `Compound (${children.length} clips)`,
+      type: allMidi ? 'midi' : 'audio',
+      start_beat: minStart,
+      duration_beats: Math.max(0.5, Number((maxEnd - minStart).toFixed(4))),
+      offset_beats: 0,
+      fade_in_beats: 0,
+      fade_out_beats: 0,
+      gain: 1,
+      color: '#a855f7',
+      pattern_id: null,
+      clip_group_id: null,
+      is_compound: true,
+      compound_children: children,
+      notes: mergedNotes,
+      waveform_peaks: first.waveform_peaks || [],
+    };
+    hostTrack.clips.push(compoundClip);
+    selectTrack(hostTrack.id, compoundId);
+    setSelectedClipIds([compoundId]);
+    void commitProject(next, `Created Compound Clip from ${children.length} clips`, true);
+    notify(`Created Compound Clip (${children.length} clips) — double-click to edit inside`, 'ui');
+  };
+
+  const unpackCompoundClip = (trackId: string, clipId: string) => {
+    if (!project) return;
+    const next = structuredClone(project);
+    const hostTrack = next.tracks.find((t) => t.id === trackId);
+    const compound = hostTrack?.clips.find((c) => c.id === clipId);
+    if (!hostTrack || !compound || !compound.is_compound || !(compound.compound_children?.length)) return;
+
+    hostTrack.clips = hostTrack.clips.filter((c) => c.id !== clipId);
+    const restoredIds: string[] = [];
+    for (const ch of compound.compound_children) {
+      const destTrack = next.tracks.find((t) => t.id === ch.track_id) || hostTrack;
+      const restored = structuredClone(ch.clip);
+      restored.id = `clip_${Math.random().toString(16).slice(2, 10)}`;
+      restored.start_beat = Math.max(0, Number((compound.start_beat + ch.clip.start_beat).toFixed(4)));
+      destTrack.clips.push(restored);
+      restoredIds.push(restored.id);
+    }
+    if (editingCompound?.clipId === clipId) setEditingCompound(null);
+    setSelectedClipIds(restoredIds);
+    void commitProject(next, `Unpacked Compound Clip '${compound.name}' into ${restoredIds.length} clips`, true);
+    notify(`Unpacked '${compound.name}' into ${restoredIds.length} clips`, 'ui');
+  };
+
   const handleRootKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     const tag = (e.target as HTMLElement)?.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
     const isMod = e.ctrlKey || e.metaKey;
+    if (isMod && e.key.toLowerCase() === 'c') {
+      e.preventDefault();
+      e.stopPropagation();
+      copySelectedClips();
+      return;
+    }
+    if (isMod && e.key.toLowerCase() === 'v') {
+      e.preventDefault();
+      e.stopPropagation();
+      pasteClipsAt(snapBeat(usePlaybackStore.getState().currentBeat));
+      return;
+    }
     if (isMod && e.shiftKey && e.key.toLowerCase() === 'd') {
       e.preventDefault();
       e.stopPropagation();
@@ -1127,8 +1425,14 @@ export const ArrangementView: React.FC = () => {
         return;
       }
     }
-    if (e.key === 'Escape' && selectedClipIds.length > 1) {
-      setSelectedClipIds(selectedClipId ? [selectedClipId] : []);
+    if (e.key === 'Escape') {
+      if (editingCompound) {
+        setEditingCompound(null);
+        return;
+      }
+      if (selectedClipIds.length > 1) {
+        setSelectedClipIds(selectedClipId ? [selectedClipId] : []);
+      }
     }
   };
 
@@ -1582,6 +1886,92 @@ export const ArrangementView: React.FC = () => {
   };
   const ctxTrack = ctxMenu ? project.tracks.find((t) => t.id === ctxMenu.trackId) || null : null;
   const ctxClip = ctxTrack && ctxMenu ? ctxTrack.clips.find((c) => c.id === ctxMenu.clipId) || null : null;
+  const emptyTrack = emptyCtxMenu ? project.tracks.find((t) => t.id === emptyCtxMenu.trackId) || null : null;
+  const editingCompTrack = editingCompound
+    ? project.tracks.find((t) => t.id === editingCompound.trackId) || null
+    : null;
+  const editingCompClip =
+    editingCompTrack && editingCompound
+      ? editingCompTrack.clips.find((c) => c.id === editingCompound.clipId && c.is_compound) || null
+      : null;
+
+  const activeSelCount = selectedClipIds.length > 0 ? selectedClipIds.length : selectedClipId ? 1 : 0;
+  const anySelectedGrouped = useMemo(() => {
+    const ids = new Set(selectedClipIds.length > 0 ? selectedClipIds : selectedClipId ? [selectedClipId] : []);
+    for (const t of project.tracks) {
+      for (const c of t.clips) {
+        if (ids.has(c.id) && c.clip_group_id) return true;
+      }
+    }
+    return false;
+  }, [project.tracks, selectedClipIds, selectedClipId]);
+
+  const handleCompoundChildDrag = (
+    e: React.MouseEvent,
+    childIdx: number,
+    mode: 'move' | 'trim-right'
+  ) => {
+    if (e.button !== 0 || !editingCompTrack || !editingCompClip) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const origChild = editingCompClip.compound_children?.[childIdx];
+    if (!origChild) return;
+    const startX = e.clientX;
+    const origStart = origChild.clip.start_beat;
+    const origDur = origChild.clip.duration_beats;
+    let moved = false;
+    document.body.classList.add('virgo-dragging');
+
+    const onMove = (me: MouseEvent) => {
+      const dBeats = (me.clientX - startX) / pxPerBeat;
+      if (!moved && Math.abs(me.clientX - startX) < 3) return;
+      moved = true;
+      const latest = useDawStore.getState().project;
+      if (!latest) return;
+      const next = structuredClone(latest);
+      const t = next.tracks.find((tr2) => tr2.id === editingCompTrack.id);
+      const comp = t?.clips.find((cl) => cl.id === editingCompClip.id);
+      const ch = comp?.compound_children?.[childIdx];
+      if (!comp || !ch) return;
+      if (mode === 'move') {
+        ch.clip.start_beat = Math.max(0, Number(snapBeat(origStart + dBeats).toFixed(4)));
+      } else {
+        ch.clip.duration_beats = Math.max(0.25, Number(snapBeat(origDur + dBeats).toFixed(4)));
+      }
+      const maxEnd = Math.max(
+        0.5,
+        ...(comp.compound_children || []).map((x) => x.clip.start_beat + x.clip.duration_beats)
+      );
+      comp.duration_beats = Number(maxEnd.toFixed(4));
+      useDawStore.setState({ project: next });
+    };
+
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      document.body.classList.remove('virgo-dragging');
+      if (moved) {
+        const latest = useDawStore.getState().project;
+        if (latest) {
+          void commitProject(latest, `Edited child clip inside '${editingCompClip.name}'`, true);
+        }
+      }
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  const toggleCompoundChildMute = (childIdx: number) => {
+    if (!editingCompTrack || !editingCompClip) return;
+    const next = structuredClone(project);
+    const t = next.tracks.find((tr2) => tr2.id === editingCompTrack.id);
+    const comp = t?.clips.find((cl) => cl.id === editingCompClip.id);
+    const ch = comp?.compound_children?.[childIdx];
+    if (!ch) return;
+    ch.clip.muted = !ch.clip.muted;
+    void commitProject(next, `${ch.clip.muted ? 'Muted' : 'Unmuted'} '${ch.clip.name}' inside compound`, true);
+  };
+
   const CLIP_SWATCHES = ['#38bdf8', '#a855f7', '#ec4899', '#f59e0b', '#22c55e', '#f43f5e', '#2dd4bf', '#eab308'];
 
   const markers = [...(project.markers || [])].sort((a, b) => a.beat - b.beat);
@@ -1649,13 +2039,15 @@ export const ArrangementView: React.FC = () => {
             <button
               ref={addTrackBtnRef}
               onClick={() => setShowAddTrackMenu((v) => !v)}
-              className={`studio-btn-primary text-[11px] py-1 px-2.5 virgo-press ${
+              className={`studio-btn-primary text-[11px] py-1 px-2.5 inline-flex items-center gap-1.5 whitespace-nowrap virgo-press ${
                 showAddTrackMenu ? 'ring-1 ring-[var(--v-primary-green)]' : ''
               }`}
-              title={tr ? 'Yeni kanal ekle (Synth, Enstrüman, Davul, Vokal)' : 'Add a new track (Synth, Real Instrument, Drums, Vocal)'}
+              data-vtip-title={tr ? 'Kanal Ekle' : 'Add Track'}
+              data-vtip-key="Ctrl+T"
+              data-vtip-desc={tr ? 'Yeni Synth, Enstrüman (SF2), Davul veya Vokal kanalı ekle.' : 'Add a new Synth, Real Instrument (SF2), Drum Kit, or Vocal track.'}
             >
               <Plus className="w-3.5 h-3.5 shrink-0" />
-              <span>{tr ? 'Kanal Ekle' : 'Add Track'}</span>
+              <span className="whitespace-nowrap">{tr ? 'Kanal Ekle' : 'Add Track'}</span>
               <ChevronDown className={`w-3 h-3 shrink-0 opacity-80 transition-transform duration-150 ${showAddTrackMenu ? 'rotate-180' : ''}`} />
             </button>
             <PortalPopover
@@ -1746,7 +2138,8 @@ export const ArrangementView: React.FC = () => {
           <button
             onClick={() => audioFileInputRef.current?.click()}
             className="studio-btn border-sky-400/40 text-sky-300"
-            title={tr ? 'MP3, WAV, M4A (telefon kayıtları), OGG veya FLAC dosyasını içe aktar' : 'Import MP3, WAV, M4A (phone recordings), OGG or FLAC onto timeline (or drag & drop files directly)'}
+            data-vtip-title={tr ? 'Ses İçe Aktar' : 'Import Audio'}
+            data-vtip-desc={tr ? 'MP3, WAV, M4A, OGG veya FLAC dosyasını doğrudan zaman çizelgesine ekle.' : 'Import MP3, WAV, M4A, OGG or FLAC audio onto the timeline.'}
           >
             <Upload className="w-3 h-3 text-sky-400" /> {tr ? 'İçe Aktar' : 'Import'}
           </button>
@@ -1756,7 +2149,9 @@ export const ArrangementView: React.FC = () => {
               setCreatingGroup(true);
             }}
             className="studio-btn border-amber-400/40 text-amber-300"
-            title={tr ? 'Yeni Kanal Grubu Oluştur (toplu susturma/solo için)' : 'Create Track Group (for 1-click group Mute / Solo A/B testing)'}
+            data-vtip-title={tr ? 'Kanal Grubu' : 'Track Group'}
+            data-vtip-key="Shift+G"
+            data-vtip-desc={tr ? 'Kanalları gruplayıp tek tıkla toplu susturma / solo A/B yap.' : 'Create a track folder group for 1-click Mute / Solo A/B.'}
           >
             <FolderPlus className="w-3 h-3 text-amber-400" /> {tr ? 'Grup' : 'Group'}
           </button>
@@ -1767,7 +2162,9 @@ export const ArrangementView: React.FC = () => {
               ref={markerBtnRef}
               onClick={() => setShowMarkerMenu((v) => !v)}
               className={`studio-btn border-yellow-400/40 text-yellow-200 ${showMarkerMenu ? 'studio-btn-active' : ''}`}
-              title={tr ? 'İmleç konumuna şarkı bölümü işaretçisi ekle (Intro/Verse/Chorus)' : 'Add a Section Marker (Intro, Verse, Chorus, Bridge) at playhead'}
+              data-vtip-title={tr ? 'Bölüm İşaretçisi' : 'Section Marker'}
+              data-vtip-key="Shift+M"
+              data-vtip-desc={tr ? 'İmleç konumuna Intro, Verse, Chorus veya Bridge işareti ekle.' : 'Drop a Section Marker (Intro, Verse, Chorus, Bridge) at the playhead.'}
             >
               <Flag className="w-3 h-3 text-yellow-300" /> {tr ? 'İşaret' : 'Marker'}
               {markers.length > 0 && <span className="text-[9px] font-mono opacity-80">({markers.length})</span>}
@@ -1834,7 +2231,9 @@ export const ArrangementView: React.FC = () => {
           <button
             onClick={() => setShowTempoLane(!showTempoLane)}
             className={`studio-btn ${showTempoLane ? 'studio-btn-active text-amber-200 border-amber-400/60' : 'text-slate-300'}`}
-            title={tr ? 'Grafiksel Tempo Eğrisi şeridini aç/kapat' : 'Toggle Graphical Tempo Map Lane (Step & Ramp BPM changes)'}
+            data-vtip-title={tr ? 'Tempo Eğrisi' : 'Tempo Map Lane'}
+            data-vtip-key="Alt+T"
+            data-vtip-desc={tr ? 'Zaman içinde BPM değişimleri (ani veya yumuşak geçiş) çiz.' : 'Show or hide the interactive Tempo Automation lane for BPM ramps and drops.'}
           >
             <Activity className="w-3 h-3 text-amber-400" /> Tempo
             {tempoPoints.length > 0 && <span className="text-[9px] font-mono text-amber-300">({tempoPoints.length})</span>}
@@ -1842,31 +2241,7 @@ export const ArrangementView: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          {/* Select vs FL-style Clip Paint Brush Toggle */}
-          <div className="flex items-center rounded border border-[var(--v-border)] bg-[var(--v-surface)] p-0.5 gap-0.5">
-            <button
-              onClick={() => setArrangementTool('select')}
-              className={`px-2 py-0.5 rounded text-[10px] font-mono font-semibold flex items-center gap-1 transition-all ${
-                arrangementTool === 'select'
-                  ? 'bg-[var(--v-elevated)] text-[var(--v-primary-yellow)] border border-[var(--v-primary-green)]/50'
-                  : 'text-slate-400 hover:text-slate-200 border border-transparent'
-              }`}
-              title={tr ? 'Seç / Taşı Aracı (B ile fırçaya geç)' : 'Select & Move Tool (press B for Paint Brush)'}
-            >
-              <MousePointer2 className="w-3 h-3" /> {tr ? 'Seç' : 'Select'}
-            </button>
-            <button
-              onClick={() => setArrangementTool('paint')}
-              className={`px-2 py-0.5 rounded text-[10px] font-mono font-semibold flex items-center gap-1 transition-all ${
-                arrangementTool === 'paint'
-                  ? 'bg-[var(--v-primary-green)]/20 text-[var(--v-primary-green)] border border-[var(--v-primary-green)]/60 shadow-[0_0_8px_rgba(74,222,128,0.2)]'
-                  : 'text-slate-400 hover:text-slate-200 border border-transparent'
-              }`}
-              title={tr ? 'Klip Boyama Fırçası (B) — tıklayıp sürükleyerek klibi arka arkaya boya' : 'Clip Paint Brush (B) — click & drag across bars to paint clip copies'}
-            >
-              <Paintbrush className="w-3 h-3" /> {tr ? 'Boya' : 'Paint'}
-            </button>
-          </div>
+          {/* Paint-Linked modifier (only shown when Paint Brush tool is active on the Left Quick-Edit Rail) */}
           {arrangementTool === 'paint' && (
             <button
               onClick={() => setPaintLinked((v) => !v)}
@@ -1875,53 +2250,37 @@ export const ArrangementView: React.FC = () => {
                   ? 'bg-amber-400/20 border-amber-400/60 text-amber-300'
                   : 'bg-[var(--v-surface)] border-[var(--v-border)] text-slate-400 hover:text-slate-200'
               }`}
-              title={
+              data-vtip-title={paintLinked ? 'Paint Mode: Linked Pattern' : 'Paint Mode: Independent Copies'}
+              data-vtip-desc={
                 paintLinked
-                  ? tr
-                    ? 'Bağlı Desen AÇIK: Boyanan MIDI kopyaları birlikte güncellenir'
-                    : 'Linked Pattern ON: painted MIDI clips stay synced when edited in Piano Roll'
-                  : tr
-                  ? 'Bağlı Desen KAPALI: Her boyanan klip bağımsız olur'
-                  : 'Linked Pattern OFF: painted clips are independent copies'
+                  ? 'Painted MIDI copies stay linked so Piano Roll edits update every copy together.'
+                  : 'Each painted clip is created as an independent copy.'
               }
             >
               <Link2 className="w-3 h-3" /> {paintLinked ? (tr ? 'Bağlı' : 'Linked') : (tr ? 'Bağımsız' : 'Unique')}
             </button>
           )}
 
-          <div className="h-4 w-px bg-[var(--v-border)] mx-0.5" />
-
+          {/* Multi-Select Indicator Badge */}
           {selectedClipIds.length > 1 && (
-            <span className="px-1.5 py-0.5 rounded bg-sky-500/20 border border-sky-400/45 text-sky-200 text-[10px] font-mono">
-              {selectedClipIds.length} {tr ? 'klip' : 'clips'}
-            </span>
+            <div className="flex items-center gap-1">
+              <span
+                className="px-2 py-0.5 rounded bg-sky-500/20 border border-sky-400/45 text-sky-200 text-[10px] font-mono font-semibold"
+                data-vtip-title={`${selectedClipIds.length} Clips Selected`}
+                data-vtip-desc="Right-click selected clips to Group, Create Compound Clip, Copy, or Duplicate together."
+              >
+                {selectedClipIds.length} {tr ? 'klip' : 'clips'}
+              </span>
+              <button
+                onClick={createCompoundClip}
+                className="studio-btn text-[10px] py-0.5 px-1.5 border-purple-400/50 text-purple-200 hover:bg-purple-500/20"
+                data-vtip-title={tr ? 'Bileşik Klip Oluştur' : 'Create Compound Clip'}
+                data-vtip-desc="Pack all selected clips into a single clean compound container. Double-click to edit inside."
+              >
+                <Box className="w-3 h-3 text-purple-300" /> {tr ? 'Bileşik' : 'Compound'}
+              </button>
+            </div>
           )}
-          <button
-            onClick={splitSelectedClip}
-            disabled={!selectedClipId}
-            className="studio-btn disabled:opacity-35"
-            title={tr ? 'Seçili Klibi İmleçten Böl (Ctrl+B)' : 'Split Selected Clip at Playhead'}
-          >
-            <Scissors className="w-3 h-3" /> {tr ? 'Böl' : 'Split'}
-          </button>
-          <button
-            onClick={duplicateSelectedClip}
-            disabled={!selectedClipId && selectedClipIds.length === 0}
-            className="studio-btn disabled:opacity-35"
-            title={tr ? 'Seçili Klibi/Klipleri Çoğalt (Ctrl+D)' : 'Duplicate Selected Clip(s) (Ctrl+D)'}
-          >
-            <Copy className="w-3 h-3" /> {tr ? 'Çoğalt' : 'Dup'}
-          </button>
-          <button
-            onClick={deleteSelectedClip}
-            disabled={!selectedClipId && selectedClipIds.length === 0}
-            className="studio-btn disabled:opacity-35 hover:text-rose-400"
-            title={tr ? 'Seçili Klibi/Klipleri Sil (Del)' : 'Delete Selected Clip(s) (Del)'}
-          >
-            <Trash2 className="w-3 h-3" />
-          </button>
-
-          <div className="h-4 w-px bg-[var(--v-border)] mx-1" />
 
           {/* Grid Snap Selector */}
           <span className="text-[10px] text-[var(--v-muted)] font-mono">{tr ? 'Izgara:' : 'Snap:'}</span>
@@ -1929,7 +2288,8 @@ export const ArrangementView: React.FC = () => {
             value={snapDiv}
             onChange={(e) => setSnapDiv(Number(e.target.value))}
             className="studio-input py-0.5 px-1.5 text-[10px] font-mono"
-            title={tr ? 'Zaman Çizelgesi Izgara Hassasiyeti' : 'Timeline Grid Snap Resolution'}
+            data-vtip-title={tr ? 'Izgara Hassasiyeti' : 'Timeline Grid Snap'}
+            data-vtip-desc={tr ? 'Klip taşıma ve kırpma hizalama adımı (1/16, 1/8, Vuruş veya Serbest).' : 'Snap resolution when moving, trimming, or pasting clips on the timeline.'}
           >
             <option value={4}>1/16</option>
             <option value={2}>1/8</option>
@@ -1949,7 +2309,8 @@ export const ArrangementView: React.FC = () => {
               updateTransport({ loop_end_beat: Math.max(minEnd, bars * beatsPerBar) });
             }}
             className="studio-input w-12 text-center font-mono text-[11px]"
-            title={tr ? 'Ölçü Cinsinden Döngü Uzunluğu' : 'Loop Length in Bars'}
+            data-vtip-title={tr ? 'Döngü Uzunluğu' : 'Loop Length (Bars)'}
+            data-vtip-desc={tr ? 'Döngü bitişini ölçü sayısına göre hızlıca ayarla.' : 'Set the loop brace end position in musical bars.'}
           />
 
           {/* Time-Range Structural Arrangement Operations (Duplicate / Insert Silence / Ripple Cut) */}
@@ -1958,7 +2319,8 @@ export const ArrangementView: React.FC = () => {
               ref={rangeBtnRef}
               onClick={() => setShowRangeMenu((v) => !v)}
               className={`studio-btn text-[10px] ${showRangeMenu ? 'studio-btn-active' : 'text-violet-200 border-violet-400/35'}`}
-              title={tr ? 'Döngü aralığında zaman işlemleri (Çoğalt / Sessizlik Ekle / Kes)' : 'Time-Range operations on Loop region (Duplicate / Insert Silence / Ripple Delete)'}
+              data-vtip-title={tr ? 'Zaman Aralığı İşlemleri' : 'Time-Range Operations'}
+              data-vtip-desc={tr ? 'Seçili döngü aralığını çoğalt, sessizlik ekle veya kaydırarak kes.' : 'Duplicate the loop region, insert silence, or ripple-delete across all tracks.'}
             >
               {tr ? 'Aralık' : 'Range'} <ChevronDown className="w-3 h-3 opacity-75" />
             </button>
@@ -2019,7 +2381,8 @@ export const ArrangementView: React.FC = () => {
                 ? 'bg-[var(--v-primary-green)]/20 border-[var(--v-primary-green)]/70 text-[var(--v-primary-green)] shadow-[0_0_8px_rgba(74,222,128,0.2)]'
                 : 'bg-[var(--v-surface)] border-[var(--v-border)] text-slate-400 hover:text-slate-200'
             }`}
-            title={followPlayhead ? (tr ? 'İmleci Takip Et: AÇIK' : 'Follow Playhead: ON (click to disable auto-scroll)') : (tr ? 'İmleci Takip Et: KAPALI' : 'Follow Playhead: OFF (click to auto-scroll timeline during playback)')}
+            data-vtip-title={followPlayhead ? 'Follow Playhead: ON' : 'Follow Playhead: OFF'}
+            data-vtip-desc={followPlayhead ? 'Timeline scrolls automatically during playback. Click to disable.' : 'Click to keep the playhead centered as the song plays.'}
           >
             <ArrowRightToLine className="w-3 h-3" /> {tr ? 'Takip' : 'Follow'}
           </button>
@@ -2027,17 +2390,33 @@ export const ArrangementView: React.FC = () => {
           <button
             onClick={() => setLaneHeight((h) => (h === 84 ? 106 : h === 106 ? 68 : 84))}
             className="studio-btn px-1.5 text-[10px] font-mono"
-            title={tr ? 'Kanal Yüksekliğini Değiştir' : 'Cycle Track Lane Height'}
+            data-vtip-title={tr ? 'Kanal Yüksekliği' : 'Track Height'}
+            data-vtip-desc={tr ? 'Kanal yüksekliğini İnce / Orta / Büyük arasında değiştir.' : 'Cycle arrangement track rows between Slim, Medium, and Tall.'}
           >
             {laneHeight === 106 ? (tr ? 'Büyük' : 'Tall') : laneHeight === 68 ? (tr ? 'İnce' : 'Slim') : (tr ? 'Orta' : 'Med')}
           </button>
-          <button onClick={fitToSong} className="studio-btn px-1.5" title={tr ? 'Tüm Şarkıyı Ekrana Sığdır' : 'Fit Entire Song to View'}>
+          <button
+            onClick={fitToSong}
+            className="studio-btn px-1.5"
+            data-vtip-title={tr ? 'Şarkıyı Ekrana Sığdır' : 'Fit Song to View'}
+            data-vtip-desc="Auto-zoom the timeline so every clip fits comfortably in view."
+          >
             <Maximize2 className="w-3 h-3" />
           </button>
-          <button onClick={() => setPxPerBeat((z) => Math.max(12, z - 5))} className="studio-btn px-1.5" title={tr ? 'Uzaklaştır' : 'Zoom Out'}>
+          <button
+            onClick={() => setPxPerBeat((z) => Math.max(12, z - 5))}
+            className="studio-btn px-1.5"
+            data-vtip-title={tr ? 'Uzaklaştır' : 'Zoom Out'}
+            data-vtip-desc="Decrease horizontal timeline zoom."
+          >
             <ZoomOut className="w-3.5 h-3.5" />
           </button>
-          <button onClick={() => setPxPerBeat((z) => Math.min(84, z + 5))} className="studio-btn px-1.5" title={tr ? 'Yakınlaştır' : 'Zoom In'}>
+          <button
+            onClick={() => setPxPerBeat((z) => Math.min(84, z + 5))}
+            className="studio-btn px-1.5"
+            data-vtip-title={tr ? 'Yakınlaştır' : 'Zoom In'}
+            data-vtip-desc="Increase horizontal timeline zoom for finer beat detail."
+          >
             <ZoomIn className="w-3.5 h-3.5" />
           </button>
         </div>
@@ -2155,12 +2534,166 @@ export const ArrangementView: React.FC = () => {
         </div>
       )}
 
-      {/* Main Split: Fixed Pro Track Headers + Scrollable Studio Timeline */}
+      {/* Inline Compound Clip Sub-Timeline Editor (entered by double-clicking a Compound Clip) */}
+      {editingCompTrack && editingCompClip ? (
+        <div className="flex-1 flex flex-col overflow-hidden virgo-bg">
+          <div className="px-3 py-2 bg-purple-950/55 border-b border-purple-400/40 flex flex-wrap items-center justify-between gap-2 shrink-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <button
+                onClick={() => setEditingCompound(null)}
+                className="studio-btn text-[11px] py-1 px-2.5 border-purple-400/55 text-purple-100 hover:bg-purple-500/25"
+                data-vtip-title="Back to Main Timeline"
+                data-vtip-key="Esc"
+                data-vtip-desc="Exit this Compound Clip and return to the full song arrangement."
+              >
+                <ArrowLeft className="w-3.5 h-3.5" /> {tr ? 'Ana Zaman Çizelgesi' : 'Back to Timeline'}
+              </button>
+              <span className="text-purple-400/60">/</span>
+              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-purple-100 truncate">
+                <Box className="w-3.5 h-3.5 text-purple-300 shrink-0" />
+                {editingCompClip.name}
+              </span>
+              <span className="px-1.5 py-0.5 rounded bg-purple-500/25 border border-purple-400/40 text-[10px] font-mono text-purple-200">
+                {(editingCompClip.compound_children || []).length} clips · {(editingCompClip.duration_beats / beatsPerBar).toFixed(1)} bars
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="hidden lg:inline text-[10px] text-purple-200/75 font-mono">
+                Drag clips to adjust timing · Drag right edge to trim · Plays live through original tracks
+              </span>
+              <button
+                onClick={() => unpackCompoundClip(editingCompTrack.id, editingCompClip.id)}
+                className="studio-btn text-[11px] py-1 px-2.5 border-amber-400/50 text-amber-200 hover:bg-amber-500/20"
+                data-vtip-title="Undo / Unpack Compound Clip"
+                data-vtip-desc="Restore every nested clip back onto its original track in the main arrangement."
+              >
+                <Ungroup className="w-3.5 h-3.5" /> {tr ? 'Bileşik Klibi Çöz' : 'Unpack Compound'}
+              </button>
+            </div>
+          </div>
+
+          <div className="flex-1 overflow-auto relative">
+            <div className="min-w-full" style={{ width: Math.max(900, (editingCompClip.duration_beats + beatsPerBar * 4) * pxPerBeat + 240) }}>
+              {/* Compound Sub-Ruler */}
+              <div
+                className="h-9 sticky top-0 z-30 flex border-b border-[var(--v-border)] shadow-md"
+                style={{ backgroundColor: 'var(--v-panel)' }}
+              >
+                <div
+                  className="w-[240px] shrink-0 px-3 flex items-center justify-between border-r border-[var(--v-border)] text-[10px] font-mono uppercase text-purple-300 sticky left-0 z-40"
+                  style={{ backgroundColor: 'var(--v-panel)' }}
+                >
+                  <span>Source Track</span>
+                  <span>Offset +0.0b</span>
+                </div>
+                <div className="flex-1 relative">
+                  {Array.from({ length: Math.max(8, Math.ceil(editingCompClip.duration_beats / beatsPerBar) + 4) }).map((_, bIdx) => (
+                    <div
+                      key={bIdx}
+                      className="absolute top-0 bottom-0 border-l border-purple-400/25 pl-1.5 pt-2 text-[10px] font-mono text-purple-200/80"
+                      style={{ left: bIdx * beatsPerBar * pxPerBeat }}
+                    >
+                      +{bIdx + 1}
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Nested Child Clip Rows */}
+              {(editingCompClip.compound_children || []).map((child, idx) => {
+                const origTrack = project.tracks.find((t) => t.id === child.track_id);
+                const rowColor = child.clip.color || origTrack?.color || '#a855f7';
+                const leftPx = child.clip.start_beat * pxPerBeat;
+                const widthPx = Math.max(36, child.clip.duration_beats * pxPerBeat);
+                return (
+                  <div key={`${child.clip.id}_${idx}`} className="flex border-b border-white/[0.07]" style={{ height: 74 }}>
+                    <div
+                      className="w-[240px] shrink-0 px-3 py-2 border-r border-[var(--v-border)] flex items-center justify-between gap-2 sticky left-0 z-20"
+                      style={{ backgroundColor: 'var(--v-panel)' }}
+                    >
+                      <div className="min-w-0 flex items-center gap-2">
+                        <span className="w-2 h-8 rounded-full shrink-0" style={{ backgroundColor: rowColor }} />
+                        <div className="min-w-0">
+                          <div className="text-[11px] font-semibold text-slate-100 truncate">{child.clip.name}</div>
+                          <div className="text-[9.5px] font-mono text-[var(--v-muted)] truncate">
+                            {origTrack?.name || child.track_name} · {child.clip.type.toUpperCase()}
+                          </div>
+                        </div>
+                      </div>
+                      <button
+                        onClick={() => toggleCompoundChildMute(idx)}
+                        className={`w-6 h-6 rounded text-[10px] font-bold border transition-colors shrink-0 ${
+                          child.clip.muted
+                            ? 'bg-amber-400 border-amber-300 text-black'
+                            : 'bg-[var(--v-surface)] border-[var(--v-border)] text-slate-400 hover:text-white'
+                        }`}
+                        data-vtip-title={child.clip.muted ? 'Unmute Child Clip' : 'Mute Child Clip'}
+                        data-vtip-desc="Toggle playback of this nested clip inside the compound container."
+                      >
+                        M
+                      </button>
+                    </div>
+                    <div
+                      className="flex-1 relative"
+                      style={{
+                        backgroundImage: `repeating-linear-gradient(to right, rgba(168,85,247,0.08) 0 1px, transparent 1px ${pxPerBeat}px)`,
+                      }}
+                    >
+                      <div
+                        onMouseDown={(e) => handleCompoundChildDrag(e, idx, 'move')}
+                        className={`absolute top-2 bottom-2 rounded-md overflow-hidden cursor-grab active:cursor-grabbing border ${
+                          child.clip.muted ? 'opacity-40 saturate-50' : ''
+                        }`}
+                        style={{
+                          left: leftPx,
+                          width: widthPx,
+                          borderColor: rowColor,
+                          background: `linear-gradient(180deg, ${rowColor}30 0%, rgba(12,16,24,0.92) 100%)`,
+                          boxShadow: `0 4px 14px -4px ${rowColor}55`,
+                        }}
+                      >
+                        <div
+                          className="h-[19px] px-2 flex items-center justify-between text-[10px] font-semibold text-black"
+                          style={{ background: `linear-gradient(90deg, ${rowColor}dd, ${rowColor}99)` }}
+                        >
+                          <span className="truncate">{child.clip.name}</span>
+                          <span className="font-mono text-[8.5px] bg-black/25 px-1 rounded">
+                            {child.clip.duration_beats.toFixed(1)}b
+                          </span>
+                        </div>
+                        <div className="h-[calc(100%-19px)] px-0.5 py-0.5">
+                          {child.clip.type === 'midi' ? (
+                            <MidiClipPreview clip={child.clip} color={rowColor} isSelected />
+                          ) : (
+                            <AudioWaveformPreview clip={child.clip} color={rowColor} />
+                          )}
+                        </div>
+                        <div
+                          onMouseDown={(e) => handleCompoundChildDrag(e, idx, 'trim-right')}
+                          className="absolute right-0 top-[19px] bottom-0 w-2.5 cursor-ew-resize hover:bg-white/35"
+                          title="Drag to trim child clip duration"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      ) : (
+      /* Main Split: Fixed Pro Track Headers + Scrollable Studio Timeline */
       <div ref={scrollContainerRef} className="flex-1 flex overflow-auto relative">
-        {/* Track Header Column */}
-        <div className="w-[268px] shrink-0 min-h-full h-max virgo-panel border-r border-[var(--v-border)] sticky left-0 z-30 shadow-[4px_0_16px_rgba(0,0,0,0.35)]">
-          {/* Ruler Header Corner */}
-          <div className="h-12 border-b border-[var(--v-border)] px-3 flex items-center justify-between text-[10px] text-[var(--v-muted)] font-mono bg-[var(--v-surface)]/80 sticky top-0 z-30">
+        {/* Track Header Column (Opaque sticky left column — never lets tracks bleed underneath) */}
+        <div
+          className="w-[268px] shrink-0 min-h-full h-max border-r border-[var(--v-border)] sticky left-0 z-[45] shadow-[4px_0_16px_rgba(0,0,0,0.45)]"
+          style={{ backgroundColor: 'var(--v-panel)' }}
+        >
+          {/* Ruler Header Corner (100% solid opaque, highest sticky layer inside Track Header Column) */}
+          <div
+            className="h-12 border-b border-[var(--v-border)] px-3 flex items-center justify-between text-[10px] text-[var(--v-muted)] font-mono sticky top-0 z-[30] shadow-[0_2px_10px_rgba(0,0,0,0.45)]"
+            style={{ backgroundColor: 'var(--v-panel)' }}
+          >
             <div className="flex items-center gap-2">
               <span className="uppercase tracking-wider font-semibold text-slate-300">{tr ? 'Kanallar' : 'Tracks'}</span>
               <span className="px-1.5 py-0.5 rounded bg-[var(--v-elevated)] text-[var(--v-primary-yellow)] text-[9px]">
@@ -2174,7 +2707,10 @@ export const ArrangementView: React.FC = () => {
 
           {/* Synchronized Tempo Curve Lane Left Header */}
           {showTempoLane && (
-            <div className="h-[68px] border-b border-[var(--v-border)] px-3 py-1.5 bg-[#0e131e] flex flex-col justify-between">
+            <div
+              className="h-[68px] border-b border-[var(--v-border)] px-3 py-1.5 flex flex-col justify-between sticky top-12 z-[25] shadow-sm"
+              style={{ backgroundColor: 'var(--v-surface)' }}
+            >
               <div className="flex items-center justify-between">
                 <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-amber-300 flex items-center gap-1">
                   <Activity className="w-3 h-3" /> Tempo Map
@@ -2214,11 +2750,25 @@ export const ArrangementView: React.FC = () => {
                 key={track.id}
                 data-track-header-id={track.id}
                 data-track-header-idx={trkIdx}
-                className={`border-b border-[var(--v-border-soft)] group/trk transition-all ${
+                style={
+                  dragTrackId === track.id
+                    ? {
+                        transform: `translateY(${trackDragDy}px)`,
+                        zIndex: 20,
+                        position: 'relative',
+                        backgroundColor: 'var(--v-elevated)',
+                      }
+                    : undefined
+                }
+                className={`border-b border-[var(--v-border-soft)] group/trk ${
+                  dragTrackId === track.id
+                    ? 'ring-2 ring-[var(--v-primary-yellow)] shadow-[0_12px_28px_rgba(0,0,0,0.72)] rounded-md'
+                    : 'transition-colors'
+                } ${
                   isDropTarget
                     ? 'border-t-2 border-t-[var(--v-primary-yellow)] shadow-[inset_0_3px_0_0_var(--v-primary-yellow)]'
                     : ''
-                } ${dragTrackId === track.id ? 'opacity-40 scale-[0.99]' : ''}`}
+                }`}
               >
                 <div
                   onClick={() => selectTrack(track.id)}
@@ -2229,7 +2779,7 @@ export const ArrangementView: React.FC = () => {
                       : undefined,
                   }}
                   className={`pl-2 pr-2 py-1.5 flex items-stretch gap-1.5 cursor-pointer transition-colors relative ${
-                    selected ? '' : 'hover:bg-[var(--v-surface)]/80'
+                    selected ? '' : 'hover:bg-[var(--v-surface)]'
                   } ${!isAudible ? 'opacity-55' : ''}`}
                 >
                   {/* Color Accent Spine */}
@@ -2263,54 +2813,36 @@ export const ArrangementView: React.FC = () => {
                         let active = false;
                         let latestToIdx = trkIdx;
                         const onMove = (me: MouseEvent) => {
-                          if (!active && Math.abs(me.clientY - startY) < 4) return;
-                          const under = document.elementFromPoint(me.clientX, me.clientY) as HTMLElement | null;
-                          const hdr = under?.closest('[data-track-header-id]') as HTMLElement | null;
-                          const targetId = hdr?.getAttribute('data-track-header-id') || null;
-                          const targetIdxStr = hdr?.getAttribute('data-track-header-idx');
-                          if (targetIdxStr !== null && targetIdxStr !== undefined) {
-                            latestToIdx = Number(targetIdxStr);
-                          }
-                          setDropTargetTrackId(targetId && targetId !== track.id ? targetId : null);
-                          const hint =
-                            targetId && targetId !== track.id
-                              ? `Drop at Track #${latestToIdx + 1}`
-                              : 'Drag vertically to reorder track';
+                          const dy = me.clientY - startY;
+                          if (!active && Math.abs(dy) < 4) return;
                           if (!active) {
                             active = true;
                             setDragTrackId(track.id);
-                            useDragStore.getState().startDrag({
-                              payload: {
-                                kind: 'track',
-                                trackId: track.id,
-                                trackName: track.name,
-                                color: track.color,
-                                index: trkIdx,
-                              },
-                              title: track.name,
-                              subtitle: track.instrument.preset_name,
-                              badge: `#${trkIdx + 1}`,
-                              accent: track.color,
-                              x: me.clientX,
-                              y: me.clientY,
-                              hint,
-                              validDrop: Boolean(targetId && targetId !== track.id),
-                            });
-                          } else {
-                            useDragStore.getState().moveDrag(
-                              me.clientX,
-                              me.clientY,
-                              hint,
-                              Boolean(targetId && targetId !== track.id)
-                            );
+                            document.body.classList.add('virgo-dragging');
                           }
+                          setTrackDragDy(dy);
+                          // Pierce through the physically lifted track row using elementsFromPoint
+                          const stack = document.elementsFromPoint(me.clientX, me.clientY) as HTMLElement[];
+                          let targetId: string | null = null;
+                          for (const el of stack) {
+                            const hdr = el.closest('[data-track-header-id]') as HTMLElement | null;
+                            const id = hdr?.getAttribute('data-track-header-id') || null;
+                            if (hdr && id && id !== track.id) {
+                              targetId = id;
+                              const idxAttr = hdr.getAttribute('data-track-header-idx');
+                              if (idxAttr !== null) latestToIdx = Number(idxAttr);
+                              break;
+                            }
+                          }
+                          setDropTargetTrackId(targetId);
                         };
                         const onUp = () => {
                           window.removeEventListener('mousemove', onMove);
                           window.removeEventListener('mouseup', onUp);
+                          document.body.classList.remove('virgo-dragging');
                           setDragTrackId(null);
+                          setTrackDragDy(0);
                           setDropTargetTrackId(null);
-                          useDragStore.getState().endDrag();
                           if (active && latestToIdx !== trkIdx) {
                             reorderTracks(trkIdx, latestToIdx);
                           }
@@ -2320,7 +2852,7 @@ export const ArrangementView: React.FC = () => {
                       }}
                       className="cursor-grab active:cursor-grabbing hover:text-[var(--v-primary-yellow)] p-0.5 rounded"
                       data-vtip-title="Reorder Track"
-                      data-vtip-desc="Grab and drag vertically to move this track up or down in the arrangement."
+                      data-vtip-desc="Grab and drag this track header up or down directly to reorder."
                     >
                       <GripVertical className="w-3.5 h-3.5" />
                     </span>
@@ -2404,7 +2936,9 @@ export const ArrangementView: React.FC = () => {
                               ? 'bg-amber-400 border-amber-300 text-black shadow-[0_0_8px_rgba(251,191,36,0.5)]'
                               : 'bg-[#121722] border-[#263046] text-slate-400 hover:text-white'
                           }`}
-                          title="Mute Track"
+                          data-vtip-title={track.mute ? 'Unmute Track' : 'Mute Track'}
+                          data-vtip-key="M"
+                          data-vtip-desc="Silence or restore playback for this track."
                         >
                           M
                         </button>
@@ -2418,7 +2952,9 @@ export const ArrangementView: React.FC = () => {
                               ? 'bg-sky-400 border-sky-300 text-black shadow-[0_0_8px_rgba(56,189,248,0.5)]'
                               : 'bg-[#121722] border-[#263046] text-slate-400 hover:text-white'
                           }`}
-                          title="Solo Track"
+                          data-vtip-title={track.solo ? 'Unsolo Track' : 'Solo Track'}
+                          data-vtip-key="S"
+                          data-vtip-desc="Isolate this track so you only hear soloed tracks."
                         >
                           S
                         </button>
@@ -2432,7 +2968,8 @@ export const ArrangementView: React.FC = () => {
                               ? 'bg-rose-500 border-rose-400 text-white shadow-[0_0_8px_rgba(244,63,94,0.55)]'
                               : 'bg-[#121722] border-[#263046] text-slate-400 hover:text-white'
                           }`}
-                          title="Arm Track for Recording"
+                          data-vtip-title={track.armed ? 'Disarm Track' : 'Record Arm'}
+                          data-vtip-desc="Arm this track to capture live microphone audio or MIDI input."
                         >
                           R
                         </button>
@@ -2499,10 +3036,12 @@ export const ArrangementView: React.FC = () => {
                               ? 'bg-cyan-400/25 text-cyan-200 border border-cyan-400/60 shadow-[0_0_8px_rgba(34,211,238,0.35)]'
                               : 'text-slate-500 hover:text-cyan-300 hover:bg-cyan-500/10'
                           }`}
-                          title={
+                          data-vtip-title={track.frozen ? 'Unfreeze Track' : 'Freeze Track'}
+                          data-vtip-key="Alt+F"
+                          data-vtip-desc={
                             track.frozen
-                              ? 'Unfreeze Track (restore live synth, FX & plugins)'
-                              : '1-Click Freeze Track to 24-bit WAV (0% synth/FX CPU)'
+                              ? 'Restore live synth, FX, and plugins on this track.'
+                              : 'Render this track to a 24-bit WAV stem to save CPU.'
                           }
                         >
                           <Snowflake className="w-3 h-3" />
@@ -2517,7 +3056,8 @@ export const ArrangementView: React.FC = () => {
                               ? 'bg-violet-500/30 text-violet-200'
                               : 'text-slate-500 hover:text-slate-200 hover:bg-white/5'
                           }`}
-                          title="Toggle Universal Curved Automation Lane"
+                          data-vtip-title="Automation Lane"
+                          data-vtip-desc="Draw curved automation for volume, pan, synth, FX, or plugin parameters."
                         >
                           <SlidersHorizontal className="w-3 h-3" />
                         </button>
@@ -2527,7 +3067,8 @@ export const ArrangementView: React.FC = () => {
                             deleteTrack(track.id);
                           }}
                           className="p-1 rounded text-slate-500 hover:text-rose-400 hover:bg-rose-500/10 transition-colors"
-                          title="Delete Track"
+                          data-vtip-title="Delete Track"
+                          data-vtip-desc="Remove this track and its clips from the arrangement (Undoable)."
                         >
                           <Trash2 className="w-3 h-3" />
                         </button>
@@ -2695,12 +3236,13 @@ export const ArrangementView: React.FC = () => {
 
         {/* Scrollable Studio Timeline Grid */}
         <div ref={timelineRef} className="relative flex-1 min-h-full h-max flex flex-col" style={{ minWidth: timelineWidth }}>
-          {/* Three-Tier Interactive Ruler (Loop Brace + Section Markers + Bars/Beats/Timecode + Smooth Drag Scrub) */}
+          {/* Three-Tier Interactive Ruler (100% Opaque Sticky Top — stays strictly above clips & lanes) */}
           <div
             onMouseDown={handleRulerMouseDown}
-            className="h-12 virgo-panel border-b border-[var(--v-border)] relative cursor-ew-resize sticky top-0 z-20"
-            style={{ width: timelineWidth }}
-            title="Click or drag anywhere on the ruler to jump playhead immediately"
+            className="h-12 border-b border-[var(--v-border)] cursor-ew-resize sticky top-0 z-[40] shadow-[0_2px_10px_rgba(0,0,0,0.45)]"
+            style={{ width: timelineWidth, backgroundColor: 'var(--v-panel)' }}
+            data-vtip-title="Timeline Ruler"
+            data-vtip-desc="Click or drag anywhere on the ruler to jump or scrub the playhead."
           >
             {/* Top Loop Region Track */}
             <div className="absolute top-0 left-0 right-0 h-3 bg-[#0a0d14]/80 border-b border-white/5">
@@ -2815,8 +3357,8 @@ export const ArrangementView: React.FC = () => {
             <div
               onMouseDown={handleTempoLaneClick}
               onContextMenu={(e) => e.preventDefault()}
-              className="h-[68px] bg-[#0a0f18] border-b border-[var(--v-border)] relative cursor-crosshair shrink-0"
-              style={{ width: timelineWidth }}
+              className="h-[68px] border-b border-[var(--v-border)] cursor-crosshair shrink-0 sticky top-12 z-[38] shadow-sm"
+              style={{ width: timelineWidth, backgroundColor: 'var(--v-surface)' }}
               title="Click to add BPM point · Drag point to move · Double-click point for Step/Ramp · Right-click to delete"
             >
               {/* Horizontal BPM guide lines (200 / 160 / 120 / 80 BPM) */}
@@ -2958,6 +3500,7 @@ export const ArrangementView: React.FC = () => {
                     onMouseLeave={() => {
                       if (assetHoverTrackId === track.id) setAssetHoverTrackId(null);
                     }}
+                    onContextMenu={(e) => openEmptyLaneContextMenu(e, track)}
                     onMouseDown={(e) => {
                       if (e.target !== e.currentTarget || e.button !== 0) return;
                       if (arrangementTool === 'paint') {
@@ -3014,7 +3557,8 @@ export const ArrangementView: React.FC = () => {
                     {track.clips.map((clip) => {
                       const isSel = clip.id === selectedClipId || selectedClipIds.includes(clip.id);
                       const isMultiSel = selectedClipIds.length > 1 && selectedClipIds.includes(clip.id);
-                      const clipColor = clip.color || track.color;
+                      const isDraggingThis = draggingClipIds.has(clip.id);
+                      const clipColor = clip.is_compound ? '#a855f7' : clip.color || track.color;
                       const left = clip.start_beat * pxPerBeat;
                       const width = Math.max(28, clip.duration_beats * pxPerBeat);
                       const clipBars = (clip.duration_beats / beatsPerBar).toFixed(1).replace(/\.0$/, '');
@@ -3028,33 +3572,49 @@ export const ArrangementView: React.FC = () => {
                           onContextMenu={(e) => openClipContextMenu(e, track, clip)}
                           onDoubleClick={(e) => {
                             e.stopPropagation();
+                            if (clip.is_compound) {
+                              setEditingCompound({ trackId: track.id, clipId: clip.id });
+                              return;
+                            }
                             selectTrack(track.id, clip.id);
                             setShowInspector(true);
                             setActiveBottomTab(clip.type === 'audio' ? 'vocal_studio' : 'piano_roll');
                           }}
-                          className={`group absolute top-1.5 bottom-1.5 rounded-[7px] overflow-hidden cursor-grab active:cursor-grabbing transition-all ${
-                            isSel ? 'z-20' : 'z-10'
-                          } ${clip.muted ? 'opacity-45 saturate-50' : ''} ${
-                            draggingClipIds.has(clip.id)
-                              ? 'scale-[1.015] brightness-115 ring-2 ring-white/85 z-30 shadow-2xl'
-                              : ''
-                          }`}
+                          className={`group absolute top-1.5 bottom-1.5 rounded-[7px] overflow-hidden cursor-grab active:cursor-grabbing ${
+                            isDraggingThis
+                              ? 'z-30 brightness-110 ring-2 ring-white/90 shadow-[0_14px_32px_rgba(0,0,0,0.75)]'
+                              : isSel
+                              ? 'z-20 transition-shadow'
+                              : 'z-10 transition-shadow'
+                          } ${clip.muted ? 'opacity-45 saturate-50' : ''}`}
                           style={{
                             left,
                             width,
-                            background: `linear-gradient(180deg, ${clipColor}26 0%, rgba(12,16,24,0.9) 100%)`,
+                            transform:
+                              isDraggingThis && clipDragVisual
+                                ? `translateY(${clipDragVisual.dy}px)`
+                                : undefined,
+                            background: `linear-gradient(180deg, ${clipColor}26 0%, rgba(12,16,24,0.92) 100%)`,
                             border: isMultiSel
                               ? '2px solid #38bdf8'
+                              : clip.is_compound
+                              ? '2px solid #c084fc'
                               : isSel
                               ? `1.5px solid ${clipColor}`
                               : `1px solid ${clipColor}55`,
-                            boxShadow: isMultiSel
+                            boxShadow: isDraggingThis
+                              ? `0 14px 32px rgba(0,0,0,0.75), 0 0 0 1px ${clipColor}`
+                              : isMultiSel
                               ? '0 0 0 1px rgba(56,189,248,0.6), 0 6px 18px -4px rgba(56,189,248,0.45)'
                               : isSel
                               ? `0 0 0 1px rgba(255,255,255,0.28), 0 6px 20px -4px ${clipColor}55`
                               : '0 2px 8px rgba(0,0,0,0.45)',
                           }}
-                          title="Click to inspect · Drag to move · Right-click for CapCut options (Split, Voice Changer, Speed, Reverse, Fade)"
+                          title={
+                            clip.is_compound
+                              ? `Compound Clip (${(clip.compound_children || []).length} clips) — Double-click to open & edit inside · Right-click to Unpack`
+                              : 'Drag to move · Shift+Click to multi-select · Right-click for Group, Compound, Copy, Paste & FX'
+                          }
                         >
                           {/* Structured Pro Clip Title Strip */}
                           <div
@@ -3064,10 +3624,27 @@ export const ArrangementView: React.FC = () => {
                               color: '#090d14',
                             }}
                           >
-                            <span className="truncate drop-shadow-[0_1px_0_rgba(255,255,255,0.25)]">
+                            <span className="truncate drop-shadow-[0_1px_0_rgba(255,255,255,0.25)] inline-flex items-center gap-1">
+                              {clip.is_compound && <Box className="w-3 h-3 shrink-0" />}
                               {clip.name}
                             </span>
                             <div className="flex items-center gap-1 shrink-0">
+                              {clip.is_compound && (
+                                <span
+                                  className="text-[8px] font-mono bg-purple-950/90 text-purple-200 px-1 rounded inline-flex items-center gap-0.5"
+                                  title="Compound Clip — Double-click to open nested clips"
+                                >
+                                  COMP · {(clip.compound_children || []).length}
+                                </span>
+                              )}
+                              {clip.clip_group_id && (
+                                <span
+                                  className="text-[8px] font-mono bg-sky-950/90 text-sky-200 px-1 rounded"
+                                  title="Grouped clip — moves together with its group"
+                                >
+                                  GRP
+                                </span>
+                              )}
                               {clip.pattern_id && (
                                 <span
                                   className="text-[8px] font-mono bg-black/75 text-amber-300 px-1 rounded inline-flex items-center gap-0.5"
@@ -3345,9 +3922,9 @@ export const ArrangementView: React.FC = () => {
             )}
           </div>
 
-          {/* Crisp Full-Height Vertical Playhead Laser (spans entire expanded Arrangement & all tracks) */}
+          {/* Crisp Full-Height Vertical Playhead Laser (stays below sticky Ruler & Track Headers) */}
           <div
-            className="absolute top-3.5 bottom-0 w-[2px] pointer-events-none z-[25]"
+            className="absolute top-3.5 bottom-0 w-[2px] pointer-events-none z-[35]"
             style={{
               left: currentBeat * pxPerBeat,
               background: 'linear-gradient(180deg, var(--v-primary-yellow) 0%, var(--v-primary-green) 100%)',
@@ -3356,20 +3933,203 @@ export const ArrangementView: React.FC = () => {
           />
         </div>
       </div>
+      )}
 
-      {/* CapCut-Style Right-Click Clip Context Menu (Portaled & Viewport-Clamped) */}
-      {ctxMenu && ctxTrack && ctxClip && typeof document !== 'undefined' && createPortal(
+      {/* Subtle 1-Line Beat Readout Micro-Chip While Directly Grabbing Real Clips (NO bulky prop box!) */}
+      {clipDragVisual && typeof document !== 'undefined' && createPortal(
+        <div
+          className="fixed z-[9970] pointer-events-none px-2 py-0.5 rounded-md bg-[#0a0d14]/92 border border-[var(--v-primary-green)]/70 text-[10px] font-mono font-semibold text-[var(--v-primary-yellow)] shadow-lg whitespace-nowrap"
+          style={{
+            left: Math.min(window.innerWidth - 180, Math.max(8, clipDragVisual.x + 14)),
+            top: Math.max(8, clipDragVisual.y - 30),
+          }}
+        >
+          {clipDragVisual.hint}
+        </div>,
+        document.body
+      )}
+
+      {/* Empty Timeline Lane Right-Click Context Menu (Paste / Add MIDI Clip / Add Marker) */}
+      {emptyCtxMenu && emptyTrack && typeof document !== 'undefined' && createPortal(
         <div
           onClick={(e) => e.stopPropagation()}
           className="fixed z-[9960] w-56 virgo-panel border border-[var(--v-border)] rounded-lg shadow-2xl py-1.5 text-xs text-[var(--v-text)] virgo-tip-enter"
           style={{
-            left: Math.max(8, Math.min(window.innerWidth - 236, ctxMenu.x)),
-            top: Math.max(8, Math.min(window.innerHeight - 380, ctxMenu.y)),
+            left: Math.max(8, Math.min(window.innerWidth - 236, emptyCtxMenu.x)),
+            top: Math.max(8, Math.min(window.innerHeight - 190, emptyCtxMenu.y)),
           }}
         >
           <div className="px-3 py-1 border-b border-[var(--v-border-soft)] text-[10px] font-mono text-[var(--v-primary-yellow)] truncate">
-            {ctxClip.name}
+            {emptyTrack.name} · Bar {(emptyCtxMenu.beat / beatsPerBar + 1).toFixed(1)}
           </div>
+          <button
+            onClick={() => {
+              if (clipboardClips.length === 0) return;
+              pasteClipsAt(emptyCtxMenu.beat, emptyTrack.id);
+              setEmptyCtxMenu(null);
+            }}
+            aria-disabled={clipboardClips.length === 0}
+            className={`w-full px-3 py-1.5 text-left flex items-center justify-between ${
+              clipboardClips.length > 0 ? 'hover:bg-white/10' : 'opacity-40 cursor-not-allowed'
+            }`}
+          >
+            <span className="flex items-center gap-2">
+              <ClipboardPaste className="w-3.5 h-3.5 text-emerald-300" />
+              {clipboardClips.length > 1
+                ? tr
+                  ? `${clipboardClips.length} Klibi Buraya Yapıştır`
+                  : `Paste ${clipboardClips.length} Clips Here`
+                : tr
+                ? 'Klibi Buraya Yapıştır'
+                : 'Paste Clip Here'}
+            </span>
+            <span className="text-[10px] font-mono text-slate-500">Ctrl+V</span>
+          </button>
+          {emptyTrack.type !== 'audio' && (
+            <button
+              onClick={() => {
+                addEmptyMidiClip(emptyTrack, emptyCtxMenu.beat);
+                setEmptyCtxMenu(null);
+              }}
+              className="w-full px-3 py-1.5 text-left hover:bg-white/10 flex items-center gap-2"
+            >
+              <Plus className="w-3.5 h-3.5 text-sky-300" />
+              {tr ? 'Buraya MIDI Klibi Ekle' : 'Add MIDI Clip Here'}
+            </button>
+          )}
+          <button
+            onClick={() => {
+              void addMarker(`Section ${markers.length + 1}`, emptyCtxMenu.beat, '#facc15');
+              setEmptyCtxMenu(null);
+            }}
+            className="w-full px-3 py-1.5 text-left hover:bg-white/10 flex items-center gap-2"
+          >
+            <Flag className="w-3.5 h-3.5 text-amber-300" />
+            {tr ? 'Buraya İşaretçi Ekle' : 'Add Section Marker Here'}
+          </button>
+        </div>,
+        document.body
+      )}
+
+      {/* Pro Multi-Clip & Compound Clip Context Menu (Portaled & Viewport-Clamped) */}
+      {ctxMenu && ctxTrack && ctxClip && typeof document !== 'undefined' && createPortal(
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="fixed z-[9960] w-60 virgo-panel border border-[var(--v-border)] rounded-lg shadow-2xl py-1.5 text-xs text-[var(--v-text)] virgo-tip-enter max-h-[85vh] overflow-y-auto"
+          style={{
+            left: Math.max(8, Math.min(window.innerWidth - 252, ctxMenu.x)),
+            top: Math.max(8, Math.min(window.innerHeight - 440, ctxMenu.y)),
+          }}
+        >
+          <div className="px-3 py-1 border-b border-[var(--v-border-soft)] text-[10px] font-mono text-[var(--v-primary-yellow)] flex items-center justify-between gap-2">
+            <span className="truncate">
+              {activeSelCount > 1 ? `${activeSelCount} ${tr ? 'Klip Seçili' : 'Clips Selected'}` : ctxClip.name}
+            </span>
+            {ctxClip.is_compound && (
+              <span className="px-1 rounded bg-purple-500/30 text-purple-200 text-[9px] shrink-0">COMP</span>
+            )}
+          </div>
+
+          {/* Compound Clip Actions */}
+          {ctxClip.is_compound && (
+            <>
+              <button
+                onClick={() => {
+                  setEditingCompound({ trackId: ctxTrack.id, clipId: ctxClip.id });
+                  setCtxMenu(null);
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-purple-500/20 text-purple-200 flex items-center justify-between font-semibold"
+              >
+                <span className="flex items-center gap-2">
+                  <Box className="w-3.5 h-3.5 text-purple-300" />
+                  {tr ? 'Bileşik Klibin İçine Gir' : 'Enter Compound Clip'}
+                </span>
+                <span className="text-[9.5px] font-mono text-purple-300/80">Dbl-Clk</span>
+              </button>
+              <button
+                onClick={() => {
+                  unpackCompoundClip(ctxTrack.id, ctxClip.id);
+                  setCtxMenu(null);
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-amber-500/20 text-amber-200 flex items-center gap-2"
+              >
+                <Ungroup className="w-3.5 h-3.5 text-amber-300" />
+                {tr ? 'Bileşik Klibi Geri Al (Çöz)' : 'Undo Compound Clip (Unpack)'}
+              </button>
+              <div className="my-1 border-t border-[var(--v-border-soft)]" />
+            </>
+          )}
+
+          {/* Copy / Paste / Group / Compound Section */}
+          <button
+            onClick={() => {
+              copySelectedClips();
+              setCtxMenu(null);
+            }}
+            className="w-full px-3 py-1.5 text-left hover:bg-white/10 flex items-center justify-between"
+          >
+            <span className="flex items-center gap-2">
+              <Clipboard className="w-3.5 h-3.5 text-sky-300" />
+              {activeSelCount > 1 ? (tr ? `${activeSelCount} Klibi Kopyala` : `Copy ${activeSelCount} Clips`) : tr ? 'Kopyala' : 'Copy'}
+            </span>
+            <span className="text-[10px] font-mono text-slate-500">Ctrl+C</span>
+          </button>
+
+          {clipboardClips.length > 0 && (
+            <button
+              onClick={() => {
+                pasteClipsAt(snapBeat(usePlaybackStore.getState().currentBeat), ctxTrack.id);
+                setCtxMenu(null);
+              }}
+              className="w-full px-3 py-1.5 text-left hover:bg-white/10 flex items-center justify-between"
+            >
+              <span className="flex items-center gap-2">
+                <ClipboardPaste className="w-3.5 h-3.5 text-emerald-300" />
+                {tr ? 'İmlece Yapıştır' : 'Paste at Playhead'}
+              </span>
+              <span className="text-[10px] font-mono text-slate-500">Ctrl+V</span>
+            </button>
+          )}
+
+          {activeSelCount >= 2 && (
+            <>
+              <button
+                onClick={() => {
+                  groupSelectedClips();
+                  setCtxMenu(null);
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-sky-500/15 text-sky-200 flex items-center gap-2"
+              >
+                <Group className="w-3.5 h-3.5 text-sky-300" />
+                {tr ? `Seçili ${activeSelCount} Klibi Grupla` : `Group ${activeSelCount} Clips`}
+              </button>
+              <button
+                onClick={() => {
+                  createCompoundClip();
+                  setCtxMenu(null);
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-purple-500/20 text-purple-200 flex items-center gap-2 font-medium"
+              >
+                <Box className="w-3.5 h-3.5 text-purple-300" />
+                {tr ? 'Bileşik Klip Oluştur' : 'Create Compound Clip'}
+              </button>
+            </>
+          )}
+
+          {(ctxClip.clip_group_id || anySelectedGrouped) && (
+            <button
+              onClick={() => {
+                ungroupSelectedClips(ctxClip.clip_group_id);
+                setCtxMenu(null);
+              }}
+              className="w-full px-3 py-1.5 text-left hover:bg-white/10 text-amber-200 flex items-center gap-2"
+            >
+              <Ungroup className="w-3.5 h-3.5 text-amber-300" />
+              {tr ? 'Klip Grubunu Çöz' : 'Ungroup Clips'}
+            </button>
+          )}
+
+          <div className="my-1 border-t border-[var(--v-border-soft)]" />
 
           <button
             onClick={() => {

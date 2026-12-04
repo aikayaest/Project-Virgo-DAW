@@ -168,6 +168,8 @@ export const ThemeSettingsModal: React.FC = () => {
   const setShowIconDescriptions = useWorkspaceStore((s) => s.setShowIconDescriptions);
   const showFeatureInfoCards = useWorkspaceStore((s) => s.showFeatureInfoCards);
   const setShowFeatureInfoCards = useWorkspaceStore((s) => s.setShowFeatureInfoCards);
+  const openHubOnLaunch = useWorkspaceStore((s) => s.openHubOnLaunch);
+  const setOpenHubOnLaunch = useWorkspaceStore((s) => s.setOpenHubOnLaunch);
   const toolbarModules = useWorkspaceStore((s) => s.modules);
   const toggleToolbarModule = useWorkspaceStore((s) => s.toggleToolbarModule);
   const leftRailOpen = useWorkspaceStore((s) => s.leftRailOpen);
@@ -1171,6 +1173,23 @@ export const ThemeSettingsModal: React.FC = () => {
                       type="checkbox"
                       checked={showFeatureInfoCards}
                       onChange={(e) => setShowFeatureInfoCards(e.target.checked)}
+                    />
+                  </label>
+                  <label className="flex items-center justify-between gap-2 cursor-pointer">
+                    <div>
+                      <div className="text-[var(--v-text)] font-medium">
+                        {isTr ? 'Açılışta Proje Merkezini (Hub) Göster' : 'Open Project Hub on Launch'}
+                      </div>
+                      <div className="text-[10px] text-[var(--v-muted)]">
+                        {isTr
+                          ? 'Virgo Studio açıldığında doğrudan proje galerisi ve şablonlarla başla.'
+                          : 'Start on the dedicated Project Hub Home screen when launching Virgo Studio.'}
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={openHubOnLaunch}
+                      onChange={(e) => setOpenHubOnLaunch(e.target.checked)}
                     />
                   </label>
                   <label className="flex items-center justify-between gap-2 cursor-pointer">

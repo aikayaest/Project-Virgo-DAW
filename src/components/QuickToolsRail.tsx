@@ -1,28 +1,25 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  Activity,
   ArrowDown,
   ArrowUp,
   Check,
+  Clipboard,
+  ClipboardPaste,
   Clock,
   Copy,
-  Flag,
-  FolderPlus,
   Layers,
   MousePointer2,
+  MoveHorizontal,
   Paintbrush,
   PanelBottom,
   PanelLeft,
   PanelRight,
   Piano,
-  Plus,
-  MoveHorizontal,
   RotateCcw,
   Scissors,
   SlidersHorizontal,
   Snowflake,
   Trash2,
-  Upload,
   Wand2,
 } from 'lucide-react';
 import { useDawStore } from '../store/useDawStore';
@@ -43,15 +40,20 @@ interface QuickToolDef {
   label: string;
   desc: string;
   keybindId?: KeybindActionId;
+  staticShortcut?: string;
   accent?: string;
   icon: React.FC<{ className?: string }>;
 }
 
+/**
+ * Deduplicated Photoshop-style Quick-Edit Tools Rail.
+ * Add Track, Import, Group, Marker, and Tempo stay cleanly on the Arrangement top bar — ZERO duplicates!
+ */
 const ALL_QUICK_TOOLS: QuickToolDef[] = [
   {
     id: 'select',
     label: 'Select / Marquee',
-    desc: 'Select, drag-move, trim, or marquee box-select clips across tracks.',
+    desc: 'Select, drag-move, cross-track drag, trim, or marquee box-select clips.',
     icon: MousePointer2,
     accent: '#facc15',
   },
@@ -64,14 +66,6 @@ const ALL_QUICK_TOOLS: QuickToolDef[] = [
     accent: '#4ade80',
   },
   {
-    id: 'add_track',
-    label: 'Add Track',
-    desc: 'Create a new Synth, SoundFont, Drum Kit, or Vocal track.',
-    keybindId: 'add_midi_track',
-    icon: Plus,
-    accent: '#4ade80',
-  },
-  {
     id: 'split',
     label: 'Split Clip',
     desc: 'Slice the selected clip cleanly at the current playhead beat.',
@@ -81,43 +75,35 @@ const ALL_QUICK_TOOLS: QuickToolDef[] = [
   },
   {
     id: 'duplicate',
-    label: 'Duplicate Clip',
-    desc: 'Duplicate the selected clip (or multi-selected group) right after itself.',
+    label: 'Duplicate Clip(s)',
+    desc: 'Duplicate the selected clip or multi-selected group immediately after itself.',
     keybindId: 'duplicate_clip',
     icon: Copy,
     accent: '#38bdf8',
   },
   {
+    id: 'copy',
+    label: 'Copy Clip(s)',
+    desc: 'Copy all selected clips to the timeline clipboard (preserving offsets).',
+    staticShortcut: 'Ctrl+C',
+    icon: Clipboard,
+    accent: '#a855f7',
+  },
+  {
+    id: 'paste',
+    label: 'Paste Clip(s)',
+    desc: 'Paste copied clips onto the timeline at the current playhead beat.',
+    staticShortcut: 'Ctrl+V',
+    icon: ClipboardPaste,
+    accent: '#a855f7',
+  },
+  {
     id: 'delete',
-    label: 'Delete Clip',
-    desc: 'Remove the selected clip(s) from the timeline (undoable with Ctrl+Z).',
+    label: 'Delete Clip(s)',
+    desc: 'Remove selected clip(s) from the timeline (undoable with Ctrl+Z).',
     keybindId: 'delete_clip',
     icon: Trash2,
     accent: '#f43f5e',
-  },
-  {
-    id: 'group',
-    label: 'Group Tracks',
-    desc: 'Create a Track Group for 1-click group Mute, Solo, and A/B testing.',
-    keybindId: 'create_group',
-    icon: FolderPlus,
-    accent: '#f59e0b',
-  },
-  {
-    id: 'marker',
-    label: 'Add Section Marker',
-    desc: 'Place an Intro, Verse, Chorus, Bridge, or custom marker at the playhead.',
-    keybindId: 'add_marker',
-    icon: Flag,
-    accent: '#facc15',
-  },
-  {
-    id: 'tempo_lane',
-    label: 'Tempo Map Curve',
-    desc: 'Toggle the graphical BPM curve lane for Step & Ramp tempo changes.',
-    keybindId: 'toggle_tempo_lane',
-    icon: Activity,
-    accent: '#fbbf24',
   },
   {
     id: 'range_ops',
@@ -128,18 +114,11 @@ const ALL_QUICK_TOOLS: QuickToolDef[] = [
   },
   {
     id: 'freeze',
-    label: 'Freeze Track',
+    label: 'Freeze / Unfreeze Track',
     desc: 'Bounce selected track to a 24-bit WAV stem for ~0% synth & FX CPU usage.',
     keybindId: 'freeze_track',
     icon: Snowflake,
     accent: '#22d3ee',
-  },
-  {
-    id: 'import_audio',
-    label: 'Import Audio',
-    desc: 'Import MP3, WAV, FLAC, OGG, or M4A phone recordings onto the timeline.',
-    icon: Upload,
-    accent: '#38bdf8',
   },
   {
     id: 'channel_rack',
@@ -176,11 +155,6 @@ const ALL_QUICK_TOOLS: QuickToolDef[] = [
 
 const TOOL_MAP = Object.fromEntries(ALL_QUICK_TOOLS.map((t) => [t.id, t])) as Record<QuickToolId, QuickToolDef>;
 
-/**
- * Photoshop-style Customizable Quick-Edit Tools Rail.
- * - Dockable on Left (default), Right, or Bottom edge.
- * - Inline Customize Popover lets users pin/unpin tools, reorder them, and click-to-rebind keyboard shortcuts!
- */
 export const QuickToolsRail: React.FC = () => {
   const position = useWorkspaceStore((s) => s.quickToolsPosition);
   const pinnedIds = useWorkspaceStore((s) => s.quickToolsIds);
@@ -188,8 +162,6 @@ export const QuickToolsRail: React.FC = () => {
   const toggleTool = useWorkspaceStore((s) => s.toggleQuickTool);
   const moveTool = useWorkspaceStore((s) => s.moveQuickTool);
   const resetQuickTools = useWorkspaceStore((s) => s.resetQuickTools);
-  const showTempoLane = useWorkspaceStore((s) => s.showTempoLane);
-  const setShowTempoLane = useWorkspaceStore((s) => s.setShowTempoLane);
   const typingPianoOn = useWorkspaceStore((s) => s.typingPianoOn);
   const setTypingPianoOn = useWorkspaceStore((s) => s.setTypingPianoOn);
   const setShowCompTempoModal = useWorkspaceStore((s) => s.setShowCompTempoModal);
@@ -222,7 +194,6 @@ export const QuickToolsRail: React.FC = () => {
     return () => window.removeEventListener(KEYBINDS_CHANGED_EVENT, reload);
   }, []);
 
-  // Capture keypress when inline-rebinding a tool shortcut
   useEffect(() => {
     if (!rebindingAction) return;
     const onKey = (e: KeyboardEvent) => {
@@ -252,26 +223,20 @@ export const QuickToolsRail: React.FC = () => {
       case 'paint':
         setArrangementTool(arrangementTool === 'paint' ? 'select' : 'paint');
         break;
-      case 'add_track':
-        triggerArrangementAction('add_track');
-        break;
       case 'split':
         void splitSelectedClipAtPlayhead();
         break;
       case 'duplicate':
         void duplicateSelectedClip();
         break;
+      case 'copy':
+        triggerArrangementAction('copy_clips');
+        break;
+      case 'paste':
+        triggerArrangementAction('paste_clips');
+        break;
       case 'delete':
         void deleteSelectedClip();
-        break;
-      case 'group':
-        triggerArrangementAction('create_group');
-        break;
-      case 'marker':
-        triggerArrangementAction('add_marker');
-        break;
-      case 'tempo_lane':
-        setShowTempoLane(!showTempoLane);
         break;
       case 'range_ops':
         triggerArrangementAction('range_ops');
@@ -279,9 +244,6 @@ export const QuickToolsRail: React.FC = () => {
       case 'freeze':
         if (selectedTrackId) void toggleTrackFreeze(selectedTrackId);
         else notify('Select a track first to freeze', 'ui');
-        break;
-      case 'import_audio':
-        triggerArrangementAction('import_audio');
         break;
       case 'channel_rack':
         setShowChannelRack(!showChannelRack);
@@ -304,7 +266,6 @@ export const QuickToolsRail: React.FC = () => {
   const isToolActive = (id: QuickToolId): boolean => {
     if (id === 'select') return arrangementTool === 'select';
     if (id === 'paint') return arrangementTool === 'paint';
-    if (id === 'tempo_lane') return showTempoLane;
     if (id === 'freeze') return selectedTrackFrozen;
     if (id === 'channel_rack') return showChannelRack;
     if (id === 'typing_piano') return typingPianoOn;
@@ -312,7 +273,7 @@ export const QuickToolsRail: React.FC = () => {
   };
 
   const isToolDisabled = (id: QuickToolId): boolean => {
-    if (id === 'split' || id === 'duplicate' || id === 'delete') return !selectedClipId;
+    if (id === 'split' || id === 'duplicate' || id === 'delete' || id === 'copy') return !selectedClipId;
     if (id === 'freeze') return !selectedTrackId;
     return false;
   };
@@ -337,23 +298,29 @@ export const QuickToolsRail: React.FC = () => {
           const Icon = def.icon;
           const active = isToolActive(id);
           const disabled = isToolDisabled(id);
-          const sc = def.keybindId ? formatCombo(keybinds[def.keybindId] || '') : undefined;
+          const sc = def.keybindId ? formatCombo(keybinds[def.keybindId] || '') : def.staticShortcut;
 
+          // NOTE: Use aria-disabled instead of native `disabled` so hover tooltips STILL show Name, Shortcut & Function!
           return (
             <button
               key={id}
-              onClick={() => executeTool(id)}
-              disabled={disabled}
-              className={`w-7 h-7 rounded-md flex items-center justify-center transition-all virgo-press border shrink-0 disabled:opacity-30 ${
-                active
+              onClick={() => {
+                if (disabled) return;
+                executeTool(id);
+              }}
+              aria-disabled={disabled}
+              className={`w-7 h-7 rounded-md flex items-center justify-center transition-all virgo-press border shrink-0 ${
+                disabled
+                  ? 'opacity-35 cursor-not-allowed border-transparent text-[var(--v-muted)]'
+                  : active
                   ? 'bg-[var(--v-elevated)] border-[var(--v-primary-green)]/65 shadow-[0_0_10px_-3px_var(--v-glow)]'
                   : 'border-transparent text-[var(--v-muted)] hover:text-[var(--v-text)] hover:bg-[var(--v-surface)]'
               }`}
-              style={active && def.accent ? { color: def.accent } : undefined}
+              style={!disabled && active && def.accent ? { color: def.accent } : undefined}
               data-vtip-side={tipSide}
               data-vtip-title={def.label}
               data-vtip-key={sc}
-              data-vtip-desc={def.desc}
+              data-vtip-desc={disabled ? `${def.desc} (Select a clip/track first)` : def.desc}
             >
               <Icon className="w-3.5 h-3.5" />
             </button>
@@ -362,7 +329,6 @@ export const QuickToolsRail: React.FC = () => {
 
       <div className={isHorizontal ? 'flex-1' : 'flex-1 min-h-2'} />
 
-      {/* Inline Customize Quick-Tools & Shortcuts Button */}
       <button
         ref={customizeBtnRef}
         onClick={() => setShowCustomize((v) => !v)}
@@ -372,8 +338,8 @@ export const QuickToolsRail: React.FC = () => {
             : 'border-transparent text-[var(--v-muted)] hover:text-[var(--v-primary-yellow)] hover:bg-[var(--v-surface)]'
         }`}
         data-vtip-side={tipSide}
-        data-vtip-title="Customize Quick Tools & Shortcuts"
-        data-vtip-desc="Pin your favorite edit tools, reorder them, move this strip (Left/Right/Bottom), or click any shortcut to rebind."
+        data-vtip-title="Customize Quick-Edit Tools"
+        data-vtip-desc="Pin/unpin tools, reorder them, move this strip (Left/Right/Bottom), or click any shortcut pill to rebind."
       >
         <SlidersHorizontal className="w-3.5 h-3.5" />
       </button>
@@ -403,13 +369,12 @@ export const QuickToolsRail: React.FC = () => {
             onClick={resetQuickTools}
             className="studio-btn py-0.5 px-1.5 text-[10px]"
             data-vtip-title="Reset Quick Tools"
-            data-vtip-desc="Restores the default Left Photoshop tool strip."
+            data-vtip-desc="Restores the default Left tool rail."
           >
             <RotateCcw className="w-3 h-3" />
           </button>
         </div>
 
-        {/* Strip Edge Position */}
         <div className="flex items-center justify-between gap-1 bg-[var(--v-surface)] p-1 rounded-lg border border-[var(--v-border-soft)]">
           <span className="text-[10px] font-mono text-[var(--v-muted)] pl-1.5">Dock Edge:</span>
           <div className="flex items-center gap-1">
@@ -435,14 +400,13 @@ export const QuickToolsRail: React.FC = () => {
           </div>
         </div>
 
-        {/* Tool Checklist + Order + Inline Keybind Editor */}
         <div className="max-h-72 overflow-y-auto space-y-1 pr-0.5">
           {ALL_QUICK_TOOLS.map((tool) => {
             const Icon = tool.icon;
             const pinned = pinnedIds.includes(tool.id);
             const pinIdx = pinnedIds.indexOf(tool.id);
             const isRecording = tool.keybindId && rebindingAction === tool.keybindId;
-            const combo = tool.keybindId ? formatCombo(keybinds[tool.keybindId] || '') : null;
+            const combo = tool.keybindId ? formatCombo(keybinds[tool.keybindId] || '') : tool.staticShortcut || null;
 
             return (
               <div
@@ -471,11 +435,9 @@ export const QuickToolsRail: React.FC = () => {
                 </button>
 
                 <div className="flex items-center gap-1 shrink-0">
-                  {tool.keybindId && (
+                  {tool.keybindId ? (
                     <button
-                      onClick={() =>
-                        setRebindingAction(isRecording ? null : tool.keybindId!)
-                      }
+                      onClick={() => setRebindingAction(isRecording ? null : tool.keybindId!)}
                       className={`px-1.5 py-0.5 rounded text-[9.5px] font-mono border transition-colors ${
                         isRecording
                           ? 'bg-amber-500/25 border-amber-400 text-amber-200 animate-pulse'
@@ -486,7 +448,11 @@ export const QuickToolsRail: React.FC = () => {
                     >
                       {isRecording ? 'Press key…' : combo || 'Bind'}
                     </button>
-                  )}
+                  ) : combo ? (
+                    <kbd className="px-1.5 py-0.5 rounded text-[9.5px] font-mono bg-[var(--v-bg)] border border-[var(--v-border)] text-[var(--v-muted)]">
+                      {combo}
+                    </kbd>
+                  ) : null}
 
                   {pinned && (
                     <div className="flex items-center">

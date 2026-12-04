@@ -16,16 +16,13 @@ export type StudioLayoutPresetId =
 export type QuickToolId =
   | 'select'
   | 'paint'
-  | 'add_track'
   | 'split'
   | 'duplicate'
   | 'delete'
-  | 'group'
-  | 'marker'
-  | 'tempo_lane'
+  | 'copy'
+  | 'paste'
   | 'range_ops'
   | 'freeze'
-  | 'import_audio'
   | 'channel_rack'
   | 'mix_doctor'
   | 'typing_piano'
@@ -76,22 +73,23 @@ export type ArrangementActionKind =
   | 'create_group'
   | 'add_marker'
   | 'import_audio'
-  | 'range_ops';
+  | 'range_ops'
+  | 'copy_clips'
+  | 'paste_clips';
 
 export const DEFAULT_QUICK_TOOLS: QuickToolId[] = [
   'select',
   'paint',
-  'add_track',
   'split',
   'duplicate',
   'delete',
-  'group',
-  'marker',
-  'tempo_lane',
+  'copy',
+  'paste',
   'freeze',
-  'import_audio',
+  'channel_rack',
   'mix_doctor',
   'typing_piano',
+  'comp_tempo',
 ];
 
 export const DEFAULT_TOOLBAR_MODULES: ToolbarModules = {
@@ -116,10 +114,10 @@ export const LAYOUT_PRESETS: Record<StudioLayoutPresetId, LayoutPresetDef> = {
   default: {
     id: 'default',
     name: 'Default Studio',
-    desc: 'Balanced layout: Instruments on Left, Inspector on Right, Piano Roll & Mixer on Bottom',
+    desc: 'Balanced layout: Instruments/SFX/Plugins on Left, Inspector/AI/Vault on Right, Editors on Bottom',
     docks: {
       left: {
-        panels: ['instruments', 'sfx', 'plugins', 'vault'],
+        panels: ['instruments', 'sfx', 'plugins'],
         open: true,
         activePrimary: 'instruments',
         activeSecondary: null,
@@ -127,7 +125,7 @@ export const LAYOUT_PRESETS: Record<StudioLayoutPresetId, LayoutPresetDef> = {
         size: 272,
       },
       right: {
-        panels: ['inspector', 'ai_producer'],
+        panels: ['inspector', 'ai_producer', 'vault'],
         open: true,
         activePrimary: 'inspector',
         activeSecondary: null,
@@ -147,10 +145,10 @@ export const LAYOUT_PRESETS: Record<StudioLayoutPresetId, LayoutPresetDef> = {
   sound_design: {
     id: 'sound_design',
     name: 'Sound Design (Stacked)',
-    desc: 'Instruments + SFX Samples split-stacked together on Left, Inspector on Right',
+    desc: 'Instruments + SFX Samples split-stacked together on Left, Inspector/Vault on Right',
     docks: {
       left: {
-        panels: ['instruments', 'sfx', 'plugins', 'vault'],
+        panels: ['instruments', 'sfx', 'plugins'],
         open: true,
         activePrimary: 'instruments',
         activeSecondary: 'sfx',
@@ -158,7 +156,7 @@ export const LAYOUT_PRESETS: Record<StudioLayoutPresetId, LayoutPresetDef> = {
         size: 292,
       },
       right: {
-        panels: ['inspector', 'ai_producer'],
+        panels: ['inspector', 'ai_producer', 'vault'],
         open: true,
         activePrimary: 'inspector',
         activeSecondary: null,
@@ -181,7 +179,7 @@ export const LAYOUT_PRESETS: Record<StudioLayoutPresetId, LayoutPresetDef> = {
     desc: 'Wide canvas with Instruments on Left and Step Sequencer open on Bottom',
     docks: {
       left: {
-        panels: ['instruments', 'sfx', 'plugins', 'vault'],
+        panels: ['instruments', 'sfx', 'plugins'],
         open: true,
         activePrimary: 'instruments',
         activeSecondary: null,
@@ -189,7 +187,7 @@ export const LAYOUT_PRESETS: Record<StudioLayoutPresetId, LayoutPresetDef> = {
         size: 264,
       },
       right: {
-        panels: ['inspector', 'ai_producer'],
+        panels: ['inspector', 'ai_producer', 'vault'],
         open: false,
         activePrimary: 'inspector',
         activeSecondary: null,
@@ -212,7 +210,7 @@ export const LAYOUT_PRESETS: Record<StudioLayoutPresetId, LayoutPresetDef> = {
     desc: 'Vocal Studio below, Inspector + AI Producer stacked on Right',
     docks: {
       left: {
-        panels: ['sfx', 'instruments', 'plugins', 'vault'],
+        panels: ['sfx', 'instruments', 'plugins'],
         open: false,
         activePrimary: 'sfx',
         activeSecondary: null,
@@ -220,7 +218,7 @@ export const LAYOUT_PRESETS: Record<StudioLayoutPresetId, LayoutPresetDef> = {
         size: 260,
       },
       right: {
-        panels: ['inspector', 'ai_producer'],
+        panels: ['inspector', 'ai_producer', 'vault'],
         open: true,
         activePrimary: 'inspector',
         activeSecondary: 'ai_producer',
@@ -243,7 +241,7 @@ export const LAYOUT_PRESETS: Record<StudioLayoutPresetId, LayoutPresetDef> = {
     desc: 'Tall Console Mixer on Bottom + CLAP/VST3 Plugins & Inspector on Right',
     docks: {
       left: {
-        panels: ['instruments', 'sfx', 'vault'],
+        panels: ['instruments', 'sfx'],
         open: false,
         activePrimary: 'instruments',
         activeSecondary: null,
@@ -251,7 +249,7 @@ export const LAYOUT_PRESETS: Record<StudioLayoutPresetId, LayoutPresetDef> = {
         size: 260,
       },
       right: {
-        panels: ['plugins', 'inspector', 'ai_producer'],
+        panels: ['plugins', 'inspector', 'ai_producer', 'vault'],
         open: true,
         activePrimary: 'plugins',
         activeSecondary: null,
@@ -274,7 +272,7 @@ export const LAYOUT_PRESETS: Record<StudioLayoutPresetId, LayoutPresetDef> = {
     desc: 'All side & bottom docks collapsed into slim Photoshop icon rails for maximum timeline view',
     docks: {
       left: {
-        panels: ['instruments', 'sfx', 'plugins', 'vault'],
+        panels: ['instruments', 'sfx', 'plugins'],
         open: false,
         activePrimary: 'instruments',
         activeSecondary: null,
@@ -282,7 +280,7 @@ export const LAYOUT_PRESETS: Record<StudioLayoutPresetId, LayoutPresetDef> = {
         size: 272,
       },
       right: {
-        panels: ['inspector', 'ai_producer'],
+        panels: ['inspector', 'ai_producer', 'vault'],
         open: false,
         activePrimary: 'inspector',
         activeSecondary: null,
@@ -314,7 +312,7 @@ const ALL_PANEL_IDS: StudioPanelId[] = [
   'vocal_studio',
 ];
 
-const STORAGE_KEY = 'virgo_studio_docks_v4';
+const STORAGE_KEY = 'virgo_studio_docks_v5';
 
 interface PersistedWorkspaceV4 {
   activeLayoutPreset: StudioLayoutPresetId;
@@ -330,6 +328,7 @@ interface PersistedWorkspaceV4 {
   reducedMotion: boolean;
   showIconDescriptions: boolean;
   showFeatureInfoCards: boolean;
+  openHubOnLaunch: boolean;
 }
 
 function cloneDocks(src: Record<DockZone, DockZoneState>): Record<DockZone, DockZoneState> {
@@ -398,6 +397,7 @@ function loadPersisted(): PersistedWorkspaceV4 {
     reducedMotion: false,
     showIconDescriptions: true,
     showFeatureInfoCards: true,
+    openHubOnLaunch: true,
   };
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
@@ -458,6 +458,7 @@ function loadPersisted(): PersistedWorkspaceV4 {
       reducedMotion: Boolean(p.reducedMotion),
       showIconDescriptions: typeof p.showIconDescriptions === 'boolean' ? p.showIconDescriptions : true,
       showFeatureInfoCards: typeof p.showFeatureInfoCards === 'boolean' ? p.showFeatureInfoCards : true,
+      openHubOnLaunch: typeof p.openHubOnLaunch === 'boolean' ? p.openHubOnLaunch : true,
     };
   } catch {
     return fallback;
@@ -487,6 +488,7 @@ function extractPersisted(s: WorkspaceStore): PersistedWorkspaceV4 {
     reducedMotion: s.reducedMotion,
     showIconDescriptions: s.showIconDescriptions,
     showFeatureInfoCards: s.showFeatureInfoCards,
+    openHubOnLaunch: s.openHubOnLaunch,
   };
 }
 
@@ -508,6 +510,7 @@ interface WorkspaceStore extends PersistedWorkspaceV4 {
   showCompTempoModal: boolean;
   showCommandPalette: boolean;
   showChangelogModal: boolean;
+  showProjectHub: boolean;
   showTempoLane: boolean;
   typingPianoOn: boolean;
   settingsInitialTab: SettingsTabId;
@@ -547,6 +550,8 @@ interface WorkspaceStore extends PersistedWorkspaceV4 {
   setReducedMotion: (v: boolean) => void;
   setShowIconDescriptions: (v: boolean) => void;
   setShowFeatureInfoCards: (v: boolean) => void;
+  setOpenHubOnLaunch: (v: boolean) => void;
+  setShowProjectHub: (v: boolean) => void;
 
   // Compatibility helpers
   setLeftRailOpen: (open: boolean) => void;
@@ -615,6 +620,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
     showCompTempoModal: false,
     showCommandPalette: false,
     showChangelogModal: false,
+    showProjectHub: initial.openHubOnLaunch,
     showTempoLane: false,
     typingPianoOn: false,
     settingsInitialTab: 'audio',
@@ -925,6 +931,8 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
     },
     setShowIconDescriptions: (showIconDescriptions) => update(() => ({ showIconDescriptions })),
     setShowFeatureInfoCards: (showFeatureInfoCards) => update(() => ({ showFeatureInfoCards })),
+    setOpenHubOnLaunch: (openHubOnLaunch) => update(() => ({ openHubOnLaunch })),
+    setShowProjectHub: (showProjectHub) => set({ showProjectHub }),
 
     // Legacy compatibility helpers
     setLeftRailOpen: (open) => get().setDockOpen('left', open),

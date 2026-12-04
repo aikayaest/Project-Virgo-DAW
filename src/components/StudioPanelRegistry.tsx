@@ -77,7 +77,7 @@ export const STUDIO_PANEL_META: Record<StudioPanelId, StudioPanelMeta> = {
     shortLabel: 'Vault',
     desc: 'Search and recall saved synth patches, vocal chains, and mix recipes.',
     accent: '#a855f7',
-    defaultZone: 'left',
+    defaultZone: 'right',
     guideTopic: 'music-vault-memory',
     icon: Brain,
   },

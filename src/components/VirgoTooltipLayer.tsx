@@ -12,15 +12,10 @@ interface TipState {
   placement: 'top' | 'bottom' | 'right' | 'left';
 }
 
-/**
- * Parses legacy native `title="Name — Description (Ctrl+B)"` or `title="Name (Ctrl+B)"` strings
- * into structured `{ title, desc, shortcut }` so every icon in Virgo Studio gets consistent rich tooltips.
- */
 function parseLegacyTitle(raw: string): { title: string; desc?: string; shortcut?: string } {
   let working = raw.trim();
   let shortcut: string | undefined;
 
-  // Extract trailing shortcut in parentheses like "(Ctrl+B)", "(Alt+B)", "(F5)", "(Space)", "(B)"
   const scMatch = working.match(/\(([^()]{1,22})\)\s*$/);
   if (scMatch) {
     const candidate = scMatch[1].trim();
@@ -34,7 +29,6 @@ function parseLegacyTitle(raw: string): { title: string; desc?: string; shortcut
     }
   }
 
-  // Split "Name — Description" or "Name: Description" or "Name · Description"
   const sepIdx = working.search(/\s+[—–-]\s+|\s+·\s+|:\s+/);
   if (sepIdx > 0 && sepIdx < 54) {
     const sepMatch = working.slice(sepIdx).match(/^(\s+[—–-]\s+|\s+·\s+|:\s+)/);
@@ -48,9 +42,9 @@ function parseLegacyTitle(raw: string): { title: string; desc?: string; shortcut
 
 /**
  * Rich Studio Hover Tooltip Layer.
- * - Shows crisp Name + Keyboard Shortcut pill + optional short description.
- * - Respects Settings toggle `showIconDescriptions` (can be disabled to show Name + Shortcut only).
- * - Smartly anchors to the side of vertical Left/Right Photoshop icon rails so neighbor icons stay clear.
+ * - Outer fixed wrapper handles exact screen positioning; inner animated card handles scale/fade
+ *   so CSS keyframe `transform` NEVER conflicts with placement offsets!
+ * - Respects Settings toggle `showIconDescriptions` (when OFF, shows Name + Shortcut badge only).
  */
 export const VirgoTooltipLayer: React.FC = () => {
   const showIconDescriptions = useWorkspaceStore((s) => s.showIconDescriptions);
@@ -95,15 +89,15 @@ export const VirgoTooltipLayer: React.FC = () => {
       const margin = 10;
       const preferSide = el.getAttribute('data-vtip-side');
 
-      if (preferSide === 'right' || (r.left < 72 && r.width <= 48)) {
+      if (preferSide === 'right' || (r.left < 92 && r.width <= 52)) {
         const left = Math.min(window.innerWidth - maxW - margin, r.right + 10);
-        const top = Math.max(margin, Math.min(window.innerHeight - 76, r.top + r.height / 2));
+        const top = Math.max(24, Math.min(window.innerHeight - 64, r.top + r.height / 2));
         setTip({ ...parsed, left, top, placement: 'right' });
         return;
       }
-      if (preferSide === 'left' || (window.innerWidth - r.right < 72 && r.width <= 48)) {
+      if (preferSide === 'left' || (window.innerWidth - r.right < 92 && r.width <= 52)) {
         const left = Math.max(margin + maxW, r.left - 10);
-        const top = Math.max(margin, Math.min(window.innerHeight - 76, r.top + r.height / 2));
+        const top = Math.max(24, Math.min(window.innerHeight - 64, r.top + r.height / 2));
         setTip({ ...parsed, left, top, placement: 'left' });
         return;
       }
@@ -153,7 +147,7 @@ export const VirgoTooltipLayer: React.FC = () => {
           const fresh = extractTip(el);
           if (fresh) showFor(el, fresh);
         }
-      }, 240);
+      }, 140);
     };
 
     const onMouseOut = (e: MouseEvent) => {
@@ -182,7 +176,7 @@ export const VirgoTooltipLayer: React.FC = () => {
 
   if (!tip || dragActive) return null;
 
-  const transform =
+  const outerTransform =
     tip.placement === 'top'
       ? 'translateY(-100%)'
       : tip.placement === 'right'
@@ -198,23 +192,25 @@ export const VirgoTooltipLayer: React.FC = () => {
         left: tip.left,
         top: tip.top,
         maxWidth: 268,
-        transform,
+        transform: outerTransform,
       }}
-      className="z-[9997] px-2.5 py-2 rounded-lg virgo-panel border border-[var(--v-border)] shadow-[0_14px_34px_rgba(0,0,0,0.62)] pointer-events-none virgo-tip-enter space-y-0.5"
+      className="z-[9997] pointer-events-none"
     >
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-[11px] font-semibold text-[var(--v-text)] leading-tight">
-          {tip.title}
-        </span>
-        {tip.shortcut && (
-          <kbd className="px-1.5 py-0.5 rounded bg-[var(--v-bg)] border border-[var(--v-border)] text-[9.5px] font-mono text-[var(--v-primary-yellow)] shrink-0 leading-none">
-            {tip.shortcut}
-          </kbd>
+      <div className="px-2.5 py-2 rounded-lg virgo-panel border border-[var(--v-border)] shadow-[0_14px_34px_rgba(0,0,0,0.62)] virgo-tip-enter space-y-0.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[11px] font-semibold text-[var(--v-text)] leading-tight">
+            {tip.title}
+          </span>
+          {tip.shortcut && (
+            <kbd className="px-1.5 py-0.5 rounded bg-[var(--v-bg)] border border-[var(--v-border)] text-[9.5px] font-mono text-[var(--v-primary-yellow)] shrink-0 leading-none">
+              {tip.shortcut}
+            </kbd>
+          )}
+        </div>
+        {showIconDescriptions && tip.desc && (
+          <p className="text-[10px] text-[var(--v-muted)] leading-snug">{tip.desc}</p>
         )}
       </div>
-      {showIconDescriptions && tip.desc && (
-        <p className="text-[10px] text-[var(--v-muted)] leading-snug">{tip.desc}</p>
-      )}
     </div>,
     document.body
   );

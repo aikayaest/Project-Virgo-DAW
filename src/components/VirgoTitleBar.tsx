@@ -4,6 +4,7 @@ import {
   ArrowUpCircle,
   Copy,
   Gamepad2,
+  Home,
   Minus,
   Search,
   Settings,
@@ -73,6 +74,8 @@ export const VirgoTitleBar: React.FC = () => {
   const setShowCommandPalette = useWorkspaceStore((s) => s.setShowCommandPalette);
   const showChangelogModal = useWorkspaceStore((s) => s.showChangelogModal);
   const setShowChangelogModal = useWorkspaceStore((s) => s.setShowChangelogModal);
+  const showProjectHub = useWorkspaceStore((s) => s.showProjectHub);
+  const setShowProjectHub = useWorkspaceStore((s) => s.setShowProjectHub);
   const setSettingsInitialTab = useWorkspaceStore((s) => s.setSettingsInitialTab);
 
   const [openMenu, setOpenMenu] = useState<MenuKey>(null);
@@ -353,15 +356,15 @@ export const VirgoTitleBar: React.FC = () => {
   return (
     <div
       data-tauri-drag-region
-      className="h-9 shrink-0 select-none flex items-center justify-between virgo-titlebar border-b border-[var(--v-border)]/80 text-[11px] relative z-40 virgo-drag"
+      className="h-9 shrink-0 select-none grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center virgo-titlebar border-b border-[var(--v-border)]/80 text-[11px] relative z-40 virgo-drag"
       onDoubleClick={(e) => {
         if ((e.target as HTMLElement).closest('.virgo-no-drag')) return;
         void virgoBridge.windowMaximizeToggle();
       }}
     >
-      {/* Left: Brand Emblem + Clean Menu Bar */}
-      <div className="flex items-center h-full pl-2.5 gap-2 virgo-no-drag" ref={menuRef}>
-        <div className="flex items-center gap-1.5 pr-2 border-r border-[var(--v-border)]/70">
+      {/* Left: Brand Emblem + Project Hub Home Button + Clean Menu Bar */}
+      <div className="flex items-center h-full pl-2.5 gap-2 virgo-no-drag justify-self-start min-w-0" ref={menuRef}>
+        <div className="flex items-center gap-1.5 pr-2 border-r border-[var(--v-border)]/70 shrink-0">
           <img
             src={`./icons/${iconId}.svg`}
             alt="Virgo Studio"
@@ -371,6 +374,20 @@ export const VirgoTitleBar: React.FC = () => {
             VIRGO STUDIO
           </span>
         </div>
+
+        <button
+          onClick={() => setShowProjectHub(!showProjectHub)}
+          className={`px-2 py-1 rounded-md text-[10.5px] font-semibold inline-flex items-center gap-1 transition-all virgo-press border shrink-0 ${
+            showProjectHub
+              ? 'bg-[var(--v-elevated)] border-[var(--v-primary-green)]/60 text-[var(--v-primary-yellow)]'
+              : 'border-transparent text-[var(--v-muted)] hover:text-[var(--v-text)] hover:bg-[var(--v-surface)]'
+          }`}
+          data-vtip-title="Project Hub (Home)"
+          data-vtip-desc="Switch to the Virgo Studio Home Hub to browse projects, templates, and create new sessions."
+        >
+          <Home className="w-3.5 h-3.5 text-[var(--v-primary-green)]" />
+          <span className="hidden md:inline">Home</span>
+        </button>
 
         <nav className="flex items-center gap-0.5">
           {(['file', 'edit', 'view', 'studio', 'help'] as const).map((key) => {
@@ -432,30 +449,40 @@ export const VirgoTitleBar: React.FC = () => {
         )}
       </div>
 
-      {/* Center: Mode Switcher + Workspace Density Pill + Command Palette */}
-      <div className="flex items-center gap-2 virgo-no-drag">
+      {/* Center: Dead-Centered Mode Switcher + Command Palette */}
+      <div className="flex items-center justify-center gap-2 virgo-no-drag justify-self-center">
         {/* Clean Pro Studio | Play Mode Segmented Switcher */}
         <div className="flex items-center rounded-lg border border-[var(--v-border)] virgo-surface p-0.5">
           <button
-            onClick={() => setUiMode('pro')}
+            onClick={() => {
+              setShowProjectHub(false);
+              setUiMode('pro');
+            }}
             className={`px-2.5 py-0.5 rounded-md text-[10.5px] font-semibold flex items-center gap-1.5 transition-all virgo-press ${
-              uiMode === 'pro'
+              !showProjectHub && uiMode === 'pro'
                 ? 'bg-[var(--v-elevated)] text-[var(--v-primary-yellow)] shadow-sm'
                 : 'text-[var(--v-muted)] hover:text-[var(--v-text)]'
             }`}
-            title="Pro Studio DAW (Tab)"
+            data-vtip-title="Pro Studio DAW"
+            data-vtip-key="Tab"
+            data-vtip-desc="Full multi-track timeline, Piano Roll, Console Mixer, Automation & Vocal Studio."
           >
             <Sliders className="w-3 h-3 text-[var(--v-primary-green)]" />
             <span>{t('pro_studio')}</span>
           </button>
           <button
-            onClick={() => setUiMode('play')}
+            onClick={() => {
+              setShowProjectHub(false);
+              setUiMode('play');
+            }}
             className={`px-2.5 py-0.5 rounded-md text-[10.5px] font-semibold flex items-center gap-1.5 transition-all virgo-press ${
-              uiMode === 'play'
+              !showProjectHub && uiMode === 'play'
                 ? 'virgo-cta-btn'
                 : 'text-[var(--v-muted)] hover:text-[var(--v-text)]'
             }`}
-            title="Play Mode Guided Groovebox (Tab)"
+            data-vtip-title="Play Mode Groovebox"
+            data-vtip-key="Tab"
+            data-vtip-desc="Guided instant Beat, Chord, and Melody studio for rapid sketching."
           >
             <Gamepad2 className="w-3 h-3" />
             <span>{t('play_mode')}</span>
@@ -466,7 +493,9 @@ export const VirgoTitleBar: React.FC = () => {
         <button
           onClick={() => setShowCommandPalette(true)}
           className="hidden xl:flex items-center gap-1.5 px-2.5 py-0.5 rounded-md border border-[var(--v-border)] virgo-bg text-[10.5px] text-[var(--v-muted)] hover:text-[var(--v-text)] hover:border-[var(--v-primary-green)]/50 transition-all virgo-press"
-          title="Quick Command Palette (Ctrl+K)"
+          data-vtip-title="Command Palette"
+          data-vtip-key="Ctrl+K"
+          data-vtip-desc="Search and run any studio action, layout, or track preset instantly."
         >
           <Search className="w-3 h-3" />
           <span>{isTr ? 'Komutlar…' : 'Search…'}</span>
@@ -477,7 +506,7 @@ export const VirgoTitleBar: React.FC = () => {
       </div>
 
       {/* Right: Update Badge + Settings + Native Window Controls */}
-      <div className="flex items-center h-full virgo-no-drag">
+      <div className="flex items-center h-full virgo-no-drag justify-self-end">
         <input
           ref={importProjectInputRef}
           type="file"
