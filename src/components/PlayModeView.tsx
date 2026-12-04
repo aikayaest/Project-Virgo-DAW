@@ -8,6 +8,7 @@ import {
   Compass,
   Dices,
   Drum,
+  Flame,
   GraduationCap,
   Music2,
   Pause,
@@ -77,10 +78,12 @@ export const PlayModeView: React.FC = () => {
     return () => window.removeEventListener('virgo-start-first-track-tutorial', onStartTut);
   }, []);
 
-  // MIDI Roll settings
+  // MIDI Roll settings & Surprise Me Vibe/Energy slider (0 = Chill, 1 = Hype)
   const [scaleNotesOnly, setScaleNotesOnly] = useState<boolean>(true);
   const [snapSteps, setSnapSteps] = useState<1 | 2 | 4>(2); // 1=1/16, 2=1/8, 4=1/4
-  const [stepWidthPx, setStepWidthPx] = useState<number>(22);
+  const [stepWidthPx, setStepWidthPx] = useState<number>(18);
+  const [rollViewportW, setRollViewportW] = useState<number>(960);
+  const [energy, setEnergy] = useState<number>(0.6);
   const [chordTargetBar, setChordTargetBar] = useState<number>(0);
 
   // Collapsible Bottom Dock (Piano Keyboard | 7-Chord Picker)
@@ -91,6 +94,23 @@ export const PlayModeView: React.FC = () => {
 
   const globalStepRef = useRef<number>(0);
   const rollScrollRef = useRef<HTMLDivElement | null>(null);
+
+  // Keep MIDI Roll & Drum Roll responsive across every resolution (1280px laptops up to 5120px ultrawides)
+  useEffect(() => {
+    const el = rollScrollRef.current;
+    if (!el) return;
+    const syncWidth = () => {
+      if (el.clientWidth > 0) setRollViewportW(el.clientWidth);
+    };
+    syncWidth();
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(() => syncWidth());
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+    window.addEventListener('resize', syncWidth);
+    return () => window.removeEventListener('resize', syncWidth);
+  }, []);
 
   useEffect(() => {
     const onJump = (e: Event) => {
@@ -147,7 +167,13 @@ export const PlayModeView: React.FC = () => {
   }, [scaleNotesOnly, sandbox.key, sandbox.scale, isBassTrack]);
 
   const ROW_H = scaleNotesOnly ? 22 : 17;
-  const gridWidth = totalSteps * stepWidthPx;
+  // Auto-fill viewport width on any monitor (1280px–5120px) while still allowing horizontal zoom-in
+  const rollChromeOffset = selectedTrack.kind === 'drums' ? 112 : 68;
+  const effectiveStepW = Math.max(
+    stepWidthPx,
+    Math.floor(Math.max(360, rollViewportW - rollChromeOffset) / Math.max(1, totalSteps))
+  );
+  const gridWidth = totalSteps * effectiveStepW;
 
   const updateTrack = (trackId: string, updater: (t: SandboxTrack) => SandboxTrack) => {
     setSandbox((prev) => ({
@@ -189,12 +215,17 @@ export const PlayModeView: React.FC = () => {
     setChordTargetBar((b) => Math.min(b, newBars - 1));
   };
 
-  // Surprise Me! — generates a fresh musical multi-bar progression, bassline, drums & melody into the real MIDI Rolls!
+  // Surprise Me! — generates a fresh musical multi-bar progression, bassline, drums & melody shaped by the Vibe/Energy slider!
   const surpriseMe = () => {
     const kits = DRUM_KIT_OPTIONS.map((d) => d.id);
-    const drumTemplates: Array<'pop' | 'four_floor' | 'hiphop'> = ['pop', 'four_floor', 'hiphop'];
-    const melodicInsts = SANDBOX_INSTRUMENTS.filter((i) => i.role === 'melodic').map((i) => i.id);
-    const bassInsts = SANDBOX_INSTRUMENTS.filter((i) => i.role === 'bass').map((i) => i.id);
+    const chillInsts: SandboxInstrumentId[] = ['rhodes', 'piano', 'nylon_guitar', 'choir', 'glass_bell'];
+    const midInsts: SandboxInstrumentId[] = ['piano', 'rhodes', 'clean_guitar', 'steel_guitar', 'pluck_harp', 'strings', 'analog_synth'];
+    const hypeInsts: SandboxInstrumentId[] = ['synth_lead', 'analog_synth', 'brass', 'clean_guitar', 'piano'];
+    const melodicPool = energy < 0.38 ? chillInsts : energy > 0.72 ? hypeInsts : midInsts;
+    const bassPool: SandboxInstrumentId[] =
+      energy < 0.38 ? ['electric_bass', 'sub_808'] : energy > 0.72 ? ['sub_808', 'analog_bass'] : ['electric_bass', 'analog_bass', 'sub_808'];
+    const drumTemplates: Array<'pop' | 'four_floor' | 'hiphop'> =
+      energy < 0.38 ? ['hiphop', 'pop'] : energy > 0.72 ? ['four_floor', 'pop'] : ['pop', 'hiphop', 'four_floor'];
     const progPresets = [
       [0, 5, 2, 6],
       [0, 3, 4, 0],
@@ -205,9 +236,19 @@ export const PlayModeView: React.FC = () => {
     const pickedProg = progPresets[Math.floor(Math.random() * progPresets.length)];
     const pickedKit = kits[Math.floor(Math.random() * kits.length)];
     const pickedDrumTpl = drumTemplates[Math.floor(Math.random() * drumTemplates.length)];
-    const pickedChordInst = melodicInsts[Math.floor(Math.random() * melodicInsts.length)];
-    const pickedMelInst = melodicInsts[Math.floor(Math.random() * melodicInsts.length)];
-    const pickedBassInst = bassInsts[Math.floor(Math.random() * bassInsts.length)];
+    const pickedChordInst = melodicPool[Math.floor(Math.random() * melodicPool.length)];
+    const pickedMelInst = melodicPool[Math.floor(Math.random() * melodicPool.length)];
+    const pickedBassInst = bassPool[Math.floor(Math.random() * bassPool.length)];
+
+    // Build drum grid and scale density by energy
+    const rawDrums = createDrumGrid(sandbox.bars, pickedDrumTpl);
+    const shapedDrums = rawDrums.map((row, lane) =>
+      row.map((hit, step) => {
+        if (energy < 0.32 && lane === 2 && step % 4 !== 0) return false; // sparser hats when chill
+        if (energy > 0.78 && lane === 2 && step % 2 === 0) return true; // driving 8th hats when hype
+        return hit;
+      })
+    );
 
     const chordNotes: SandboxMidiNote[] = [];
     const bassNotes: SandboxMidiNote[] = [];
@@ -215,56 +256,88 @@ export const PlayModeView: React.FC = () => {
     const scaleNotes = pitchRows.filter((p) => p >= 60 && p <= 79);
     const usableScale = scaleNotes.length > 0 ? scaleNotes : [60, 62, 63, 65, 67, 68, 70, 72];
 
+    const bassOffsets =
+      energy < 0.38 ? [0, 8] : energy > 0.72 ? [0, 2, 4, 6, 8, 10, 12, 14] : [0, 6, 8, 14];
+    const bassDur = energy < 0.38 ? 6 : energy > 0.72 ? 2 : 2;
+    const melSlots =
+      energy < 0.38 ? [0, 4, 8, 12] : energy > 0.72 ? [0, 2, 4, 6, 8, 10, 12, 14] : [0, 3, 6, 8, 10, 12, 14];
+    const melProb = 0.42 + energy * 0.42;
+    const melVel = Math.round(78 + energy * 38);
+
     for (let bar = 0; bar < sandbox.bars; bar++) {
       const ch = diatonicChords[pickedProg[bar % pickedProg.length] % diatonicChords.length];
       if (!ch) continue;
-      ch.pitches.forEach((p) => {
-        chordNotes.push({
-          id: `n_${Math.random().toString(16).slice(2, 8)}`,
-          step: bar * 16,
-          durationSteps: 15,
-          pitch: p,
-          velocity: 90,
+      if (energy > 0.75) {
+        // Energetic rhythmic chord stabs on beats 1 & 3
+        [0, 8].forEach((off) => {
+          ch.pitches.forEach((p) => {
+            chordNotes.push({
+              id: `n_${Math.random().toString(16).slice(2, 8)}`,
+              step: bar * 16 + off,
+              durationSteps: 6,
+              pitch: p,
+              velocity: 96,
+            });
+          });
         });
-      });
+      } else {
+        ch.pitches.forEach((p) => {
+          chordNotes.push({
+            id: `n_${Math.random().toString(16).slice(2, 8)}`,
+            step: bar * 16,
+            durationSteps: 15,
+            pitch: p,
+            velocity: Math.round(74 + energy * 24),
+          });
+        });
+      }
+
       let bp = ch.pitches[0] - 12;
       while (bp < 33) bp += 12;
-      [0, 6, 8, 14].forEach((off) => {
+      bassOffsets.forEach((off) => {
         bassNotes.push({
           id: `n_${Math.random().toString(16).slice(2, 8)}`,
           step: bar * 16 + off,
-          durationSteps: 2,
+          durationSteps: bassDur,
           pitch: bp,
-          velocity: 104,
+          velocity: Math.round(88 + energy * 26),
         });
       });
-      // Musical sparse in-key melody
+
       let idx = Math.floor(usableScale.length / 2);
-      for (const off of [0, 3, 6, 8, 10, 12, 14]) {
-        if (Math.random() > 0.35) {
+      for (const off of melSlots) {
+        if (Math.random() < melProb) {
           idx = Math.max(0, Math.min(usableScale.length - 1, idx + Math.floor(Math.random() * 3) - 1));
           melNotes.push({
             id: `n_${Math.random().toString(16).slice(2, 8)}`,
             step: bar * 16 + off,
-            durationSteps: 2,
+            durationSteps: energy < 0.38 ? 4 : 2,
             pitch: usableScale[idx],
-            velocity: 102,
+            velocity: melVel,
           });
         }
       }
     }
 
+    const vibeBpm = Math.round(78 + energy * 56 + (Math.random() * 8 - 4));
     setSandbox((prev) => ({
       ...prev,
+      bpm: Math.max(60, Math.min(165, vibeBpm)),
       tracks: prev.tracks.map((t) => {
-        if (t.kind === 'drums') return { ...t, drumKit: pickedKit, drumGrid: createDrumGrid(prev.bars, pickedDrumTpl), mute: false };
+        if (t.kind === 'drums') return { ...t, drumKit: pickedKit, drumGrid: shapedDrums, mute: false };
         if (t.id === 'sb_chords') return { ...t, instrument: pickedChordInst, notes: chordNotes, mute: false };
         if (t.id === 'sb_bass') return { ...t, instrument: pickedBassInst, notes: bassNotes, mute: false };
         if (t.id === 'sb_melody') return { ...t, instrument: pickedMelInst, notes: melNotes, mute: false };
         return t;
       }),
     }));
-    notify(tr ? 'Yeni ritim, akorlar ve melodi MIDI Roll içine oluşturuldu!' : 'Generated a fresh drum beat, chords, bass & melody into your MIDI Rolls!', 'ui');
+    const vibeWord = energy < 0.38 ? (tr ? 'Sakin' : 'Chill') : energy > 0.72 ? (tr ? 'Enerjik' : 'Hype') : (tr ? 'Dengeli' : 'Balanced');
+    notify(
+      tr
+        ? `${vibeWord} havasında yeni ritim, akorlar ve melodi MIDI Roll içine oluşturuldu!`
+        : `Generated a fresh ${vibeWord} beat, chords, bass & melody into your MIDI Rolls!`,
+      'ui'
+    );
   };
 
   const addSandboxTrack = () => {
@@ -360,7 +433,7 @@ export const PlayModeView: React.FC = () => {
     const rowIdx = Math.floor(y / ROW_H);
     const pitch = pitchRows[rowIdx];
     if (pitch === undefined) return;
-    const rawStep = Math.floor(x / stepWidthPx);
+    const rawStep = Math.floor(x / effectiveStepW);
     const step = Math.max(0, Math.min(totalSteps - 1, Math.floor(rawStep / snapSteps) * snapSteps));
 
     void jamEngine.playInstrumentNote(selectedTrack.instrument, pitch, undefined, 0.42, 0.3);
@@ -385,7 +458,7 @@ export const PlayModeView: React.FC = () => {
     const startX = e.clientX;
     const origDur = note.durationSteps;
     const onMove = (me: MouseEvent) => {
-      const deltaSteps = Math.round((me.clientX - startX) / stepWidthPx);
+      const deltaSteps = Math.round((me.clientX - startX) / effectiveStepW);
       const nextDur = Math.max(1, Math.min(totalSteps - note.step, origDur + deltaSteps));
       updateTrack(selectedTrack.id, (t) => ({
         ...t,
@@ -662,10 +735,27 @@ export const PlayModeView: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-1.5 flex-wrap">
+          <div
+            className="flex items-center gap-1.5 px-2 py-1 rounded bg-black/25 border border-[var(--v-border)] text-[11px]"
+            title={tr ? 'Sürpriz Yap! için enerji / hava ayarı (Sakin → Enerjik)' : 'Vibe / Energy level for Surprise Me! (Chill → Hype)'}
+          >
+            <Flame className="w-3.5 h-3.5 text-[var(--v-support-pink)] shrink-0" />
+            <span className="text-[10px] text-[var(--v-muted)] hidden xl:inline">{tr ? 'Sakin' : 'Chill'}</span>
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.05}
+              value={energy}
+              onChange={(e) => setEnergy(Number(e.target.value))}
+              className="w-16 sm:w-20 h-1.5 accent-[var(--v-support-pink)]"
+            />
+            <span className="text-[10px] text-[var(--v-primary-yellow)] font-semibold hidden xl:inline">{tr ? 'Enerjik' : 'Hype'}</span>
+          </div>
           <button
             onClick={surpriseMe}
             className="studio-btn py-1 px-2.5 border-[var(--v-support-pink)]/60 text-[var(--v-primary-yellow)]"
-            title={tr ? 'Tüm kanallara rastgele uyumlu ritim, akor ve melodi üret' : 'Generate a fresh random beat, chords, bass & melody into the MIDI Rolls'}
+            title={tr ? 'Seçtiğin enerjiye göre tüm kanallara rastgele ritim, akor ve melodi üret' : 'Generate a fresh beat, chords, bass & melody matching your Vibe slider'}
           >
             <Dices className="w-3.5 h-3.5 text-[var(--v-support-pink)]" />
             <span>{tr ? 'Sürpriz Yap!' : 'Surprise Me!'}</span>
@@ -771,10 +861,10 @@ export const PlayModeView: React.FC = () => {
       )}
 
       {/* 2. Upper Mini-DAW Tracks Area (Click any track to open its MIDI / Drum Roll below!) */}
-      <div data-tour="jam-timeline" className="h-[34%] min-h-[165px] max-h-[260px] border-b border-[var(--v-border)] flex flex-col overflow-hidden shrink-0">
+      <div data-tour="jam-timeline" className="h-[28%] min-h-[145px] max-h-[260px] border-b border-[var(--v-border)] flex flex-col overflow-hidden shrink-0">
         {/* Track Header Ruler */}
         <div className="flex bg-black/30 border-b border-[var(--v-border)] text-[10px] font-mono text-[var(--v-muted)] shrink-0">
-          <div className="w-60 shrink-0 px-3 py-1 border-r border-[var(--v-border)] flex items-center justify-between">
+          <div className="w-48 sm:w-56 lg:w-64 shrink-0 px-2.5 lg:px-3 py-1 border-r border-[var(--v-border)] flex items-center justify-between">
             <span>{tr ? 'KANALLAR (Düzenlemek için tıkla)' : 'TRACKS (Click to open Roll)'}</span>
             <button
               onClick={addSandboxTrack}
@@ -806,7 +896,7 @@ export const PlayModeView: React.FC = () => {
                 }`}
               >
                 {/* Track Controls */}
-                <div className="w-60 shrink-0 px-2.5 py-1.5 border-r border-[var(--v-border)] flex items-center justify-between gap-1.5 relative">
+                <div className="w-48 sm:w-56 lg:w-64 shrink-0 px-2.5 py-1.5 border-r border-[var(--v-border)] flex items-center justify-between gap-1.5 relative">
                   <div className="absolute left-0 top-0 bottom-0 w-1" style={{ backgroundColor: trk.color }} />
                   <div className="min-w-0 pl-1.5 flex-1">
                     <div className="text-xs font-semibold text-white truncate flex items-center gap-1.5">
@@ -1060,7 +1150,7 @@ export const PlayModeView: React.FC = () => {
                   {Array.from({ length: sandbox.bars }).map((_, b) => (
                     <div
                       key={b}
-                      style={{ width: 16 * stepWidthPx }}
+                      style={{ width: 16 * effectiveStepW }}
                       className="h-full border-r border-slate-600/60 px-2 flex items-center text-[10px] font-mono text-slate-300"
                     >
                       {tr ? `Ölçü ${b + 1}` : `Bar ${b + 1}`}
@@ -1069,7 +1159,7 @@ export const PlayModeView: React.FC = () => {
                   {playing && globalStep >= 0 && (
                     <div
                       className="absolute top-0 bottom-0 w-0.5 bg-[var(--v-primary-yellow)]"
-                      style={{ left: globalStep * stepWidthPx }}
+                      style={{ left: globalStep * effectiveStepW }}
                     />
                   )}
                 </div>
@@ -1103,7 +1193,7 @@ export const PlayModeView: React.FC = () => {
                         key={s}
                         className="absolute top-0 bottom-0 pointer-events-none"
                         style={{
-                          left: s * stepWidthPx,
+                          left: s * effectiveStepW,
                           borderLeft: isBar
                             ? '1px solid rgba(148,163,184,0.45)'
                             : isBeat
@@ -1132,9 +1222,9 @@ export const PlayModeView: React.FC = () => {
                         }}
                         className="absolute rounded-sm border border-white/50 flex items-center justify-between px-1 text-[9.5px] font-mono text-black font-bold group cursor-pointer"
                         style={{
-                          left: n.step * stepWidthPx + 1,
+                          left: n.step * effectiveStepW + 1,
                           top: rowIdx * ROW_H + 1,
-                          width: Math.max(12, n.durationSteps * stepWidthPx - 2),
+                          width: Math.max(12, n.durationSteps * effectiveStepW - 2),
                           height: ROW_H - 2,
                           backgroundColor: selectedTrack.color,
                         }}
@@ -1154,7 +1244,7 @@ export const PlayModeView: React.FC = () => {
                   {playing && globalStep >= 0 && (
                     <div
                       className="absolute top-0 bottom-0 w-0.5 bg-[var(--v-primary-yellow)] pointer-events-none z-10"
-                      style={{ left: globalStep * stepWidthPx }}
+                      style={{ left: globalStep * effectiveStepW }}
                     />
                   )}
                 </div>
@@ -1169,7 +1259,7 @@ export const PlayModeView: React.FC = () => {
                   {Array.from({ length: sandbox.bars }).map((_, b) => (
                     <div
                       key={b}
-                      style={{ width: 16 * stepWidthPx }}
+                      style={{ width: 16 * effectiveStepW }}
                       className="text-[10px] font-mono text-[var(--v-primary-yellow)] font-bold pl-1 border-l border-slate-600/60"
                     >
                       {tr ? `Ölçü ${b + 1}` : `Bar ${b + 1}`}
@@ -1198,7 +1288,7 @@ export const PlayModeView: React.FC = () => {
                           key={s}
                           onClick={() => toggleDrumCell(laneIdx, s)}
                           style={{
-                            width: stepWidthPx - 2,
+                            width: Math.max(12, effectiveStepW - 2),
                             backgroundColor: on ? row.color : isBeat ? 'rgba(255,255,255,0.05)' : 'rgba(14,18,28,0.9)',
                             borderColor: isNow ? '#ffffff' : on ? '#ffffff88' : isBar ? '#64748b' : '#1e293b',
                           }}
