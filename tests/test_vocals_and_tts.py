@@ -170,3 +170,95 @@ def test_diffsinger_onnx_multilingual_en_ja_tr():
         assert rms > 0.04, f"DiffSinger {lang} audio too quiet: {rms}"
         _, f0, voiced = detect_pitch_yin(np.mean(audio, axis=1), sr=SAMPLE_RATE, fmin=120.0, fmax=800.0)
         assert np.sum(voiced) >= 10, f"DiffSinger {lang} produced too few voiced frames"
+
+
+def test_diffsinger_phrase_cache_key_invariance_and_roundtrip(tmp_path: Path, monkeypatch):
+    from dsp.voice_backends.diffsinger_onnx import (
+        DiffSingerONNXBackend,
+        _DiffSingerModelBundle,
+        _compute_phrase_cache_key,
+    )
+
+    monkeypatch.setenv("VIRGO_DIFFSINGER_CACHE", "1")
+    monkeypatch.setenv("VIRGO_DIFFSINGER_CACHE_DIR", str(tmp_path / "phrase_cache"))
+
+    vb_dir = tmp_path / "mock_vb"
+    vb_dir.mkdir(parents=True, exist_ok=True)
+    (vb_dir / "dsconfig.yaml").write_text("sample_rate: 44100\nhop_size: 512\n", encoding="utf-8")
+    bundle = _DiffSingerModelBundle(vb_dir)
+
+    ev_bar1 = [
+        SingingNoteEvent(pitch=64, start_beat=0.0, duration_beat=1.0, lyric="Stay", velocity=108),
+        SingingNoteEvent(pitch=69, start_beat=1.0, duration_beat=1.2, lyric="night", velocity=110),
+    ]
+    # Identical phrase shifted +16 beats (e.g. Chorus 2 repeat) MUST map to the exact same cache key
+    ev_bar5 = [
+        SingingNoteEvent(pitch=64, start_beat=16.0, duration_beat=1.0, lyric="Stay", velocity=108),
+        SingingNoteEvent(pitch=69, start_beat=17.0, duration_beat=1.2, lyric="night", velocity=110),
+    ]
+    ev_diff_pitch = [
+        SingingNoteEvent(pitch=65, start_beat=0.0, duration_beat=1.0, lyric="Stay", velocity=108),
+        SingingNoteEvent(pitch=69, start_beat=1.0, duration_beat=1.2, lyric="night", velocity=110),
+    ]
+
+    opts = VoiceSynthesisOptions(bpm=120.0, breathiness=0.14, brightness=0.65, language="en")
+    opts_formant = VoiceSynthesisOptions(bpm=120.0, breathiness=0.14, brightness=0.65, formant_shift_st=-2.0, language="en")
+
+    k1 = _compute_phrase_cache_key(bundle, ev_bar1, opts, language="en")
+    k2 = _compute_phrase_cache_key(bundle, ev_bar5, opts, language="en")
+    k3 = _compute_phrase_cache_key(bundle, ev_diff_pitch, opts, language="en")
+    k4 = _compute_phrase_cache_key(bundle, ev_bar1, opts_formant, language="en")
+
+    assert k1 == k2, "Time-shifted identical phrase must share cache key"
+    assert k1 != k3, "Pitch change must invalidate cache key"
+    assert k1 != k4, "Formant shift change must invalidate cache key"
+
+    backend = DiffSingerONNXBackend(voicebank_dir=vb_dir)
+    dummy_mono = np.linspace(-0.5, 0.5, 1024, dtype=np.float32)
+    backend._save_cached_phrase(k1, dummy_mono, breath_lead_s=0.15, sample_rate=44100)
+
+    loaded = backend._load_cached_phrase(k2, phrase_start_s=8.0)
+    assert loaded is not None
+    mono_out, adj_start_s, sr_out = loaded
+    assert sr_out == 44100
+    assert abs(adj_start_s - 7.85) < 1e-6
+    assert np.array_equal(mono_out, dummy_mono)
+
+    # Confirm custom_assets.list_custom_assets() skips dot-prefixed cache directories like .phrase_cache
+    import custom_assets
+    vb_root = tmp_path / "voicebanks_root"
+    (vb_root / ".phrase_cache").mkdir(parents=True, exist_ok=True)
+    (vb_root / "MySinger").mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(custom_assets, "VOICEBANKS_DIR", vb_root)
+    listed = custom_assets.list_custom_assets()
+    vb_names = [v["name"] for v in listed["voicebanks"]]
+    assert ".phrase_cache" not in vb_names
+    assert "MySinger" in vb_names
+
+
+def test_diffsinger_onnx_phrase_cache_hit_identical_audio(tmp_path: Path, monkeypatch):
+    from dsp.voice_backends.diffsinger_onnx import DiffSingerONNXBackend
+
+    vb = get_voice_backend("diffsinger_onnx")
+    if not isinstance(vb, DiffSingerONNXBackend) or not vb.is_available():
+        import pytest
+        pytest.skip("CHiAKi DiffSinger voicebank not installed yet")
+
+    monkeypatch.setenv("VIRGO_DIFFSINGER_CACHE", "1")
+    monkeypatch.setenv("VIRGO_DIFFSINGER_CACHE_DIR", str(tmp_path / "ds_live_cache"))
+
+    events = [
+        SingingNoteEvent(pitch=64, start_beat=0.0, duration_beat=0.95, lyric="Star", velocity=108),
+        SingingNoteEvent(pitch=69, start_beat=1.0, duration_beat=1.1, lyric="light", velocity=110),
+    ]
+    opts = VoiceSynthesisOptions(bpm=116.0, vibrato_rate_hz=5.4, vibrato_depth_cents=18.0, language="en")
+
+    hits0, misses0 = vb.cache_hits, vb.cache_misses
+    a1 = vb.synthesize_singing(events, opts, sample_rate=SAMPLE_RATE)
+    assert vb.cache_misses == misses0 + 1
+    assert vb.cache_hits == hits0
+
+    a2 = vb.synthesize_singing(events, opts, sample_rate=SAMPLE_RATE)
+    assert vb.cache_hits == hits0 + 1
+    assert vb.cache_misses == misses0 + 1
+    assert np.allclose(a1, a2, atol=1e-6), "Cached DiffSinger render must match uncached output identically"

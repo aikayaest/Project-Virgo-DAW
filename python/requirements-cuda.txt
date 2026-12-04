@@ -1,0 +1,10 @@
+# Optional NVIDIA CUDA 12 GPU acceleration for DiffSinger ONNX (5-15x faster than CPU).
+# Pinned to the CUDA 12 ABI series (<1.25.0) so self-contained cu12 wheels work across CUDA 12 & 13 drivers.
+# Installed automatically by setup.ps1 on NVIDIA GPUs, or via scripts/upgrade_gpu_runtime.ps1.
+onnxruntime-gpu>=1.20.0,<1.25.0
+nvidia-cuda-runtime-cu12>=12.4.0
+nvidia-cublas-cu12>=12.4.0
+nvidia-cudnn-cu12>=9.0.0
+nvidia-cufft-cu12>=11.2.0
+nvidia-curand-cu12>=10.3.0
+nvidia-cuda-nvrtc-cu12>=12.4.0

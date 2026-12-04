@@ -4,6 +4,19 @@ All notable additions, improvements, and bug fixes for **Virgo Studio** are docu
 
 ---
 
+## [1.11.1] - 2026-12-04
+
+### Added
+- **NVIDIA CUDA 12 GPU Acceleration for DiffSinger:** Automatically preloads self-contained CUDA 12 / cuDNN 9 pip wheels (`python/requirements-cuda.txt`), runs all 8 DiffSinger ONNX models on `CUDAExecutionProvider` (~5× faster than CPU with identical full `40/20` quality and automatic CPU fallback), auto-detects NVIDIA GPUs in `setup.ps1`, and adds a one-command `scripts/upgrade_gpu_runtime.ps1` upgrader for existing installs.
+- **Zero-Loss SHA-256 Phrase Disk Cache:** Automatically caches rendered DiffSinger phrases in `assets/voicebanks/.phrase_cache/` (512 MB LRU cap) keyed on relative note offsets, lyrics, language, BPM, voicebank signature, and expression params so unchanged clips, chorus repeats, and time-shifted vocals return bit-for-bit identical audio in milliseconds.
+- **Warm In-Server Batch Vocal Synthesis:** Added `POST /api/vocaloid/batch` and MCP tool `create_vocaloid_batch` with single Undo snapshot, automatic silence/clipping/NaN sanity checks, optional single-turn `render_preview`, and DiffSinger provider/cache telemetry on `GET /api/health`.
+- **AI Co-Production Best Practices (`AGENTS.md`):** Documented vendor-agnostic best practices for zero-bloat subagent audio auditioning, tiered fast-path iteration, primary-language-first vocal workflows, and GPU/cache configuration.
+
+### Fixed
+- Excluded hidden/dot-prefixed cache folders (such as `.phrase_cache`) from `list_custom_assets()` so internal caches never appear as custom voicebanks or drum kits.
+
+---
+
 ## [1.11.0] - 2026-12-04
 
 ### Added

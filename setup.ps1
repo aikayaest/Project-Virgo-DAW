@@ -18,7 +18,8 @@ param(
   [switch]$NoExe,
   [switch]$NoLaunch,
   [switch]$RegisterFileType,
-  [switch]$ForceExtras
+  [switch]$ForceExtras,
+  [switch]$CpuOnly
 )
 
 $ErrorActionPreference = "Stop"
@@ -80,15 +81,49 @@ if (-not (Test-Path $VenvPy)) {
   Write-Host "  Using existing .venv"
 }
 
-Write-Host "  Upgrading pip and installing python/requirements.txt..."
+Write-Host "  Upgrading pip and installing Python dependencies..."
 & $VenvPy -m pip install --upgrade pip --quiet
-& $VenvPy -m pip install -r (Join-Path $Root "python\requirements.txt")
-if ($LASTEXITCODE -ne 0) {
-  Write-Host "  Retrying without onnxruntime-directml (using CPU onnxruntime fallback)..." -ForegroundColor Yellow
-  $TempReq = Join-Path $env:TEMP "virgo-requirements-cpu.txt"
-  (Get-Content (Join-Path $Root "python\requirements.txt")) -replace "^onnxruntime-directml.*$", "onnxruntime>=1.20.0" | Set-Content -Encoding UTF8 $TempReq
-  & $VenvPy -m pip install -r $TempReq
-  if ($LASTEXITCODE -ne 0) { throw "Failed to install Python dependencies." }
+
+$HasNvidiaGpu = $false
+if (-not $CpuOnly) {
+  try {
+    $SmiOut = & nvidia-smi --query-gpu=name --format=csv,noheader 2>$null
+    if ($LASTEXITCODE -eq 0 -and $SmiOut) {
+      $HasNvidiaGpu = $true
+      $GpuLabel = ($SmiOut | Select-Object -First 1).Trim()
+      Write-Host "  Detected NVIDIA GPU ($GpuLabel) -> enabling CUDA 12 GPU acceleration for DiffSinger" -ForegroundColor Green
+    }
+  } catch {}
+}
+
+$DepsInstalled = $false
+if ($HasNvidiaGpu -and (Test-Path (Join-Path $Root "python\requirements-cuda.txt"))) {
+  $TempBaseReq = Join-Path $env:TEMP "virgo-requirements-base.txt"
+  (Get-Content (Join-Path $Root "python\requirements.txt")) | Where-Object { $_ -notmatch "^onnxruntime" } | Set-Content -Encoding ASCII $TempBaseReq
+  & $VenvPy -m pip install -r $TempBaseReq -r (Join-Path $Root "python\requirements-cuda.txt")
+  if ($LASTEXITCODE -eq 0) {
+    $DepsInstalled = $true
+  } else {
+    Write-Host "  CUDA wheel install failed; falling back to standard requirements.txt..." -ForegroundColor Yellow
+  }
+}
+
+if (-not $DepsInstalled) {
+  if ($CpuOnly) {
+    $TempReq = Join-Path $env:TEMP "virgo-requirements-cpu.txt"
+    (Get-Content (Join-Path $Root "python\requirements.txt")) -replace "^onnxruntime-directml.*$", "onnxruntime>=1.20.0" | Set-Content -Encoding ASCII $TempReq
+    & $VenvPy -m pip install -r $TempReq
+    if ($LASTEXITCODE -ne 0) { throw "Failed to install Python dependencies." }
+  } else {
+    & $VenvPy -m pip install -r (Join-Path $Root "python\requirements.txt")
+    if ($LASTEXITCODE -ne 0) {
+      Write-Host "  Retrying without onnxruntime-directml (using CPU onnxruntime fallback)..." -ForegroundColor Yellow
+      $TempReq = Join-Path $env:TEMP "virgo-requirements-cpu.txt"
+      (Get-Content (Join-Path $Root "python\requirements.txt")) -replace "^onnxruntime-directml.*$", "onnxruntime>=1.20.0" | Set-Content -Encoding ASCII $TempReq
+      & $VenvPy -m pip install -r $TempReq
+      if ($LASTEXITCODE -ne 0) { throw "Failed to install Python dependencies." }
+    }
+  }
 }
 
 # 3. Install Node.js dependencies

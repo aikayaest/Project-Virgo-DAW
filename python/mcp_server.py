@@ -49,6 +49,7 @@ def _call_live_or_local(
     payload: Optional[Dict[str, Any]] = None,
     params: Optional[Dict[str, Any]] = None,
     local_fn=None,
+    timeout: float = 60.0,
 ) -> Dict[str, Any]:
     """
     Prefer the live Desktop DAW State Server (so UI updates in real time via WebSocket).
@@ -56,7 +57,7 @@ def _call_live_or_local(
     still works cleanly headlessly!
     """
     try:
-        with httpx.Client(base_url=STATE_SERVER_URL, timeout=60.0) as client:
+        with httpx.Client(base_url=STATE_SERVER_URL, timeout=timeout) as client:
             if method == "GET":
                 r = client.get(endpoint, params=params)
             elif method == "POST":
@@ -731,6 +732,54 @@ def create_vocaloid_line(
                 language,
             ).model_dump()
         },
+    )
+    return json.dumps(res, indent=2)
+
+
+@mcp.tool()
+def create_vocaloid_batch(
+    items: List[Dict[str, Any]],
+    clear_tracks: bool = False,
+    render_preview: bool = False,
+    preview_start_beat: float = 0.0,
+    preview_end_beat: Optional[float] = None,
+    target_lufs: Optional[float] = None,
+) -> str:
+    """Batch-synthesize multiple DiffSinger/Vocaloid clips inside the warm live server (reusing SHA-256 cached phrases + running automatic silence/clipping sanity checks) with optional single-turn mix preview render."""
+    payload = {
+        "items": items,
+        "clear_tracks": clear_tracks,
+        "render_preview": render_preview,
+        "preview_start_beat": preview_start_beat,
+        "preview_end_beat": preview_end_beat,
+        "target_lufs": target_lufs,
+    }
+
+    def _local_batch() -> Dict[str, Any]:
+        batch_res = _local_pm.create_vocaloid_batch(items=items, clear_tracks=clear_tracks)
+        if render_preview:
+            import soundfile as sf
+
+            out_dir = _local_pm.project_dir() / "exports"
+            out_dir.mkdir(parents=True, exist_ok=True)
+            r = render_project(
+                _local_pm.project,
+                start_beat=preview_start_beat,
+                end_beat=preview_end_beat,
+                target_lufs=target_lufs,
+            )
+            p = out_dir / "preview_mix.wav"
+            sf.write(str(p), r["master"], r["sample_rate"], subtype="PCM_24")
+            batch_res["preview_path"] = str(p)
+            batch_res["analysis"] = r["analysis"]
+        return batch_res
+
+    res = _call_live_or_local(
+        "POST",
+        "/api/vocaloid/batch",
+        payload,
+        local_fn=_local_batch,
+        timeout=300.0,
     )
     return json.dumps(res, indent=2)
 

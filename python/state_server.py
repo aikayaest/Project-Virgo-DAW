@@ -147,12 +147,27 @@ async def websocket_endpoint(ws: WebSocket) -> None:
 
 @app.get("/api/health")
 def health() -> Dict[str, Any]:
+    ds_meta: Dict[str, Any] = {}
+    try:
+        for b in list_voice_backends():
+            if b.get("id") == "diffsinger_onnx":
+                ds_meta = {
+                    "available": b.get("available", False),
+                    "active_provider": b.get("active_provider", "not_loaded"),
+                    "cache_enabled": b.get("cache_enabled", True),
+                    "cache_hits": b.get("cache_hits", 0),
+                    "cache_misses": b.get("cache_misses", 0),
+                }
+                break
+    except Exception:
+        pass
     return {
         "status": "ok",
         "api_version": 3,
         "ws_clients": len(_ws_clients),
         "project_name": pm.project.name,
         "version": pm.project.version,
+        "diffsinger": ds_meta,
     }
 
 
@@ -816,6 +831,63 @@ async def generate_vocaloid(track_id: str, req: VocaloidReq) -> Dict[str, Any]:
         raise HTTPException(status_code=404, detail=str(exc))
     await broadcast_state(req.source, f"Generated Vocaloid line '{clip.name}'")
     return {"clip": clip.model_dump()}
+
+
+class VocaloidBatchItemReq(BaseModel):
+    track_id: str
+    lyrics: str
+    notes: List[Dict[str, Any]]
+    backend: str = "diffsinger_onnx"
+    language: str = "auto"
+    start_beat: float = 0.0
+    vibrato_rate_hz: float = 5.4
+    vibrato_depth_cents: float = 20.0
+    breathiness: float = 0.14
+    formant_shift_st: float = 0.0
+    brightness: float = 0.68
+    clip_name: Optional[str] = None
+    replace_clip_name: bool = False
+
+
+class VocaloidBatchReq(BaseModel):
+    items: List[VocaloidBatchItemReq]
+    clear_tracks: bool = False
+    render_preview: bool = False
+    preview_start_beat: float = 0.0
+    preview_end_beat: Optional[float] = None
+    target_lufs: Optional[float] = None
+    source: str = "mcp"
+
+
+@app.post("/api/vocaloid/batch")
+async def generate_vocaloid_batch(req: VocaloidBatchReq) -> Dict[str, Any]:
+    try:
+        batch_res = pm.create_vocaloid_batch(
+            items=[it.model_dump() for it in req.items],
+            clear_tracks=req.clear_tracks,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+    await broadcast_state(req.source, f"Batch-generated {batch_res['count']} Vocaloid clip(s)")
+
+    if req.render_preview:
+        import soundfile as sf
+
+        out_dir = pm.project_dir() / "exports"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        res = render_project(
+            pm.project,
+            start_beat=req.preview_start_beat,
+            end_beat=req.preview_end_beat,
+            target_lufs=req.target_lufs,
+        )
+        preview_path = out_dir / "preview_mix.wav"
+        sf.write(str(preview_path), res["master"], res["sample_rate"], subtype="PCM_24")
+        batch_res["preview_path"] = str(preview_path)
+        batch_res["analysis"] = res["analysis"]
+
+    return batch_res
 
 
 class OpenFolderReq(BaseModel):

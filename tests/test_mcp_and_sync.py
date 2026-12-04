@@ -170,6 +170,47 @@ async def test_mcp_client_composes_demo_and_syncs_live_over_websocket(tmp_path: 
                 for item in vault_res.get("results", []):
                     assert item.get("visibility", "public") != "private"
 
+                # 7. Verify warm batch vocal synthesis + built-in sanity checks + single-turn preview render
+                v_trk = await call("add_track", {"name": "Batch Vocal", "track_type": "audio", "bus": "vocals"})
+                v_tid = v_trk["track"]["id"]
+                batch_res = await call(
+                    "create_vocaloid_batch",
+                    {
+                        "items": [
+                            {
+                                "track_id": v_tid,
+                                "lyrics": "Star light",
+                                "notes": [
+                                    {"pitch": 64, "start_beat": 0.0, "duration_beat": 1.0, "lyric": "Star"},
+                                    {"pitch": 67, "start_beat": 1.0, "duration_beat": 1.0, "lyric": "light"},
+                                ],
+                                "backend": "formant_synth",
+                                "start_beat": 0.0,
+                                "clip_name": "Hook A",
+                            },
+                            {
+                                "track_id": v_tid,
+                                "lyrics": "Glow bright",
+                                "notes": [
+                                    {"pitch": 67, "start_beat": 0.0, "duration_beat": 1.0, "lyric": "Glow"},
+                                    {"pitch": 72, "start_beat": 1.0, "duration_beat": 1.0, "lyric": "bright"},
+                                ],
+                                "backend": "formant_synth",
+                                "start_beat": 4.0,
+                                "clip_name": "Hook B",
+                            },
+                        ],
+                        "clear_tracks": True,
+                        "render_preview": True,
+                        "preview_start_beat": 0.0,
+                        "preview_end_beat": 8.0,
+                    },
+                )
+                assert batch_res["count"] == 2
+                assert all(c["sanity_ok"] for c in batch_res["clips"])
+                assert Path(batch_res["preview_path"]).exists()
+                assert "integrated_lufs" in batch_res["analysis"]
+
         await asyncio.sleep(0.3)
         stop_evt.set()
         await ws_task
@@ -179,7 +220,7 @@ async def test_mcp_client_composes_demo_and_syncs_live_over_websocket(tmp_path: 
         assert len(mcp_broadcasts) >= 8, f"Expected live MCP broadcasts over WebSocket, got {len(mcp_broadcasts)}"
         final_proj = mcp_broadcasts[-1]["project"]
         assert final_proj["name"] == "MCP Live Folk-Synthpop Demo"
-        assert len(final_proj["tracks"]) == 4
+        assert len(final_proj["tracks"]) == 5
 
     finally:
         server_proc.terminate()

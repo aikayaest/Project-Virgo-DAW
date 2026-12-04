@@ -36,7 +36,7 @@ def list_custom_assets() -> Dict[str, Any]:
     drum_kits = []
     if KITS_DIR.exists():
         for d in sorted(KITS_DIR.iterdir(), key=lambda p: p.name.lower()):
-            if not d.is_dir():
+            if not d.is_dir() or d.name.startswith("."):
                 continue
             samples = sorted([f.name for f in d.iterdir() if f.is_file() and f.suffix.lower() in AUDIO_EXTS])
             if samples:
@@ -45,7 +45,7 @@ def list_custom_assets() -> Dict[str, Any]:
     voicebanks = []
     if VOICEBANKS_DIR.exists():
         for d in sorted(VOICEBANKS_DIR.iterdir(), key=lambda p: p.name.lower()):
-            if not d.is_dir():
+            if not d.is_dir() or d.name.startswith("."):
                 continue
             has_ds = (d / "dsconfig.yaml").exists() or any(d.rglob("dsconfig.yaml"))
             has_onnx = any(d.rglob("*.onnx"))

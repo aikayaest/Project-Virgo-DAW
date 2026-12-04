@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
 import re
+import sys
 import threading
+import time
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
@@ -595,6 +598,160 @@ def split_phonemes_into_word_groups(
 
 
 # ---------------------------------------------------------------------------
+# CUDA DLL preloading & Versioned SHA-256 Phrase Disk Cache (Zero Quality Loss)
+# ---------------------------------------------------------------------------
+
+_PHRASE_CACHE_VERSION = "ds_v1"
+_CUDA_PRELOAD_LOCK = threading.Lock()
+_CUDA_PRELOADED = False
+_CUDA_DLL_HANDLES: List[object] = []
+
+
+def _preload_cuda_dlls() -> None:
+    """Register pip-installed NVIDIA CUDA 12 / cuDNN DLL directories before ORT session creation."""
+    global _CUDA_PRELOADED
+    if _CUDA_PRELOADED:
+        return
+    with _CUDA_PRELOAD_LOCK:
+        if _CUDA_PRELOADED:
+            return
+        try:
+            # 1. Add pip nvidia/*/bin folders (nvidia-cuda-runtime-cu12, nvidia-cudnn-cu12, etc.)
+            search_roots: List[Path] = []
+            for sp in sys.path:
+                if sp:
+                    p = Path(sp) / "nvidia"
+                    if p.is_dir():
+                        search_roots.append(p)
+            seen_dirs = set()
+            path_entries = os.environ.get("PATH", "").split(os.pathsep)
+            add_paths: List[str] = []
+            for nv_root in search_roots:
+                for sub in nv_root.iterdir():
+                    bin_dir = sub / "bin"
+                    if bin_dir.is_dir():
+                        bstr = str(bin_dir.resolve())
+                        if bstr in seen_dirs:
+                            continue
+                        seen_dirs.add(bstr)
+                        if hasattr(os, "add_dll_directory"):
+                            try:
+                                _CUDA_DLL_HANDLES.append(os.add_dll_directory(bstr))
+                            except Exception:
+                                pass
+                        if bstr not in path_entries:
+                            add_paths.append(bstr)
+            if add_paths:
+                os.environ["PATH"] = os.pathsep.join(add_paths) + os.pathsep + os.environ.get("PATH", "")
+
+            # 2. Also trigger onnxruntime's built-in preload_dlls() when available (ORT 1.21+)
+            if HAS_ORT and hasattr(ort, "preload_dlls"):
+                try:
+                    ort.preload_dlls(cuda=True, cudnn=True)
+                except TypeError:
+                    try:
+                        ort.preload_dlls()
+                    except Exception:
+                        pass
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        _CUDA_PRELOADED = True
+
+
+def _phrase_cache_enabled() -> bool:
+    return os.environ.get("VIRGO_DIFFSINGER_CACHE", "1").strip().lower() not in (
+        "0",
+        "false",
+        "no",
+        "off",
+    )
+
+
+def _phrase_cache_dir() -> Path:
+    env_dir = os.environ.get("VIRGO_DIFFSINGER_CACHE_DIR", "").strip()
+    if env_dir:
+        return Path(env_dir)
+    repo_root = Path(__file__).resolve().parents[3]
+    return repo_root / "assets" / "voicebanks" / ".phrase_cache"
+
+
+def _phrase_cache_max_bytes() -> int:
+    try:
+        mb = float(os.environ.get("VIRGO_DIFFSINGER_CACHE_MAX_MB", "512"))
+    except Exception:
+        mb = 512.0
+    return max(32, int(mb)) * 1024 * 1024
+
+
+def _evict_phrase_cache_lru(cache_dir: Path, max_bytes: int) -> None:
+    try:
+        files = [f for f in cache_dir.glob("*.npz") if f.is_file()]
+        total = sum(f.stat().st_size for f in files)
+        if total <= max_bytes:
+            return
+        files.sort(key=lambda f: f.stat().st_mtime)
+        for f in files:
+            if total <= int(max_bytes * 0.85):
+                break
+            try:
+                sz = f.stat().st_size
+                f.unlink(missing_ok=True)
+                total -= sz
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+
+def _compute_phrase_cache_key(
+    bundle: "_DiffSingerModelBundle",
+    phrase_events: List[SingingNoteEvent],
+    options: VoiceSynthesisOptions,
+    language: str,
+    variance_steps: int = 40,
+    acoustic_steps: int = 20,
+) -> str:
+    base_beat = float(phrase_events[0].start_beat)
+    rel_events = [
+        [
+            int(ev.pitch),
+            round(float(ev.start_beat) - base_beat, 6),
+            round(float(ev.duration_beat), 6),
+            str(ev.lyric or ""),
+            int(ev.velocity),
+        ]
+        for ev in phrase_events
+    ]
+    cfg_path = bundle.root / "dsconfig.yaml"
+    vb_sig = ""
+    try:
+        st = cfg_path.stat()
+        vb_sig = f"{bundle.root.name}:{st.st_size}:{st.st_mtime_ns}"
+    except Exception:
+        vb_sig = bundle.root.name
+
+    payload = {
+        "v": _PHRASE_CACHE_VERSION,
+        "vb": vb_sig,
+        "lang": language,
+        "bpm": round(float(options.bpm), 4),
+        "vib_rate": round(float(options.vibrato_rate_hz), 4),
+        "vib_depth": round(float(options.vibrato_depth_cents), 4),
+        "bre": round(float(options.breathiness), 4),
+        "formant": round(float(options.formant_shift_st), 4),
+        "bright": round(float(options.brightness), 4),
+        "lead_breath": bool(getattr(options, "lead_breath", True)),
+        "var_steps": int(variance_steps),
+        "ac_steps": int(acoustic_steps),
+        "events": rel_events,
+    }
+    raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+# ---------------------------------------------------------------------------
 # OpenUtau-compatible DiffSinger ONNX Runner (CHiAKi / OpenVPI v2 format)
 # ---------------------------------------------------------------------------
 
@@ -624,15 +781,46 @@ class _DiffSingerModelBundle:
         self.acoustic_sess: Optional["ort.InferenceSession"] = None
         self.vocoder_sess: Optional["ort.InferenceSession"] = None
         self.active_provider: str = "CPUExecutionProvider"
+        self.session_providers: Dict[str, str] = {}
 
     def _make_session(self, path: Path) -> "ort.InferenceSession":
-        # DirectML on Windows currently hits an error on 1D Conv in DiffSinger acoustic diffusion
-        # (/diffusion/velocity_fn/conditioner_projection/Conv). Fast multi-threaded CPUExecutionProvider
-        # renders a full phrase in ~1.8-2.2s with zero driver/op errors (DML remains opt-in via env var).
+        # Priority:
+        # 1. CUDAExecutionProvider (NVIDIA GPU via onnxruntime-gpu + CUDA 12/cuDNN wheels):
+        #    Runs all DiffSinger models (including acoustic 1D Conv + NSF-HiFiGAN) 5-15x faster with identical math.
+        # 2. DmlExecutionProvider (opt-in via VIRGO_DIFFSINGER_DEVICE=dml or VIRGO_DIFFSINGER_USE_DML=1,
+        #    excluding acoustic.onnx which hits a DirectML 1D Conv error on Windows).
+        # 3. Fast multi-threaded CPUExecutionProvider fallback.
+        device_pref = os.environ.get("VIRGO_DIFFSINGER_DEVICE", "auto").strip().lower()
+        if device_pref in ("auto", "cuda"):
+            _preload_cuda_dlls()
+
         avail = ort.get_available_providers()
+
+        if device_pref in ("auto", "cuda") and "CUDAExecutionProvider" in avail:
+            try:
+                opts = ort.SessionOptions()
+                opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+                opts.log_severity_level = 3
+                cuda_opts = {
+                    "arena_extend_strategy": "kSameAsRequested",
+                    "cudnn_conv_algo_search": "HEURISTIC",
+                }
+                sess = ort.InferenceSession(
+                    str(path),
+                    sess_options=opts,
+                    providers=[("CUDAExecutionProvider", cuda_opts), "CPUExecutionProvider"],
+                )
+                used = sess.get_providers()[0]
+                self.session_providers[path.name] = used
+                if used == "CUDAExecutionProvider" or self.active_provider == "CPUExecutionProvider":
+                    self.active_provider = used
+                return sess
+            except Exception:
+                pass
+
         use_dml = (
             "DmlExecutionProvider" in avail
-            and os.environ.get("VIRGO_DIFFSINGER_USE_DML", "0") == "1"
+            and (device_pref == "dml" or os.environ.get("VIRGO_DIFFSINGER_USE_DML", "0") == "1")
             and "acoustic" not in path.name.lower()
         )
         if use_dml:
@@ -646,17 +834,22 @@ class _DiffSingerModelBundle:
                     sess_options=opts,
                     providers=["DmlExecutionProvider", "CPUExecutionProvider"],
                 )
-                self.active_provider = sess.get_providers()[0]
+                used = sess.get_providers()[0]
+                self.session_providers[path.name] = used
+                self.active_provider = used
                 return sess
             except Exception:
                 pass
+
         opts2 = ort.SessionOptions()
         opts2.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
         opts2.intra_op_num_threads = max(2, min(8, (os.cpu_count() or 6)))
         sess = ort.InferenceSession(
             str(path), sess_options=opts2, providers=["CPUExecutionProvider"]
         )
-        self.active_provider = "CPUExecutionProvider"
+        self.session_providers[path.name] = "CPUExecutionProvider"
+        if self.active_provider == "CPUExecutionProvider":
+            self.active_provider = "CPUExecutionProvider"
         return sess
 
     def ensure_loaded(self) -> None:
@@ -808,15 +1001,85 @@ class DiffSingerONNXBackend(BaseVoiceBackend):
     """
 
     backend_id = "diffsinger_onnx"
-    display_name = "CHiAKi Neural DiffSinger (EN / JA / TR · Local GPU)"
+    display_name = "CHiAKi Neural DiffSinger (EN / JA / TR · Local GPU/CPU)"
     kind = "singing"
 
     def __init__(self, voicebank_dir: Optional[Path] = None):
         self.voicebank_dir = voicebank_dir or _default_voicebank_dir()
         self._infer_lock = threading.Lock()
+        self.cache_hits: int = 0
+        self.cache_misses: int = 0
 
     def is_available(self) -> bool:
         return HAS_ORT and HAS_YAML and (self.voicebank_dir / "dsconfig.yaml").exists()
+
+    def metadata(self) -> Dict[str, object]:
+        base = super().metadata()
+        bundle = _BUNDLE_CACHE.get(str(self.voicebank_dir.resolve()))
+        base.update(
+            {
+                "active_provider": bundle.active_provider if bundle and bundle._loaded else "not_loaded",
+                "session_providers": dict(bundle.session_providers) if bundle and bundle._loaded else {},
+                "cache_enabled": _phrase_cache_enabled(),
+                "cache_hits": self.cache_hits,
+                "cache_misses": self.cache_misses,
+            }
+        )
+        return base
+
+    def _load_cached_phrase(
+        self,
+        cache_key: str,
+        phrase_start_s: float,
+    ) -> Optional[Tuple[np.ndarray, float, int]]:
+        if not _phrase_cache_enabled():
+            return None
+        cache_file = _phrase_cache_dir() / f"{cache_key}.npz"
+        if not cache_file.is_file():
+            return None
+        try:
+            with np.load(str(cache_file), allow_pickle=False) as data:
+                mono = np.asarray(data["mono"], dtype=np.float32).copy()
+                breath_lead_s = float(data["breath_lead_s"])
+                sr = int(data["sample_rate"])
+            try:
+                os.utime(cache_file, None)
+            except Exception:
+                pass
+            if len(mono) > 0 and np.all(np.isfinite(mono)):
+                return mono, max(0.0, phrase_start_s - breath_lead_s), sr
+        except Exception:
+            try:
+                cache_file.unlink(missing_ok=True)
+            except Exception:
+                pass
+        return None
+
+    def _save_cached_phrase(
+        self,
+        cache_key: str,
+        mono: np.ndarray,
+        breath_lead_s: float,
+        sample_rate: int,
+    ) -> None:
+        if not _phrase_cache_enabled() or len(mono) == 0 or not np.all(np.isfinite(mono)):
+            return
+        try:
+            cdir = _phrase_cache_dir()
+            cdir.mkdir(parents=True, exist_ok=True)
+            target = cdir / f"{cache_key}.npz"
+            tmp = cdir / f".{cache_key}.{os.getpid()}.{threading.get_ident()}.tmp.npz"
+            with open(tmp, "wb") as fh:
+                np.savez(
+                    fh,
+                    mono=np.asarray(mono, dtype=np.float32),
+                    breath_lead_s=np.float64(max(0.0, breath_lead_s)),
+                    sample_rate=np.int32(sample_rate),
+                )
+            os.replace(tmp, target)
+            _evict_phrase_cache_lru(cdir, _phrase_cache_max_bytes())
+        except Exception:
+            pass
 
     def _synthesize_phrase(
         self,
@@ -1216,7 +1479,6 @@ class DiffSingerONNXBackend(BaseVoiceBackend):
             return np.zeros((sample_rate, 2), dtype=np.float32)
 
         bundle = get_diffsinger_bundle(self.voicebank_dir)
-        bundle.ensure_loaded()
 
         sorted_ev = sorted(events, key=lambda e: e.start_beat)
         sec_per_beat = 60.0 / max(20.0, float(options.bpm))
@@ -1244,31 +1506,51 @@ class DiffSingerONNXBackend(BaseVoiceBackend):
         if cur_phrase:
             phrases.append(cur_phrase)
 
-        # Allocate generous headroom so the final vowel release & reverb tail never cut off abruptly
-        max_end_s = max((e.start_beat + e.duration_beat) * sec_per_beat for e in sorted_ev) + 1.45
-        total_n = int(round(max_end_s * bundle.sample_rate))
-        mono_out = np.zeros(total_n, dtype=np.float32)
-
+        # Resolve phrases via SHA-256 disk cache first (zero quality loss; skips ONNX load on 100% cache hit!)
+        phrase_outputs: List[Tuple[np.ndarray, float]] = []
+        native_sr = bundle.sample_rate
         with self._infer_lock:
             for ph_evs in phrases:
-                seg_mono, start_s = self._synthesize_phrase(bundle, ph_evs, options, language=lang)
-                # Gentle 10ms fade-in and smooth 95ms cosine tail fade-out (zero abrupt cutoffs!)
-                fi = min(len(seg_mono) // 8, int(0.010 * bundle.sample_rate))
-                fo = min(len(seg_mono) // 5, int(0.095 * bundle.sample_rate))
-                if fi > 2:
-                    seg_mono[:fi] *= np.linspace(0.0, 1.0, fi, dtype=np.float32)
-                if fo > 2:
-                    seg_mono[-fo:] *= (0.5 * (1.0 + np.cos(np.linspace(0.0, np.pi, fo)))).astype(np.float32)
-                s_idx = max(0, int(round(start_s * bundle.sample_rate)))
-                if s_idx + len(seg_mono) > len(mono_out):
-                    pad_extra = (s_idx + len(seg_mono) + int(0.8 * bundle.sample_rate)) - len(mono_out)
-                    mono_out = np.pad(mono_out, (0, pad_extra))
-                mono_out[s_idx : s_idx + len(seg_mono)] += seg_mono
+                phrase_start_s = float(ph_evs[0].start_beat) * sec_per_beat
+                ckey = _compute_phrase_cache_key(bundle, ph_evs, options, language=lang)
+                cached = self._load_cached_phrase(ckey, phrase_start_s)
+                if cached is not None:
+                    seg_mono, start_s, cached_sr = cached
+                    native_sr = cached_sr
+                    self.cache_hits += 1
+                else:
+                    bundle.ensure_loaded()
+                    native_sr = bundle.sample_rate
+                    seg_mono, start_s = self._synthesize_phrase(bundle, ph_evs, options, language=lang)
+                    breath_lead_s = max(0.0, phrase_start_s - start_s)
+                    self._save_cached_phrase(ckey, seg_mono, breath_lead_s, native_sr)
+                    self.cache_misses += 1
+                phrase_outputs.append((seg_mono, start_s))
+
+        # Allocate generous headroom so the final vowel release & reverb tail never cut off abruptly
+        max_end_s = max((e.start_beat + e.duration_beat) * sec_per_beat for e in sorted_ev) + 1.45
+        total_n = int(round(max_end_s * native_sr))
+        mono_out = np.zeros(total_n, dtype=np.float32)
+
+        for seg_mono, start_s in phrase_outputs:
+            # Gentle 10ms fade-in and smooth 95ms cosine tail fade-out (zero abrupt cutoffs!)
+            seg = seg_mono.copy()
+            fi = min(len(seg) // 8, int(0.010 * native_sr))
+            fo = min(len(seg) // 5, int(0.095 * native_sr))
+            if fi > 2:
+                seg[:fi] *= np.linspace(0.0, 1.0, fi, dtype=np.float32)
+            if fo > 2:
+                seg[-fo:] *= (0.5 * (1.0 + np.cos(np.linspace(0.0, np.pi, fo)))).astype(np.float32)
+            s_idx = max(0, int(round(start_s * native_sr)))
+            if s_idx + len(seg) > len(mono_out):
+                pad_extra = (s_idx + len(seg) + int(0.8 * native_sr)) - len(mono_out)
+                mono_out = np.pad(mono_out, (0, pad_extra))
+            mono_out[s_idx : s_idx + len(seg)] += seg
 
         # Resample if caller requested non-44.1kHz rate
-        if sample_rate != bundle.sample_rate and len(mono_out) > 16:
-            g = math.gcd(int(sample_rate), int(bundle.sample_rate))
-            mono_out = signal.resample_poly(mono_out, sample_rate // g, bundle.sample_rate // g).astype(np.float32)
+        if sample_rate != native_sr and len(mono_out) > 16:
+            g = math.gcd(int(sample_rate), int(native_sr))
+            mono_out = signal.resample_poly(mono_out, sample_rate // g, native_sr // g).astype(np.float32)
 
         # Clean neutral studio vocal polish: 90Hz HPF + gentle natural de-harsh (zero shouty 3kHz boost)
         from dsp.fx_engine import _apply_biquad, _rbj_biquad

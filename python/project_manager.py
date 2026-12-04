@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 import shutil
 import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+import numpy as np
 import soundfile as sf
 
 from config import (
@@ -1218,6 +1220,170 @@ class ProjectManager:
             trk.clips.append(clip)
             self._bump()
             return clip
+
+    def create_vocaloid_batch(
+        self,
+        items: List[Dict[str, Any]],
+        clear_tracks: bool = False,
+    ) -> Dict[str, Any]:
+        """
+        Synthesize multiple Vocaloid / DiffSinger clips in a single atomic, warm-server batch.
+        Takes one Undo snapshot, runs automatic silence/clipping/NaN sanity checks on each clip,
+        and reuses cached DiffSinger phrases automatically with zero quality loss.
+        """
+        with self._lock:
+            if not items:
+                return {"clips": [], "warnings": [], "cache_hits": 0, "cache_misses": 0}
+
+            # Validate all target tracks before mutating state
+            resolved_tracks = []
+            for item in items:
+                trk = self._find_track(str(item["track_id"]))
+                resolved_tracks.append(trk)
+
+            self._snapshot()
+            if clear_tracks:
+                cleared = set()
+                for trk in resolved_tracks:
+                    if trk.id not in cleared:
+                        trk.clips = []
+                        cleared.add(trk.id)
+
+            pdir = self.project_dir()
+            audio_dir = pdir / "audio"
+            audio_dir.mkdir(parents=True, exist_ok=True)
+
+            created_summaries: List[Dict[str, Any]] = []
+            warnings: List[str] = []
+            hits_before = 0
+            misses_before = 0
+            last_vb = None
+
+            for idx_item, (trk, item) in enumerate(zip(resolved_tracks, items)):
+                lyrics = str(item.get("lyrics", ""))
+                notes = list(item.get("notes") or [])
+                backend = str(item.get("backend", "diffsinger_onnx"))
+                start_beat = float(item.get("start_beat", 0.0))
+                vibrato_rate_hz = float(item.get("vibrato_rate_hz", 5.4))
+                vibrato_depth_cents = float(item.get("vibrato_depth_cents", 20.0))
+                breathiness = float(item.get("breathiness", 0.14))
+                formant_shift_st = float(item.get("formant_shift_st", 0.0))
+                brightness = float(item.get("brightness", 0.68))
+                clip_name = item.get("clip_name")
+                language = str(item.get("language", "auto") or "auto")
+                replace_clip_name = bool(item.get("replace_clip_name", False))
+
+                words = [w.strip() for w in lyrics.replace("\n", " ").split() if w.strip()]
+                events: List[SingingNoteEvent] = []
+                for idx, n in enumerate(notes):
+                    lyr = n.get("lyric") or (words[idx % len(words)] if words else "la")
+                    events.append(
+                        SingingNoteEvent(
+                            pitch=int(n["pitch"]),
+                            start_beat=float(n["start_beat"]),
+                            duration_beat=max(0.1, float(n.get("duration_beat", 1.0))),
+                            lyric=str(lyr),
+                            velocity=int(n.get("velocity", 105)),
+                        )
+                    )
+
+                vb = get_voice_backend(backend)
+                if idx_item == 0:
+                    hits_before = int(getattr(vb, "cache_hits", 0))
+                    misses_before = int(getattr(vb, "cache_misses", 0))
+                last_vb = vb
+
+                opts = VoiceSynthesisOptions(
+                    bpm=self._project.transport.bpm,
+                    vibrato_rate_hz=vibrato_rate_hz,
+                    vibrato_depth_cents=vibrato_depth_cents,
+                    breathiness=breathiness,
+                    formant_shift_st=formant_shift_st,
+                    brightness=brightness,
+                    language=language,
+                )
+                audio = vb.synthesize_singing(events, opts, sample_rate=SAMPLE_RATE)
+
+                # Automatic safety & audio sanity verification
+                is_finite = bool(np.all(np.isfinite(audio)))
+                if not is_finite:
+                    audio = np.nan_to_num(audio, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32)
+                    warnings.append(f"Clip {idx_item} ({clip_name or lyrics[:20]}): non-finite samples sanitized")
+
+                rms = float(np.sqrt(np.mean(audio.astype(np.float64) ** 2))) if len(audio) > 0 else 0.0
+                peak = float(np.max(np.abs(audio))) if len(audio) > 0 else 0.0
+                rms_db = round(20.0 * math.log10(max(rms, 1e-9)), 2)
+                peak_db = round(20.0 * math.log10(max(peak, 1e-9)), 2)
+
+                cname = clip_name or f"Vocaloid: {lyrics[:24]}"
+                if rms_db < -60.0:
+                    warnings.append(f"Clip '{cname}' on track '{trk.name}' is near-silent ({rms_db} dBFS)")
+                if peak >= 0.995:
+                    warnings.append(f"Clip '{cname}' on track '{trk.name}' approaches clipping ({peak_db} dBFS)")
+
+                clip_id = new_id("voc")
+                raw_path = audio_dir / f"{clip_id}_raw.wav"
+                sf.write(str(raw_path), audio, SAMPLE_RATE, subtype="PCM_24")
+
+                dur_s = len(audio) / float(SAMPLE_RATE)
+                dur_beats = max(1.0, round(dur_s * (self._project.transport.bpm / 60.0), 3))
+                peaks = compute_waveform_peaks(audio, 240)
+
+                clip = Clip(
+                    id=clip_id,
+                    name=cname,
+                    type="audio",
+                    start_beat=start_beat,
+                    duration_beats=dur_beats,
+                    notes=[
+                        MidiNote(
+                            pitch=e.pitch,
+                            start_beat=e.start_beat,
+                            duration_beat=e.duration_beat,
+                            velocity=e.velocity,
+                            lyric=e.lyric,
+                        )
+                        for e in events
+                    ],
+                    raw_audio_path=str(raw_path),
+                    processed_audio_path=str(raw_path),
+                    use_processed=False,
+                    waveform_peaks=peaks,
+                    vocaloid_lyrics=lyrics,
+                    vocaloid_backend=vb.backend_id,
+                )
+                if replace_clip_name:
+                    trk.clips = [c for c in trk.clips if c.name != cname]
+                trk.clips.append(clip)
+                created_summaries.append(
+                    {
+                        "track_id": trk.id,
+                        "track_name": trk.name,
+                        "clip_id": clip.id,
+                        "name": clip.name,
+                        "start_beat": clip.start_beat,
+                        "duration_beats": clip.duration_beats,
+                        "duration_s": round(dur_s, 3),
+                        "raw_audio_path": str(raw_path),
+                        "backend": vb.backend_id,
+                        "rms_db": rms_db,
+                        "peak_db": peak_db,
+                        "sanity_ok": is_finite and rms_db >= -60.0 and peak < 0.995,
+                    }
+                )
+
+            self._bump()
+            hits_after = int(getattr(last_vb, "cache_hits", hits_before)) if last_vb is not None else 0
+            misses_after = int(getattr(last_vb, "cache_misses", misses_before)) if last_vb is not None else 0
+            meta = last_vb.metadata() if last_vb is not None else {}
+            return {
+                "clips": created_summaries,
+                "warnings": warnings,
+                "count": len(created_summaries),
+                "cache_hits": max(0, hits_after - hits_before),
+                "cache_misses": max(0, misses_after - misses_before),
+                "active_provider": meta.get("active_provider", "unknown"),
+            }
 
     def bounce_midi_clip_to_audio(self, track_id: str, clip_id: str) -> Tuple[Track, Clip]:
         """Render a MIDI clip through its track engine into an editable Audio Waveform stem."""

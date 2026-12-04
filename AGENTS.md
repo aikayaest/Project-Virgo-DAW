@@ -113,6 +113,7 @@ Virgo Studio works with **any** local Markdown or Obsidian folder — no externa
 
 ### Vocals, DiffSinger & Audio/SFX
 - `create_vocaloid_line` (local DiffSinger ONNX singing synthesis + fallback engines)
+- `create_vocaloid_batch` (warm in-server batch synthesis for multiple clips/choirs with automatic silence/clipping sanity checks, SHA-256 phrase caching, and optional preview render in one round-trip)
 - `apply_autotune`, `apply_voice_changer`, `set_vocal_fx_chain`
 - `import_audio`, `list_sfx_library`, `add_sfx_to_timeline`
 
@@ -127,7 +128,32 @@ Virgo Studio works with **any** local Markdown or Obsidian folder — no externa
 
 ---
 
-## 5. Development & Contribution Guardrails
+## 5. Best Practices for Fast, Zero-Bloat AI Co-Production
+
+Long multi-turn music sessions can slow down dramatically if raw WAV files pile up inside the main conversation context or if every minor edit triggers 10 separate tool round-trips. Follow these practices to keep iterations fast **without sacrificing audio or listening quality**:
+
+### Keep Audio Out of the Main Conversation Context
+- **Delegate listening to a disposable subagent:** When your agent runtime supports subagents, do **not** read raw `.wav`/`.mp3` files repeatedly in the main conversation. Spawn a short-lived listener subagent to audition short targeted slices (10–20 seconds around the edited bars, rather than 60–90 second full mixes) and return a concise structured critique (pronunciation, pitch, timing, mix balance, exact bar timestamps).
+- **Preserve full listening quality:** For nuanced vocal diction, emotional phrasing, or final mix checks, run the listener subagent on your primary/full-capability model (starting from an empty context keeps it fast while retaining full discernment).
+- **Use A/B pairs for targeted fixes:** When verifying whether a lyric or mix tweak fixed an issue, pass both the short before/after slices to the same listener call so it compares them directly instead of relying on memory.
+- **Compact long sessions:** If a single session accumulates many raw media files or large JSON dumps, compact or start a fresh thread linked to the saved `.virgodaw` / `project.json` state.
+
+### Minimize Round-Trip Turns (Tiered Iteration)
+- **Tier 1 — Mechanical Mix / FX / MIDI / Timing Edits (1–2 turns):** Apply changes directly and verify numerically via `render_preview` (LUFS, True Peak, 6-band spectral balance, stereo correlation). Skip WAV ear-auditioning unless the user asks or a metric flags an issue.
+- **Tier 2 — Vocal / Lyric / Arrangement Edits (2–3 turns):** Use `create_vocaloid_batch` (or `POST /api/vocaloid/batch`) so multiple clips synthesize inside the **warm live server** with a single WebSocket sync, single Undo snapshot, automatic silence/clipping sanity checks, and optional `render_preview=true` in one call. Audition only the modified section.
+- **Tier 3 — Full Master / Multilingual Polish:** For bilingual or multi-voice songs (e.g., EN + JA leads or 4-part choirs), lock in the arrangement and primary language first before synthesizing secondary languages or full choir stacks.
+
+### GPU Acceleration & Automatic Phrase Caching
+- **NVIDIA CUDA (5×–15× faster DiffSinger):** On Windows machines with an NVIDIA GPU, `setup.ps1` automatically installs `onnxruntime-gpu` + self-contained CUDA 12/cuDNN wheels (`python/requirements-cuda.txt`). Existing installs can upgrade anytime with:
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File .\scripts\upgrade_gpu_runtime.ps1
+  ```
+  Control device selection with `VIRGO_DIFFSINGER_DEVICE=auto|cuda|dml|cpu` and check `GET /api/health` to confirm `active_provider`.
+- **SHA-256 Phrase Disk Cache (Zero Quality Loss):** DiffSinger automatically caches synthesized phrases (keyed on relative note offsets, lyrics, language, BPM, voicebank signature, and all synthesis parameters) in `assets/voicebanks/.phrase_cache/`. Unchanged lines, repeated choruses, and shifted clips return bit-for-bit identical audio in milliseconds. Configure via `VIRGO_DIFFSINGER_CACHE=1|0` and `VIRGO_DIFFSINGER_CACHE_MAX_MB=512`.
+
+---
+
+## 6. Development & Contribution Guardrails
 
 - **Branding:** Always use **Virgo Studio** (`VIRGO STUDIO`) in all user-facing UI, docs, and executables. Keep internal storage keys (`virgo_daw_*`), `.virgodaw` file extensions, and npm package name (`virgo-daw`) backward-compatible.
 - **Encoding & PowerShell:** Write UTF-8 **without BOM** for JSON/TS/Python files, keep `.ps1` scripts pure ASCII, and prefer `npm.cmd` / `npx.cmd` in PowerShell.
