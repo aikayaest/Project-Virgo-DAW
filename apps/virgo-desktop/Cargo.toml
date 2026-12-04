@@ -28,6 +28,9 @@ virgo-dsp.workspace = true
 virgo-media.workspace = true
 virgo-engine.workspace = true
 virgo-vocals.workspace = true
+virgo-interop.workspace = true
+virgo-ipc.workspace = true
+virgo-plugins.workspace = true
 interprocess.workspace = true
 tauri.workspace = true
 serde.workspace = true
@@ -36,3 +39,6 @@ keyring.workspace = true
 ureq.workspace = true
 chrono.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -4,6 +4,7 @@ import { useDawStore } from '../store/useDawStore';
 import { audioEngine } from '../audio/AudioEngine';
 import { virgoBridge } from '../ipc/virgoBridge';
 import { HelpTip } from './HelpTip';
+import { PluginRackPanel } from './PluginRackPanel';
 
 const WAVES = ['sine', 'triangle', 'sawtooth', 'square', 'warm_saw', 'glass', 'organ', 'choir'];
 const DRUM_PADS = [
@@ -462,6 +463,9 @@ export const InstrumentInspector: React.FC<{ embedded?: boolean }> = ({ embedded
             </p>
           </div>
         )}
+
+        {/* Phase 4: Process-Isolated 64-bit CLAP / VST3 Plugin Rack */}
+        <PluginRackPanel trackId={track.id} />
       </div>
     </aside>
   );

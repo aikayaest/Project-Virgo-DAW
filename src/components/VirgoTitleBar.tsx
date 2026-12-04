@@ -1,11 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowUpCircle,
+  Clock,
   Copy,
   FileText,
   Minus,
   Settings,
+  Sparkles,
   Square,
+  Trophy,
   X,
 } from 'lucide-react';
 import { useDawStore } from '../store/useDawStore';
@@ -45,11 +48,13 @@ export const VirgoTitleBar: React.FC = () => {
     redo,
     splitSelectedClipAtPlayhead,
     duplicateSelectedClip,
+    notify,
   } = useDawStore();
 
   const [openMenu, setOpenMenu] = useState<MenuKey>(null);
   const [isMaximized, setIsMaximized] = useState(false);
-  const [appVersion, setAppVersion] = useState<string>('2.0.0-alpha.1');
+  const [appVersion, setAppVersion] = useState<string>('2.0.0');
+  const importProjectInputRef = useRef<HTMLInputElement | null>(null);
   const { lang, t } = useI18n();
   const isTr = lang === 'tr';
   const [updateInfo, setUpdateInfo] = useState<VirgoUpdateInfo | null>(null);
@@ -179,10 +184,34 @@ export const VirgoTitleBar: React.FC = () => {
     }
   };
 
+  const handleImportExternalProject = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const report = await virgoBridge.importExternalProject(file);
+      const warnSuffix =
+        report.warnings?.length > 0 ? ` (${report.warnings.length} device warning(s) logged)` : '';
+      notify(
+        report.summary ||
+          `Imported ${report.source_format.toUpperCase()}: ${report.imported_tracks} track(s), ${report.imported_notes} note(s)${warnSuffix}`,
+        'ui'
+      );
+    } catch (err: any) {
+      notify(`External project import failed: ${err?.message || err}`, 'error');
+    } finally {
+      e.target.value = '';
+    }
+  };
+
   const menus: Record<Exclude<MenuKey, null>, MenuItem[]> = {
     file: [
       { label: t('menu_sessions'), shortcut: 'Ctrl+O', action: () => setShowProjectModal(true) },
       { label: t('menu_save'), shortcut: 'Ctrl+S', action: () => void saveProject() },
+      {
+        label: isTr ? 'Harici Proje İçe Aktar (.dawproject / .mid / .als / .flp)' : 'Import External Project (.dawproject / .mid / .als / .flp)',
+        action: () => importProjectInputRef.current?.click(),
+        dividerBefore: true,
+      },
       { label: t('menu_export'), action: () => setShowAnalyzerModal(true), dividerBefore: true },
       { label: t('menu_open_folder'), action: () => void virgoBridge.openExportsFolder() },
       { label: t('menu_settings'), shortcut: 'Ctrl+,', action: () => setShowSettingsModal(true), dividerBefore: true },
@@ -195,17 +224,35 @@ export const VirgoTitleBar: React.FC = () => {
       { label: t('menu_redo'), shortcut: 'Ctrl+Y', action: () => void redo() },
       { label: t('menu_split'), shortcut: 'Ctrl+B', action: () => void splitSelectedClipAtPlayhead(), dividerBefore: true },
       { label: t('menu_duplicate'), shortcut: 'Ctrl+D', action: () => void duplicateSelectedClip() },
+      {
+        label: isTr ? 'Tempo / Ölçü Haritası & Take Comping' : 'Tempo / Meter Map & Take Comping',
+        action: () => window.dispatchEvent(new CustomEvent('virgo-open-comp-tempo')),
+        dividerBefore: true,
+      },
       { label: t('menu_prefs'), shortcut: 'Ctrl+,', action: () => setShowSettingsModal(true), dividerBefore: true },
     ],
     view: [
       { label: uiMode === 'pro' ? t('menu_switch_play') : t('menu_switch_pro'), shortcut: 'Tab', action: () => setUiMode(uiMode === 'pro' ? 'play' : 'pro') },
       { label: showInspector ? t('menu_hide_inspector') : t('menu_show_inspector'), shortcut: 'I', action: () => setShowInspector(!showInspector) },
+      {
+        label: isTr ? 'Virgo AI Prodüktör Çalışma Alanı' : 'Virgo AI Producer Workspace',
+        action: () => window.dispatchEvent(new CustomEvent('virgo-open-ai-producer')),
+        dividerBefore: true,
+      },
+      {
+        label: isTr ? '20 Dakikada İlk Şarkın Görevi' : '20-Minute First Song Mission',
+        action: () => window.dispatchEvent(new CustomEvent('virgo-open-mission')),
+      },
       { label: t('menu_zoom_in'), shortcut: '+10%', action: () => adjustZoom(0.1), dividerBefore: true },
       { label: t('menu_zoom_out'), shortcut: '-10%', action: () => adjustZoom(-0.1) },
       { label: t('menu_zoom_reset'), shortcut: '100%', action: () => adjustZoom('reset') },
     ],
     help: [
       { label: t('menu_tour'), action: () => startTour(uiMode === 'play' ? 'play' : 'pro') },
+      {
+        label: isTr ? '20 Dakikada İlk Şarkın Rehberi' : 'Guided Mission: First Song in 20 Min',
+        action: () => window.dispatchEvent(new CustomEvent('virgo-open-mission')),
+      },
       { label: t('menu_guidebook'), shortcut: 'F1', action: () => setShowGuideModal(true) },
       { label: isTr ? 'Güncelleme Günlüğü' : 'Update Log', action: () => void openChangelog(), dividerBefore: true },
       ...(hasNativeControls
@@ -317,8 +364,40 @@ export const VirgoTitleBar: React.FC = () => {
         )}
       </div>
 
-      {/* Right: UPDATE READY Badge + Quick Settings + Native-Style Custom Window Controls */}
+      {/* Right: UPDATE READY Badge + Quick Tools + Native-Style Custom Window Controls */}
       <div className="flex items-center h-full virgo-no-drag">
+        <input
+          ref={importProjectInputRef}
+          type="file"
+          accept=".dawproject,.mid,.midi,.als,.flp"
+          onChange={(e) => void handleImportExternalProject(e)}
+          className="hidden"
+        />
+
+        <button
+          onClick={() => window.dispatchEvent(new CustomEvent('virgo-open-ai-producer'))}
+          className="h-full px-2 flex items-center gap-1 text-emerald-300 hover:text-emerald-100 hover:bg-emerald-500/15 transition-colors"
+          title="Virgo AI Producer (Transactional Dry/Wet Sandbox)"
+        >
+          <Sparkles className="w-3.5 h-3.5" />
+          <span className="hidden lg:inline text-[10.5px] font-medium">AI Producer</span>
+        </button>
+
+        <button
+          onClick={() => window.dispatchEvent(new CustomEvent('virgo-open-comp-tempo'))}
+          className="h-full px-2 flex items-center gap-1 text-amber-300 hover:text-amber-100 hover:bg-amber-500/15 transition-colors"
+          title="Dynamic Tempo/Meter Map & Multi-Take Swipe Comping"
+        >
+          <Clock className="w-3.5 h-3.5" />
+        </button>
+
+        <button
+          onClick={() => window.dispatchEvent(new CustomEvent('virgo-open-mission'))}
+          className="h-full px-2 flex items-center gap-1 text-[var(--v-primary-yellow)] hover:text-white hover:bg-white/5 transition-colors"
+          title="Guided Mission: First Full Song in 20 Minutes"
+        >
+          <Trophy className="w-3.5 h-3.5" />
+        </button>
         {updateInfo?.updateAvailable && (
           <button
             onClick={() => {

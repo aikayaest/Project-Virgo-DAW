@@ -31,8 +31,8 @@ powershell -ExecutionPolicy Bypass -File .\setup.ps1
 ### What `setup.ps1` Does Automatically
 1. Verifies Node.js and Rust (`cargo`) are available (zero Python or `.venv` required!).
 2. Installs frontend React 19 / Tauri v2 API packages (`npm.cmd install`).
-3. Builds the Vite frontend (`npm.cmd run build:renderer`) and compiles the 100% pure-Rust + Tauri v2 binaries (`Virgo Studio.exe` and `virgo-cli.exe`).
-4. Packages `app\Virgo Studio.exe`, `app\virgo-cli.exe`, any optional MIT `onnxruntime.dll` from `runtime\onnxruntime\`, and creates a **Virgo Studio** Desktop shortcut.
+3. Builds the Vite frontend (`npm.cmd run build:renderer`) and compiles the 100% pure-Rust + Tauri v2 binaries (`Virgo Studio.exe`, `virgo-cli.exe`, and `virgo-plugin-host.exe`).
+4. Packages `app\Virgo Studio.exe`, `app\virgo-cli.exe`, `app\virgo-plugin-host.exe`, any optional MIT `onnxruntime.dll` from `runtime\onnxruntime\`, and creates a **Virgo Studio** Desktop shortcut.
 
 ### Setup Flags
 
@@ -51,18 +51,10 @@ powershell -ExecutionPolicy Bypass -File .\setup.ps1
 ## 3. Manual / Step-by-Step Setup (Alternative)
 
 ```powershell
-# 1. Python environment
-py -3 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install --upgrade pip
-.\.venv\Scripts\python.exe -m pip install -r python\requirements.txt
-
-# 2. Node.js dependencies
+# 1. Node.js dependencies (React 19 + TypeScript + Tauri v2 API)
 npm.cmd install
 
-# 3. Download & build starter extras (optional)
-npm.cmd run setup:extras
-
-# 4. Build Vite frontend + Rust/Tauri v2 native Virgo Studio.exe & virgo-cli.exe
+# 2. Build Vite frontend + 100% Pure-Rust Tauri v2 binaries (Virgo Studio.exe, virgo-cli.exe & virgo-plugin-host.exe)
 powershell -ExecutionPolicy Bypass -File .\scripts\build-exe.ps1
 ```
 
@@ -70,7 +62,10 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build-exe.ps1
 
 ## 4. Adding Your Own Instruments, Drum Kits & Voicebanks
 
-Virgo Studio does not require you to stick to the starter pack (note: isolated 64-bit **CLAP and VST3** plugin hosting is planned for v2.0 Phase 4):
+Virgo Studio lets you load your entire studio ecosystem natively (100% MIT, zero legacy VST2 / ASIO SDK):
+
+- **64-bit CLAP & VST3 Plugins (Process-Isolated):** Open any track's **Instrument Inspector → Isolated CLAP / VST3 Rack** and click **Scan** (automatically scans `C:\Program Files\Common Files\CLAP` and `VST3` out-of-process with 24-hour crash quarantine and `< 1.5 s` crash auto-recovery).
+- **External DAW Projects:** Click **File → Import External Project** to import **`.dawproject` v1.0**, **`.mid` SMF**, **Ableton Live `.als`**, or **FL Studio `.flp`** sessions (or run `virgo-cli import <file> <dest.virgo>`).
 
 - **Custom SoundFonts (`.sf2`):** Click **`Import .sf2`** inside the Instrument Inspector on any `Real Inst (SF2)` track, drop `.sf2` files into `assets/soundfonts/`, or ask your AI agent to run `import_custom_instrument`.
 - **Custom Drum Kits:** Click **`Import Kit`** inside the Instrument Inspector on any `Drums` track and pick your `.wav`/`.mp3`/`.flac` hits, drop a folder into `assets/samples/kits/<kit-name>/`, or ask your AI agent to run `import_custom_drum_kit`.

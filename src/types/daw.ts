@@ -1,3 +1,15 @@
+export interface TempoChange {
+  beat: number;
+  bpm: number;
+  curve: 'step' | 'ramp';
+}
+
+export interface TimeSignatureChange {
+  bar: number;
+  numerator: number;
+  denominator: number;
+}
+
 export interface TransportState {
   bpm: number;
   time_signature_num: number;
@@ -11,6 +23,8 @@ export interface TransportState {
   count_in_bars: number;
   master_volume: number;
   song_length_bars: number;
+  tempo_map?: TempoChange[];
+  time_sig_map?: TimeSignatureChange[];
 }
 
 export type OscWave =
@@ -143,6 +157,36 @@ export interface PitchCurvePoint {
   corrected_midi: number | null;
 }
 
+export interface TakeLane {
+  id: string;
+  name: string;
+  raw_audio_path: string;
+  duration_beats: number;
+  offset_beats: number;
+  waveform_peaks: number[];
+  muted: boolean;
+}
+
+export interface CompRegion {
+  id: string;
+  take_id: string;
+  start_beat: number;
+  end_beat: number;
+  crossfade_ms: number;
+}
+
+export interface PluginSlot {
+  id: string;
+  format: string;
+  plugin_id: string;
+  name: string;
+  vendor: string;
+  enabled: boolean;
+  bypass: boolean;
+  state_blob_sha256?: string | null;
+  params: Record<string, number>;
+}
+
 export interface Clip {
   id: string;
   name: string;
@@ -170,6 +214,9 @@ export interface Clip {
   voice_changer: VoiceChangerConfig;
   vocaloid_lyrics?: string | null;
   vocaloid_backend: string;
+  voicebank?: string | null;
+  takes?: TakeLane[];
+  comp_regions?: CompRegion[];
 }
 
 export interface StepSequencerLane {
@@ -223,6 +270,7 @@ export interface Track {
   send_delay: number;
   instrument: InstrumentConfig;
   fx: FXModule[];
+  plugin_slots?: PluginSlot[];
   clips: Clip[];
   step_sequencer?: StepSequencerData | null;
   automation: AutomationLane[];

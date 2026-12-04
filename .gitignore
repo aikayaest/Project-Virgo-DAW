@@ -6,9 +6,10 @@
 !.env.example
 *.secret.json
 
-# User Projects & Audio Exports
+# User Projects, Plugin Cache & Audio Exports
 projects/
 exports/
+.virgo-cache/
 
 # Large Auto-Downloaded / Generated Runtime Assets
 assets/voicebanks/

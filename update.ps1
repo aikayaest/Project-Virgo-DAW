@@ -32,7 +32,7 @@ if (-not $Force) {
 
 $OldHead = (& git rev-parse HEAD).Trim()
 Write-Host "[1/4] Closing running Virgo Studio (if open)..." -ForegroundColor Cyan
-Get-Process "Virgo Studio","virgo-studio" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Get-Process "Virgo Studio","virgo-studio","virgo-plugin-host" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 Start-Sleep -Milliseconds 400
 
 Write-Host "[2/4] Pulling latest updates from GitHub..." -ForegroundColor Cyan
@@ -53,7 +53,7 @@ if ($ChangedFiles -contains "package-lock.json" -or $ChangedFiles -contains "pac
   Write-Host "  Frontend dependencies unchanged (skipped)." -ForegroundColor Gray
 }
 
-Write-Host "[4/4] Rebuilding pure-Rust Virgo Studio.exe & virgo-cli.exe..." -ForegroundColor Cyan
+Write-Host "[4/4] Rebuilding pure-Rust Virgo Studio.exe, virgo-cli.exe & virgo-plugin-host.exe..." -ForegroundColor Cyan
 & powershell -ExecutionPolicy Bypass -File (Join-Path $Root "scripts\build-exe.ps1")
 if ($LASTEXITCODE -ne 0) { throw "build-exe.ps1 failed." }
 

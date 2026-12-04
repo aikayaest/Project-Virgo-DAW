@@ -9,12 +9,16 @@ members = [
     "crates/virgo-media",
     "crates/virgo-engine",
     "crates/virgo-vocals",
+    "crates/virgo-ipc",
+    "crates/virgo-plugins",
+    "crates/virgo-interop",
+    "apps/virgo-plugin-host",
     "apps/virgo-cli",
     "apps/virgo-desktop",
 ]
 
 [workspace.package]
-version = "2.0.0-alpha.3"
+version = "2.0.0"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"
@@ -72,6 +76,14 @@ base64 = "0.23"
 ndarray = "0.17"
 ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "ndarray", "load-dynamic", "directml", "cuda", "api-24"] }
 
+# Phase 4 & 5: Isolated 64-bit CLAP/VST3 Plugin Hosting & DAW Interop (100% MIT/Apache-2.0/ISC)
+clack-host = "0.2"
+clack-extensions = { version = "0.2", features = ["clack-host", "audio-ports", "note-ports", "params", "state", "latency", "gui", "log", "tail"] }
+vst3 = "0.3"
+postcard = { version = "1.1", features = ["use-std"] }
+memmap2 = "0.9"
+libloading = "0.9"
+
 virgo-model = { path = "crates/virgo-model" }
 virgo-project = { path = "crates/virgo-project" }
 virgo-session = { path = "crates/virgo-session" }
@@ -80,6 +92,9 @@ virgo-dsp = { path = "crates/virgo-dsp" }
 virgo-media = { path = "crates/virgo-media" }
 virgo-engine = { path = "crates/virgo-engine" }
 virgo-vocals = { path = "crates/virgo-vocals" }
+virgo-ipc = { path = "crates/virgo-ipc" }
+virgo-plugins = { path = "crates/virgo-plugins" }
+virgo-interop = { path = "crates/virgo-interop" }
 
 [profile.release]
 lto = "thin"

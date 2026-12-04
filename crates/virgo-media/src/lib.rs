@@ -1,12 +1,15 @@
 //! Pure-Rust Audio Codecs (WAV/FLAC/MP3/OGG/AAC), Waveform Peaks, DAW Interchange Exporters
 //! (`.mid`, `.dawproject`, `.virgodaw`), and ElevenLabs TTS client for Virgo Studio v2.
 
+pub mod comping;
 pub mod daw_export;
 pub mod decode;
 pub mod elevenlabs;
 pub mod encode;
 pub mod error;
 pub mod renderer;
+
+pub use comping::{FlattenedCompResult, flatten_comp_clip};
 
 pub use daw_export::{
     DawExportResult, PPQ, build_dawproject_bytes, build_mid_bytes, compute_project_total_beats,

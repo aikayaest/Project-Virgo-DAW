@@ -132,6 +132,73 @@ export interface VocalsRuntimeStatus {
   voicebanks_count: number;
 }
 
+export interface ScannedPluginInfo {
+  id: string;
+  name: string;
+  vendor: string;
+  version: string;
+  format: 'clap' | 'vst3' | 'synthetic';
+  path: string;
+  is_instrument: boolean;
+  has_gui: boolean;
+  features: string[];
+  description: string;
+}
+
+export interface PluginParamInfo {
+  id: number;
+  name: string;
+  min: number;
+  max: number;
+  default_value: number;
+  value: number;
+  unit: string;
+  automatable: boolean;
+}
+
+export interface PluginHostStats {
+  isolation_mode: 'by_binary' | 'by_vendor' | 'per_instance';
+  active_workers: number;
+  loaded_slots: number;
+  total_crashes_recovered: number;
+  quarantined_count: number;
+  registry_count: number;
+}
+
+export interface ExternalImportWarning {
+  severity: string;
+  source_track?: string | null;
+  device_name?: string | null;
+  message: string;
+}
+
+export interface ExternalImportResult {
+  ok: boolean;
+  source_format: string;
+  imported_tracks: number;
+  imported_clips: number;
+  imported_notes: number;
+  warnings: ExternalImportWarning[];
+  summary: string;
+}
+
+export interface AiProducerProposal {
+  ok: boolean;
+  branch_active: boolean;
+  provider: string;
+  title: string;
+  rationale: string;
+  commands_applied: string[];
+  tracks_delta: number;
+  notes_delta: number;
+  dry_lufs: number;
+  wet_lufs: number;
+  dry_peak_dbtp: number;
+  wet_peak_dbtp: number;
+  dry_preview_path: string | null;
+  wet_preview_path: string | null;
+}
+
 export function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
@@ -252,7 +319,7 @@ export const virgoBridge = {
   },
 
   async getAppVersion(): Promise<string> {
-    if (!isTauriRuntime()) return '2.0.0-alpha.3';
+    if (!isTauriRuntime()) return '2.0.0';
     return invoke<string>('virgo_get_app_version');
   },
 
@@ -342,6 +409,91 @@ export const virgoBridge = {
     synthesize_audio?: boolean;
   }): Promise<any> {
     return invoke('virgo_vocals_generate_harmony', { payload });
+  },
+
+  // Phase 4: Isolated 64-Bit CLAP & VST3 Plugin Hosting
+  async pluginsList(): Promise<{ plugins: ScannedPluginInfo[]; stats: PluginHostStats; quarantined: any[] }> {
+    return invoke('virgo_plugins_list');
+  },
+
+  async pluginsScan(extraDirs: string[] = []): Promise<{ plugins: ScannedPluginInfo[]; stats: PluginHostStats; quarantined: any[] }> {
+    return invoke('virgo_plugins_scan', { extraDirs });
+  },
+
+  async pluginsSetIsolation(mode: 'by_binary' | 'by_vendor' | 'per_instance'): Promise<PluginHostStats> {
+    return invoke('virgo_plugins_set_isolation', { mode });
+  },
+
+  async pluginsLoadSlot(payload: {
+    track_id: string;
+    format: string;
+    path: string;
+    plugin_id: string;
+    name: string;
+    vendor: string;
+  }): Promise<{ ok: boolean; slot_id: string; params: PluginParamInfo[]; latency_samples: number }> {
+    return invoke('virgo_plugins_load_slot', { payload });
+  },
+
+  async pluginsGetParams(slotId: string): Promise<PluginParamInfo[]> {
+    return invoke('virgo_plugins_get_params', { slotId });
+  },
+
+  async pluginsSetParam(slotId: string, paramId: number, value: number): Promise<void> {
+    await invoke('virgo_plugins_set_param', { slotId, paramId, value });
+  },
+
+  async pluginsSaveState(trackId: string, slotId: string): Promise<{ ok: boolean; sha256: string }> {
+    return invoke('virgo_plugins_save_state', { trackId, slotId });
+  },
+
+  async pluginsOpenEditor(slotId: string, title: string): Promise<any> {
+    return invoke('virgo_plugins_open_editor', { slotId, title });
+  },
+
+  async pluginsCloseEditor(slotId: string): Promise<void> {
+    await invoke('virgo_plugins_close_editor', { slotId });
+  },
+
+  async pluginsRemoveSlot(trackId: string, slotId: string): Promise<void> {
+    await invoke('virgo_plugins_remove_slot', { trackId, slotId });
+  },
+
+  // Phase 5: Take Comping Flattener & DAW Project Importer (.dawproject / .mid / .als / .flp)
+  async compFlatten(trackId: string, clipId: string): Promise<any> {
+    return invoke('virgo_comp_flatten', { trackId, clipId });
+  },
+
+  async importExternalProject(file: File): Promise<ExternalImportResult> {
+    const bytes = await fileToByteArray(file);
+    return invoke<ExternalImportResult>('virgo_import_external_project', { filename: file.name, bytes });
+  },
+
+  // Phase 6: In-App AI Producer Workspace (Transactional Dry/Wet Preview + Diff Cards)
+  async aiProducerPropose(payload: {
+    prompt: string;
+    action_preset?: string | null;
+    provider: 'builtin' | 'ollama' | 'openai';
+    endpoint?: string | null;
+    model?: string | null;
+  }): Promise<AiProducerProposal> {
+    return invoke<AiProducerProposal>('virgo_ai_producer_propose', { payload });
+  },
+
+  async aiProducerApply(): Promise<{ ok: boolean; summary: string }> {
+    return invoke('virgo_ai_producer_apply');
+  },
+
+  async aiProducerDiscard(): Promise<{ ok: boolean; summary: string }> {
+    return invoke('virgo_ai_producer_discard');
+  },
+
+  async aiProducerKeyStatus(): Promise<{ configured: boolean; key_preview: string }> {
+    return invoke('virgo_ai_producer_key_status');
+  },
+
+  async aiProducerSetKey(apiKey: string | null): Promise<{ configured: boolean; key_preview: string }> {
+    return invoke('virgo_ai_producer_set_key', { apiKey });
   },
 
   // Native Tauri v2 window controls (replacing Electron preload bridge)

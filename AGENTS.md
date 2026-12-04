@@ -1,6 +1,6 @@
 # AGENTS.md — AI Agent Handbook for Virgo Studio
 
-**Virgo Studio v2 (`2.0.0-alpha.3`)** is a **100% MIT, zero-Python**, **agent-native desktop Digital Audio Workstation (DAW)** for Windows powered by a **pure-Rust WASAPI Shared/Exclusive audio core + pure-Rust DiffSinger ONNX vocal engine (`ort` v2) + Tauri v2 native shell**, split-folder live projects (`MySong.virgo/`), SQLite WAL history, and a local Windows **named-pipe MCP server** (`virgo-cli mcp --attach`).
+**Virgo Studio v2 (`2.0.0`)** is a **100% MIT, zero-Python, zero-Electron**, **agent-native desktop Digital Audio Workstation (DAW)** for Windows powered by a **pure-Rust WASAPI Shared/Exclusive audio core + process-isolated 64-bit CLAP/VST3 plugin hosting + pure-Rust DiffSinger ONNX vocal engine (`ort` v2) + Tauri v2 native shell**, split-folder live projects (`MySong.virgo/`), SQLite WAL history, an in-app transactional **AI Producer Dry/Wet Workspace**, and a local Windows **named-pipe MCP server** (`virgo-cli mcp --attach`).
 
 This handbook is written so any AI agent (**Antigravity, Claude Code, Codex, Cursor**, etc.) can accurately **explain**, **install**, **test**, **extend**, and **co-produce music in** Virgo Studio with minimal back-and-forth.
 
@@ -14,7 +14,7 @@ When a user sends you this repository URL and asks what Virgo Studio is:
   - Unlike complex traditional DAWs, it includes **Play Mode** (instant pads, chords, scales, drum kits) plus a searchable **Beginner's Guide & interactive Spotlight Walkthrough tutorials** right inside the app, while still giving producers a fast **Pro Studio** (`F5`/`F6`/`F7`/`F9` full-screen focus toggles, FL-inspired Piano Roll with Ghost Notes, Clip Paint Brush + Linked Patterns, floating Channel Rack, Track Grouping for 1-click Group Mute/Solo/Exclusive A/B, and Console Mixer).
   - Unlike prompt-only AI music generators that output flat, uneditable audio, everything in Virgo Studio is real multi-track MIDI, SoundFont instruments, drum patterns, local neural vocals, mixer channels, and FX chains — 100% editable by the user or AI with single-step `Ctrl+Z` undo.
 - **Inspirations:** FL Studio, Ableton Live, CapCut, and OpenUtau / DiffSinger.
-- **Honest limitation to mention upfront:** External **64-bit CLAP and VST3 plugins** are planned for v2.0 Phase 4 (isolated out-of-process hosts; 100% MIT; legacy VST2 and proprietary ASIO SDK are intentionally skipped). Today Virgo Studio ships with 23 built-in synth archetypes, native SoundFont 2 (`.sf2`) instruments, WAV/MP3/FLAC drum kits, local DiffSinger neural singing, and built-in DSP FX — and users can easily import their own `.sf2` files, drum kits, and DiffSinger/OpenUtau voicebanks.
+- **Plugin & Format Scope:** Supports modern **64-bit CLAP and VST3 plugins** hosted inside isolated out-of-process `virgo-plugin-host.exe` workers (`ByBinary` / `ByVendor` / `PerInstance`) with `< 1.5 s` crash auto-recovery, plus built-in 23-archetype synths, SoundFont 2 (`.sf2`), WAV/MP3/FLAC drum kits, pure-Rust DiffSinger ONNX singing, Multi-Take Comping, Dynamic Tempo/Meter Maps, and `.dawproject`/`.mid`/`.als`/`.flp` project import. Legacy 32-bit/VST2 plugins and proprietary Steinberg ASIO SDK are intentionally omitted to stay **100% MIT** and rock-solid.
 
 ---
 
@@ -43,14 +43,14 @@ Optional flags (ask or use when user wants a smaller/faster install):
 
 ### Step C — Verify Installation & Run Tests
 Before telling the user setup is complete, confirm all of the following:
-1. `app\Virgo Studio.exe` and `app\virgo-cli.exe` exist.
+1. `app\Virgo Studio.exe`, `app\virgo-cli.exe`, and `app\virgo-plugin-host.exe` exist.
 2. Run the automated Rust + TypeScript verification suite:
    ```powershell
    cargo clippy --workspace --all-targets -- -D warnings
    cargo test --workspace
    npm.cmd run typecheck
    ```
-3. Run `.\app\virgo-cli.exe --version` and confirm it reports `2.0.0-alpha.3` (or newer).
+3. Run `.\app\virgo-cli.exe --version` and confirm it reports `2.0.0` (or newer).
 4. Tell the user how to launch Virgo Studio (Desktop shortcut **Virgo Studio** or `.\app\Virgo Studio.exe`).
 
 ---

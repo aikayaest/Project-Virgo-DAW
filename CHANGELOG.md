@@ -4,6 +4,18 @@ All notable additions, improvements, and bug fixes for **Virgo Studio** are docu
 
 ---
 
+## [2.0.0] - 2026-12-04
+
+### Added
+- **Process-Isolated 64-bit CLAP & VST3 Plugin Hosting (`virgo-ipc` + `virgo-plugin-host` + `virgo-plugins`):** Clean-room, 100% MIT out-of-process plugin hosting powered by `clack-host` (CLAP) and `vst3` (VST3) over lock-free shared-memory audio rings (`memmap2`) and Postcard control pipes. Includes parallel quarantine plugin scanning (`24h` crash quarantine), configurable isolation grouping (`ByBinary` / `ByVendor` / `PerInstance`), 32-block hang watchdog, Win32 floating native plugin editor windows, SHA-256 preset chunk persistence (`assets/blobs/<sha256>.bin`), **`< 1.5 s` crash auto-recovery** without dropping DAW audio, and the new **Isolated CLAP / VST3 Rack** inside the Instrument Inspector plus `virgo-cli plugin scan|list|test-crash`.
+- **Multi-Take Swipe Comping & Dynamic Tempo / Meter Maps (`virgo-model` + `virgo-media`):** Added non-destructive `TakeLane` & `CompRegion` multi-take audio comping with equal-power 10 ms crossfade flattening to 24-bit WAV (`virgo-media::comping`), plus step/ramp **Tempo Maps** (`tempo_map`) and **Time-Signature Maps** (`time_sig_map`) with exact analytical beat-to-seconds integration and a dedicated **Tempo / Meter Map & Take Comping** studio modal.
+- **External DAW Project Interoperability (`virgo-interop`):** Clean-room importers for **`.dawproject` v1.0**, Standard MIDI **`.mid`**, **Ableton Live `.als`** (gzip + XML), and **FL Studio `.flp`** (binary TLV) with structured dropped-device warning reports — available via **File → Import External Project** and `virgo-cli import <file> <dest.virgo>`.
+- **In-App Virgo AI Producer Workspace (Transactional Dry/Wet Sandbox):** Co-produce directly inside Virgo Studio with **Built-in Offline Producer** (zero API key), **Local Ollama**, or **BYOK OpenAI** (stored in Windows DPAPI Credential Manager). Every proposal runs inside an atomic transaction, renders before/after **Dry & Wet WAV previews** with BS.1770 LUFS / True Peak / Tracks Δ / Notes Δ diff cards, and lets you **Apply (1 `Ctrl+Z` Undo Step)** or **Discard (Instant Rollback)**.
+- **Guided "First Full Song in 20 Minutes" Mission:** Interactive 5-stage progress tracker synced live to your session state (Play Mode sketch → Drums/Bass → 16-Bar Arrangement → Neural Vocal Hook → Mix Doctor & Export) with 1-click navigation jumps.
+- **Native Windows Bundler & File Associations:** Updated `tauri.conf.json` (NSIS + MSI targets + `.virgodaw` file association) and `scripts/build-exe.ps1` to deploy all three pure-Rust binaries (`Virgo Studio.exe`, `virgo-cli.exe`, `virgo-plugin-host.exe`) plus MIT `onnxruntime.dll`.
+
+---
+
 ## [2.0.0-alpha.3] - 2026-12-04
 
 ### Added

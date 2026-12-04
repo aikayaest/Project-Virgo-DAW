@@ -239,6 +239,11 @@ impl Session {
         &self.project
     }
 
+    /// Returns the staged draft project while inside an active transaction, or the committed project otherwise.
+    pub fn working_project(&self) -> &ProjectState {
+        self.active_tx.as_ref().map_or(&self.project, |tx| &tx.draft)
+    }
+
     pub fn can_undo(&self) -> bool {
         !self.undo_stack.is_empty()
     }

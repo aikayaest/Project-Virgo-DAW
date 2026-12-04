@@ -100,6 +100,31 @@ impl Default for AgentPermissions {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TempoCurve {
+    #[default]
+    Step,
+    Ramp,
+}
+
+/// Tempo change breakpoint at a musical beat (`960 TPQ` precision).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TempoChange {
+    pub beat: f64,
+    pub bpm: f64,
+    #[serde(default)]
+    pub curve: TempoCurve,
+}
+
+/// Time-signature change at a musical bar/beat boundary.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimeSignatureChange {
+    pub bar: u32,
+    pub numerator: u32,
+    pub denominator: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TransportState {
     #[serde(default = "default_bpm")]
@@ -126,6 +151,12 @@ pub struct TransportState {
     pub master_volume: f64,
     #[serde(default = "default_song_bars")]
     pub song_length_bars: u32,
+    /// Optional dynamic tempo changes (empty = constant `bpm`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tempo_map: Vec<TempoChange>,
+    /// Optional time-signature changes (empty = constant `time_signature_num/den`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub time_sig_map: Vec<TimeSignatureChange>,
 }
 
 impl Default for TransportState {
@@ -143,7 +174,89 @@ impl Default for TransportState {
             count_in_bars: default_count_in(),
             master_volume: default_master_vol(),
             song_length_bars: default_song_bars(),
+            tempo_map: Vec::new(),
+            time_sig_map: Vec::new(),
         }
+    }
+}
+
+impl TransportState {
+    /// Evaluate instantaneous BPM at `beat`, honoring step and linear-ramp `tempo_map` entries.
+    #[must_use]
+    pub fn bpm_at_beat(&self, beat: f64) -> f64 {
+        let base = self.bpm.clamp(20.0, 300.0);
+        if self.tempo_map.is_empty() {
+            return base;
+        }
+        let mut pts = self.tempo_map.clone();
+        pts.sort_by(|a, b| a.beat.total_cmp(&b.beat));
+        if beat <= pts[0].beat {
+            return if pts[0].beat <= 0.0 {
+                pts[0].bpm.clamp(20.0, 300.0)
+            } else {
+                base
+            };
+        }
+        let mut prev_beat = 0.0_f64;
+        let mut prev_bpm = base;
+        for pt in &pts {
+            let pt_bpm = pt.bpm.clamp(20.0, 300.0);
+            if beat < pt.beat {
+                if pt.curve == TempoCurve::Ramp && pt.beat > prev_beat {
+                    let t = ((beat - prev_beat) / (pt.beat - prev_beat)).clamp(0.0, 1.0);
+                    return prev_bpm + (pt_bpm - prev_bpm) * t;
+                }
+                return prev_bpm;
+            }
+            prev_beat = pt.beat;
+            prev_bpm = pt_bpm;
+        }
+        prev_bpm
+    }
+
+    /// Exact integral converting a beat offset into elapsed seconds under `tempo_map`.
+    #[must_use]
+    pub fn beat_to_seconds(&self, target_beat: f64) -> f64 {
+        let b_end = target_beat.max(0.0);
+        let base = self.bpm.clamp(20.0, 300.0);
+        if self.tempo_map.is_empty() {
+            return b_end * 60.0 / base;
+        }
+        let mut pts = self.tempo_map.clone();
+        pts.sort_by(|a, b| a.beat.total_cmp(&b.beat));
+
+        let mut sec = 0.0_f64;
+        let mut cur_b = 0.0_f64;
+        let mut cur_bpm = base;
+        for pt in &pts {
+            let next_b = pt.beat.max(cur_b);
+            let next_bpm = pt.bpm.clamp(20.0, 300.0);
+            if next_b <= 0.0 {
+                cur_bpm = next_bpm;
+                continue;
+            }
+            let seg_end = b_end.min(next_b);
+            let db = seg_end - cur_b;
+            if db > 0.0 {
+                if pt.curve == TempoCurve::Ramp && (next_bpm - cur_bpm).abs() > 1e-6 && next_b > cur_b {
+                    let frac = (seg_end - cur_b) / (next_b - cur_b);
+                    let end_bpm = cur_bpm + (next_bpm - cur_bpm) * frac;
+                    // Integral of 60 / (b0 + k*x) dx = 60 * db / (end_bpm - cur_bpm) * ln(end_bpm / cur_bpm)
+                    sec += 60.0 * db * (end_bpm / cur_bpm).ln() / (end_bpm - cur_bpm);
+                } else {
+                    sec += db * 60.0 / cur_bpm;
+                }
+            }
+            cur_b = seg_end;
+            if cur_b >= b_end {
+                return sec;
+            }
+            cur_bpm = next_bpm;
+        }
+        if b_end > cur_b {
+            sec += (b_end - cur_b) * 60.0 / cur_bpm;
+        }
+        sec
     }
 }
 
@@ -431,6 +544,59 @@ pub struct PitchCurvePoint {
     pub corrected_midi: Option<f64>,
 }
 
+/// Individual recorded vocal/instrument take stored inside a multi-take audio clip.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TakeLane {
+    pub id: String,
+    pub name: String,
+    pub raw_audio_path: String,
+    pub duration_beats: f64,
+    pub offset_beats: f64,
+    pub waveform_peaks: Vec<f64>,
+    pub muted: bool,
+}
+
+impl Default for TakeLane {
+    fn default() -> Self {
+        Self {
+            id: new_id("take"),
+            name: "Take 1".to_string(),
+            raw_audio_path: String::new(),
+            duration_beats: 4.0,
+            offset_beats: 0.0,
+            waveform_peaks: Vec::new(),
+            muted: false,
+        }
+    }
+}
+
+/// Active swipe-comping region selecting a slice of a specific [`TakeLane`] with equal-power crossfade.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CompRegion {
+    pub id: String,
+    pub take_id: String,
+    /// Relative start beat inside the parent clip.
+    pub start_beat: f64,
+    /// Relative end beat inside the parent clip.
+    pub end_beat: f64,
+    /// Equal-power crossfade duration at splice boundaries in milliseconds (default `10.0`).
+    pub crossfade_ms: f64,
+}
+
+impl Default for CompRegion {
+    fn default() -> Self {
+        Self {
+            id: new_id("comp"),
+            take_id: String::new(),
+            start_beat: 0.0,
+            end_beat: 4.0,
+            crossfade_ms: 10.0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Clip {
@@ -465,6 +631,12 @@ pub struct Clip {
     pub vocaloid_lyrics: Option<String>,
     pub vocaloid_backend: String,
     pub voicebank: Option<String>,
+    /// Multi-take audio lanes for non-destructive vocal/instrument comping.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub takes: Vec<TakeLane>,
+    /// Swipe-to-comp splice regions across [`Self::takes`] (10 ms default auto-crossfade).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub comp_regions: Vec<CompRegion>,
 }
 
 impl Default for Clip {
@@ -497,6 +669,8 @@ impl Default for Clip {
             vocaloid_lyrics: None,
             vocaloid_backend: "diffsinger_onnx".to_string(),
             voicebank: None,
+            takes: Vec::new(),
+            comp_regions: Vec::new(),
         }
     }
 }
@@ -927,5 +1101,33 @@ mod tests {
         p.tracks.push(trk);
         let err = p.validate().err().unwrap_or_default();
         assert!(err.len() >= 2);
+    }
+
+    #[test]
+    fn tempo_map_step_and_ramp_integral_is_exact() {
+        let mut tr = TransportState {
+            bpm: 120.0, // 0.5 s/beat
+            ..TransportState::default()
+        };
+        tr.tempo_map = vec![
+            TempoChange {
+                beat: 4.0,
+                bpm: 60.0, // Step to 1.0 s/beat at beat 4
+                curve: TempoCurve::Step,
+            },
+            TempoChange {
+                beat: 8.0,
+                bpm: 120.0, // Linear ramp 60 -> 120 over beats 4..8
+                curve: TempoCurve::Ramp,
+            },
+        ];
+        // Beats 0..4 at 120 BPM = 2.0 s
+        assert!((tr.beat_to_seconds(4.0) - 2.0).abs() < 1e-6);
+        assert!((tr.bpm_at_beat(6.0) - 90.0).abs() < 1e-6);
+        // Beats 4..8 ramp 60 -> 120: integral = 60 * 4 * ln(2) / 60 = 4 * ln(2) ≈ 2.7725887 s
+        let expected_8 = 2.0 + 4.0 * 2.0_f64.ln();
+        assert!((tr.beat_to_seconds(8.0) - expected_8).abs() < 1e-5);
+        // Beats 8..10 at 120 BPM = +1.0 s
+        assert!((tr.beat_to_seconds(10.0) - (expected_8 + 1.0)).abs() < 1e-5);
     }
 }

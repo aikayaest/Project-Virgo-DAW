@@ -15,19 +15,21 @@ if ($LASTEXITCODE -ne 0) {
 $ProfileFlag = if ($DebugBuild) { @() } else { @("--release") }
 $TargetSub = if ($DebugBuild) { "debug" } else { "release" }
 
-Write-Host "[2/3] Building native Rust + Tauri v2 binaries (virgo-studio & virgo-cli)..." -ForegroundColor Cyan
-& cargo build @ProfileFlag -p virgo-desktop -p virgo-cli
+Write-Host "[2/3] Building native Rust + Tauri v2 binaries (virgo-studio, virgo-cli & virgo-plugin-host)..." -ForegroundColor Cyan
+& cargo build @ProfileFlag -p virgo-desktop -p virgo-cli -p virgo-plugin-host
 if ($LASTEXITCODE -ne 0) {
   throw "Cargo build failed with exit code $LASTEXITCODE"
 }
 
 $SrcStudio = Join-Path $Root "target\$TargetSub\virgo-studio.exe"
 $SrcCli = Join-Path $Root "target\$TargetSub\virgo-cli.exe"
+$SrcPluginHost = Join-Path $Root "target\$TargetSub\virgo-plugin-host.exe"
 if (-not (Test-Path $SrcStudio)) { throw "Built binary not found: $SrcStudio" }
 if (-not (Test-Path $SrcCli)) { throw "Built CLI not found: $SrcCli" }
+if (-not (Test-Path $SrcPluginHost)) { throw "Built plugin host not found: $SrcPluginHost" }
 
 Write-Host "[3/3] Deploying native binaries & shortcuts into app/..." -ForegroundColor Cyan
-Get-Process "Virgo Studio","Virgo DAW","virgo-studio" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Get-Process "Virgo Studio","Virgo DAW","virgo-studio","virgo-plugin-host" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 Start-Sleep -Milliseconds 300
 
 $AppDir = Join-Path $Root "app"
@@ -36,8 +38,10 @@ New-Item -ItemType Directory -Force $AppDir | Out-Null
 
 $AppExe = Join-Path $AppDir "Virgo Studio.exe"
 $AppCli = Join-Path $AppDir "virgo-cli.exe"
+$AppPluginHost = Join-Path $AppDir "virgo-plugin-host.exe"
 Copy-Item $SrcStudio $AppExe -Force
 Copy-Item $SrcCli $AppCli -Force
+Copy-Item $SrcPluginHost $AppPluginHost -Force
 
 # Bundle onnxruntime.dll (MIT) if present in runtime/onnxruntime/ so pure-Rust DiffSinger ONNX runs out of the box with zero Python!
 $OrtDir = Join-Path $Root "runtime\onnxruntime"
@@ -65,3 +69,4 @@ foreach ($ShortcutPath in @(
 $SizeMb = [math]::Round(((Get-Item $AppExe).Length / 1MB), 2)
 Write-Output "Built Native Tauri v2 App: $AppExe ($SizeMb MB)"
 Write-Output "Built Headless CLI & Named-Pipe MCP: $AppCli"
+Write-Output "Built Isolated 64-bit CLAP/VST3 Worker: $AppPluginHost"

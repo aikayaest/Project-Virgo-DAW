@@ -54,7 +54,7 @@ Write-Step "2/3 Installing Frontend Packages (React 19 + Tauri v2 API)"
 if ($LASTEXITCODE -ne 0) { throw "npm install failed." }
 
 if (-not $NoExe) {
-  Write-Step "3/3 Building Pure-Rust Virgo Studio.exe & virgo-cli.exe"
+  Write-Step "3/3 Building Pure-Rust Virgo Studio.exe, virgo-cli.exe & virgo-plugin-host.exe"
   & powershell -ExecutionPolicy Bypass -File (Join-Path $Root "scripts\build-exe.ps1")
   if ($LASTEXITCODE -ne 0) { throw "build-exe.ps1 failed." }
 } else {

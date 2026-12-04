@@ -11,6 +11,8 @@
 //! - `virgo-vocals`: Pure-Rust DiffSinger ONNX (`ort` v2 CUDA/DirectML/CPU), multi-voicebank
 //!   manager, SHA-256 phrase cache, and 1-click diatonic Harmony / SATB Choir Stack generator.
 
+mod ai_producer;
+
 use interprocess::local_socket::traits::ListenerExt as _;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -27,17 +29,20 @@ use virgo_dsp::{Sf2Cache, compute_and_apply_mix_fixes, process_vocal_audio};
 use virgo_engine::{
     AudioEngine, AudioEngineConfig, DriverMode, EngineStatus, LiveMidiEvent,
 };
+use virgo_interop::import_external_project;
+use virgo_ipc::PluginFormat;
 use virgo_mcp::{bind_pipe_listener, pipe_identifier, serve_single_connection};
 use virgo_media::{
     AudioExportOptions, ElevenLabsTtsRequest, GraphRenderer, OfflineRenderOptions, WavBitDepth,
     bounce_midi_clip_to_wav, compute_waveform_peaks, decode_audio_file, export_daw_package,
-    export_project_audio, import_audio_bytes_to_project, list_elevenlabs_voices,
-    render_project_offline, synthesize_elevenlabs_tts, write_wav,
+    export_project_audio, flatten_comp_clip, import_audio_bytes_to_project,
+    list_elevenlabs_voices, render_project_offline, synthesize_elevenlabs_tts, write_wav,
 };
 use virgo_model::{
-    AutoTuneConfig, Clip, MidiNote, ProjectState, Track, VocalChainConfig, VoiceChangerConfig,
-    new_id,
+    AutoTuneConfig, Clip, MidiNote, PluginSlot, ProjectState, Track, VocalChainConfig,
+    VoiceChangerConfig, new_id,
 };
+use virgo_plugins::{IsolationMode, PluginHostManager};
 use virgo_project::{ProjectWatcher, confine_path};
 use virgo_session::{
     CommandError, CommandRequest, CommandResponse, CommandSource, ErrorCode, Session, assets, vault,
@@ -62,8 +67,10 @@ struct DesktopState {
     audio_engine: Arc<AudioEngine>,
     sf2_cache: Arc<Sf2Cache>,
     vocals_engine: Arc<DiffSingerEngine>,
+    plugin_manager: Arc<Mutex<PluginHostManager>>,
     track_id_order: Arc<Mutex<Vec<String>>>,
     active_recording: Arc<Mutex<Option<ActiveRecording>>>,
+    ai_producer_branch: Arc<Mutex<Option<ai_producer::AiProducerBranchState>>>,
     approved_mcp_clients: Arc<Mutex<HashSet<String>>>,
     pending_mcp_clients: Arc<Mutex<HashSet<String>>>,
 }
@@ -1724,6 +1731,526 @@ fn virgo_dsp_bridge(
     }
 }
 
+#[tauri::command]
+fn virgo_comp_flatten(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+    track_id: String,
+    clip_id: String,
+) -> Result<Value, String> {
+    let (mut proj, proj_dir) = {
+        let sess = state
+            .session
+            .lock()
+            .map_err(|_| "Session lock poisoned".to_string())?;
+        (sess.project().clone(), sess.project_dir().to_path_buf())
+    };
+    let bpm = proj.transport.bpm;
+    let src_clip = proj
+        .tracks
+        .iter()
+        .find(|t| t.id == track_id)
+        .and_then(|t| t.clips.iter().find(|c| c.id == clip_id))
+        .cloned()
+        .ok_or_else(|| format!("Clip '{clip_id}' not found on track '{track_id}'"))?;
+
+    let wav_name = format!("{clip_id}_comp_flat.wav");
+    let dest_abs = proj_dir.join("assets").join("audio").join(&wav_name);
+    let res = flatten_comp_clip(
+        &src_clip,
+        &proj_dir,
+        &state.workspace_root,
+        bpm,
+        44_100,
+        &dest_abs,
+    )
+    .map_err(|e| e.to_string())?;
+
+    let rel_path = format!("assets/audio/{wav_name}");
+    let peaks: Vec<f64> = res.waveform_peaks.into_iter().map(f64::from).collect();
+    if let Some(trk) = proj.tracks.iter_mut().find(|t| t.id == track_id)
+        && let Some(clip) = trk.clips.iter_mut().find(|c| c.id == clip_id)
+    {
+        clip.raw_audio_path = Some(rel_path.clone());
+        clip.processed_audio_path = None;
+        clip.use_processed = false;
+        clip.waveform_peaks = peaks;
+    }
+
+    let summary = format!(
+        "Flattened swipe-comp ({} splice region(s)) on '{}'",
+        res.regions_rendered, src_clip.name
+    );
+    commit_project_replace(&app, &state, proj, &summary)?;
+    Ok(json!({
+        "ok": true,
+        "output_path": rel_path,
+        "duration_sec": res.duration_sec,
+        "regions_rendered": res.regions_rendered,
+        "summary": summary
+    }))
+}
+
+#[tauri::command]
+fn virgo_import_external_project(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+    filename: String,
+    bytes: Vec<u8>,
+) -> Result<Value, String> {
+    if bytes.is_empty() {
+        return Err("Uploaded project file is empty".to_string());
+    }
+    if bytes.len() > 256 * 1024 * 1024 {
+        return Err("External project file exceeds 256 MB safety limit".to_string());
+    }
+    let clean_name = Path::new(&filename)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("imported.mid")
+        .to_string();
+    let proj_dir = {
+        let sess = state
+            .session
+            .lock()
+            .map_err(|_| "Session lock poisoned".to_string())?;
+        sess.project_dir().to_path_buf()
+    };
+    let tmp_dir = state.workspace_root.join("exports").join(".import_tmp");
+    fs::create_dir_all(&tmp_dir).map_err(|e| e.to_string())?;
+    let tmp_file = tmp_dir.join(&clean_name);
+    fs::write(&tmp_file, &bytes).map_err(|e| e.to_string())?;
+
+    let dest_audio_dir = proj_dir.join("assets").join("audio");
+    let report = import_external_project(&tmp_file, Some(&dest_audio_dir))
+        .map_err(|e| e.to_string());
+    let _ = fs::remove_file(&tmp_file);
+    let report = report?;
+
+    let summary = format!(
+        "Imported {} '{}' ({} track(s), {} note(s), {} warning(s))",
+        report.source_format.to_uppercase(),
+        report.project.name,
+        report.imported_tracks,
+        report.imported_notes,
+        report.warnings.len()
+    );
+    commit_project_replace(&app, &state, report.project, &summary)?;
+    Ok(json!({
+        "ok": true,
+        "source_format": report.source_format,
+        "imported_tracks": report.imported_tracks,
+        "imported_clips": report.imported_clips,
+        "imported_notes": report.imported_notes,
+        "warnings": report.warnings,
+        "summary": summary
+    }))
+}
+
+#[tauri::command]
+fn virgo_ai_producer_key_status() -> Value {
+    let (configured, preview) = ai_producer::openai_key_status();
+    json!({
+        "configured": configured,
+        "key_preview": preview
+    })
+}
+
+#[tauri::command]
+fn virgo_ai_producer_set_key(api_key: Option<String>) -> Result<Value, String> {
+    let (configured, preview) = ai_producer::save_openai_key(api_key.as_deref())?;
+    Ok(json!({
+        "configured": configured,
+        "key_preview": preview
+    }))
+}
+
+#[tauri::command]
+fn virgo_ai_producer_propose(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+    payload: ai_producer::AiProducerRequest,
+) -> Result<Value, String> {
+    let (proposal, branch, proj_clone, proj_dir) = {
+        let mut sess = state
+            .session
+            .lock()
+            .map_err(|_| "Session lock poisoned".to_string())?;
+        let (prop, br) = ai_producer::propose_branch(
+            &mut sess,
+            &state.workspace_root,
+            &state.sf2_cache,
+            &state.vocals_engine,
+            &payload,
+        )?;
+        emit_state_sync(
+            &app,
+            &sess,
+            "ui",
+            &format!("AI Producer staged '{}'", prop.title),
+        );
+        (
+            prop,
+            br,
+            sess.project().clone(),
+            sess.project_dir().to_path_buf(),
+        )
+    };
+    if let Ok(mut guard) = state.ai_producer_branch.lock() {
+        *guard = Some(branch);
+    }
+    sync_audio_graph(
+        &state.workspace_root,
+        &state.audio_engine,
+        &state.sf2_cache,
+        &state.track_id_order,
+        &proj_clone,
+        &proj_dir,
+    );
+    serde_json::to_value(&proposal).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn virgo_ai_producer_apply(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<Value, String> {
+    let branch_title = state
+        .ai_producer_branch
+        .lock()
+        .ok()
+        .and_then(|mut g| g.take())
+        .map(|b| b.title)
+        .unwrap_or_else(|| "AI Producer Edit".to_string());
+    let summary = format!("Applied AI Producer: {branch_title} (1 Undo step)");
+    let (proj_clone, proj_dir) = {
+        let mut sess = state
+            .session
+            .lock()
+            .map_err(|_| "Session lock poisoned".to_string())?;
+        let mut params = Map::new();
+        params.insert("summary".into(), Value::String(summary.clone()));
+        sess.execute(
+            CommandRequest {
+                id: "tx.commit".into(),
+                params,
+                expected_revision: None,
+                request_id: None,
+            },
+            CommandSource::Ui,
+        )
+        .map_err(|e| e.message)?;
+        emit_state_sync(&app, &sess, "ui", &summary);
+        (sess.project().clone(), sess.project_dir().to_path_buf())
+    };
+    sync_audio_graph(
+        &state.workspace_root,
+        &state.audio_engine,
+        &state.sf2_cache,
+        &state.track_id_order,
+        &proj_clone,
+        &proj_dir,
+    );
+    Ok(json!({ "ok": true, "summary": summary }))
+}
+
+#[tauri::command]
+fn virgo_ai_producer_discard(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<Value, String> {
+    let branch_title = state
+        .ai_producer_branch
+        .lock()
+        .ok()
+        .and_then(|mut g| g.take())
+        .map(|b| b.title)
+        .unwrap_or_else(|| "AI Producer Edit".to_string());
+    let summary = format!("Discarded AI Producer branch: {branch_title}");
+    let (proj_clone, proj_dir) = {
+        let mut sess = state
+            .session
+            .lock()
+            .map_err(|_| "Session lock poisoned".to_string())?;
+        if sess.in_transaction() {
+            sess.execute(
+                CommandRequest {
+                    id: "tx.rollback".into(),
+                    params: Map::new(),
+                    expected_revision: None,
+                    request_id: None,
+                },
+                CommandSource::Ui,
+            )
+            .map_err(|e| e.message)?;
+        }
+        emit_state_sync(&app, &sess, "ui", &summary);
+        (sess.project().clone(), sess.project_dir().to_path_buf())
+    };
+    sync_audio_graph(
+        &state.workspace_root,
+        &state.audio_engine,
+        &state.sf2_cache,
+        &state.track_id_order,
+        &proj_clone,
+        &proj_dir,
+    );
+    Ok(json!({ "ok": true, "summary": summary }))
+}
+
+fn format_plugin_stats(mgr: &PluginHostManager) -> Value {
+    let st = mgr.stats();
+    json!({
+        "isolation_mode": st.isolation_mode,
+        "active_workers": st.active_workers,
+        "loaded_slots": st.loaded_slots,
+        "total_crashes_recovered": st.total_crashes,
+        "quarantined_count": mgr.quarantine().entries().len(),
+        "registry_count": mgr.registry().plugins().len()
+    })
+}
+
+#[derive(Debug, Deserialize)]
+struct LoadPluginSlotPayload {
+    track_id: String,
+    format: String,
+    path: String,
+    plugin_id: String,
+    name: String,
+    #[serde(default)]
+    vendor: String,
+}
+
+#[tauri::command]
+fn virgo_plugins_list(state: State<'_, DesktopState>) -> Result<Value, String> {
+    let mgr = state
+        .plugin_manager
+        .lock()
+        .map_err(|_| "Plugin manager lock poisoned".to_string())?;
+    Ok(json!({
+        "plugins": mgr.registry().plugins(),
+        "stats": format_plugin_stats(&mgr),
+        "quarantined": mgr.quarantine().entries()
+    }))
+}
+
+#[tauri::command]
+fn virgo_plugins_scan(
+    state: State<'_, DesktopState>,
+    extra_dirs: Option<Vec<String>>,
+) -> Result<Value, String> {
+    let dirs: Vec<PathBuf> = extra_dirs
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .collect();
+    let mut mgr = state
+        .plugin_manager
+        .lock()
+        .map_err(|_| "Plugin manager lock poisoned".to_string())?;
+    let _ = mgr.scan_all(&dirs).map_err(|e| e.to_string())?;
+    Ok(json!({
+        "plugins": mgr.registry().plugins(),
+        "stats": format_plugin_stats(&mgr),
+        "quarantined": mgr.quarantine().entries()
+    }))
+}
+
+#[tauri::command]
+fn virgo_plugins_set_isolation(
+    state: State<'_, DesktopState>,
+    mode: String,
+) -> Result<Value, String> {
+    let parsed = match mode.as_str() {
+        "by_vendor" => IsolationMode::ByVendor,
+        "per_instance" => IsolationMode::PerInstance,
+        _ => IsolationMode::ByBinary,
+    };
+    let mut mgr = state
+        .plugin_manager
+        .lock()
+        .map_err(|_| "Plugin manager lock poisoned".to_string())?;
+    mgr.set_isolation_mode(parsed);
+    Ok(format_plugin_stats(&mgr))
+}
+
+#[tauri::command]
+fn virgo_plugins_load_slot(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+    payload: LoadPluginSlotPayload,
+) -> Result<Value, String> {
+    let fmt = PluginFormat::from_format_str(&payload.format)
+        .ok_or_else(|| format!("Unsupported plugin format '{}'", payload.format))?;
+    let (mut proj, proj_dir) = {
+        let sess = state
+            .session
+            .lock()
+            .map_err(|_| "Session lock poisoned".to_string())?;
+        (sess.project().clone(), sess.project_dir().to_path_buf())
+    };
+    let sr = f64::from(state.audio_engine.status().sample_rate.max(44_100));
+    let slot_id = new_id("plg");
+
+    let info = {
+        let mut mgr = state
+            .plugin_manager
+            .lock()
+            .map_err(|_| "Plugin manager lock poisoned".to_string())?;
+        mgr.load_slot(
+            slot_id.clone(),
+            fmt,
+            payload.path.clone(),
+            payload.plugin_id.clone(),
+            sr,
+            &proj_dir,
+            None,
+        )
+        .map_err(|e| e.to_string())?
+    };
+
+    let model_slot = PluginSlot {
+        id: slot_id.clone(),
+        format: fmt.as_str().to_string(),
+        plugin_id: payload.plugin_id,
+        name: payload.name.clone(),
+        vendor: payload.vendor,
+        enabled: true,
+        bypass: false,
+        state_blob_sha256: info.state_blob_sha256,
+        pinned_params: Map::new(),
+    };
+    if let Some(trk) = proj.tracks.iter_mut().find(|t| t.id == payload.track_id) {
+        trk.plugin_slots.push(model_slot);
+    } else {
+        return Err(format!("Track '{}' not found", payload.track_id));
+    }
+
+    let summary = format!("Loaded isolated {} plugin '{}'", fmt.as_str().to_uppercase(), payload.name);
+    commit_project_replace(&app, &state, proj, &summary)?;
+    Ok(json!({
+        "ok": true,
+        "slot_id": slot_id,
+        "params": info.cached_params,
+        "latency_samples": info.latency_samples
+    }))
+}
+
+#[tauri::command]
+fn virgo_plugins_get_params(
+    state: State<'_, DesktopState>,
+    slot_id: String,
+) -> Result<Value, String> {
+    let mut mgr = state
+        .plugin_manager
+        .lock()
+        .map_err(|_| "Plugin manager lock poisoned".to_string())?;
+    let params = mgr.get_params(&slot_id).map_err(|e| e.to_string())?;
+    serde_json::to_value(params).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn virgo_plugins_set_param(
+    state: State<'_, DesktopState>,
+    slot_id: String,
+    param_id: u32,
+    value: f64,
+) -> Result<(), String> {
+    let mut mgr = state
+        .plugin_manager
+        .lock()
+        .map_err(|_| "Plugin manager lock poisoned".to_string())?;
+    mgr.set_param(&slot_id, param_id, value)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn virgo_plugins_save_state(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+    track_id: String,
+    slot_id: String,
+) -> Result<Value, String> {
+    let (mut proj, proj_dir) = {
+        let sess = state
+            .session
+            .lock()
+            .map_err(|_| "Session lock poisoned".to_string())?;
+        (sess.project().clone(), sess.project_dir().to_path_buf())
+    };
+    let sha256 = {
+        let mut mgr = state
+            .plugin_manager
+            .lock()
+            .map_err(|_| "Plugin manager lock poisoned".to_string())?;
+        mgr.save_slot_state_blob(&slot_id, &proj_dir)
+            .map_err(|e| e.to_string())?
+    };
+    if let Some(trk) = proj.tracks.iter_mut().find(|t| t.id == track_id)
+        && let Some(slot) = trk.plugin_slots.iter_mut().find(|s| s.id == slot_id)
+    {
+        slot.state_blob_sha256 = Some(sha256.clone());
+    }
+    commit_project_replace(
+        &app,
+        &state,
+        proj,
+        &format!("Saved plugin preset blob {}", &sha256[..12.min(sha256.len())]),
+    )?;
+    Ok(json!({ "ok": true, "sha256": sha256 }))
+}
+
+#[tauri::command]
+fn virgo_plugins_open_editor(
+    state: State<'_, DesktopState>,
+    slot_id: String,
+    title: String,
+) -> Result<Value, String> {
+    let mut mgr = state
+        .plugin_manager
+        .lock()
+        .map_err(|_| "Plugin manager lock poisoned".to_string())?;
+    let (w, h) = mgr.open_editor(&slot_id, title).map_err(|e| e.to_string())?;
+    Ok(json!({ "ok": true, "width": w, "height": h }))
+}
+
+#[tauri::command]
+fn virgo_plugins_close_editor(
+    state: State<'_, DesktopState>,
+    slot_id: String,
+) -> Result<(), String> {
+    let mut mgr = state
+        .plugin_manager
+        .lock()
+        .map_err(|_| "Plugin manager lock poisoned".to_string())?;
+    mgr.close_editor(&slot_id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn virgo_plugins_remove_slot(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+    track_id: String,
+    slot_id: String,
+) -> Result<(), String> {
+    if let Ok(mut mgr) = state.plugin_manager.lock() {
+        let _ = mgr.unload_slot(&slot_id);
+    }
+    let mut proj = {
+        let sess = state
+            .session
+            .lock()
+            .map_err(|_| "Session lock poisoned".to_string())?;
+        sess.project().clone()
+    };
+    if let Some(trk) = proj.tracks.iter_mut().find(|t| t.id == track_id) {
+        trk.plugin_slots.retain(|s| s.id != slot_id);
+    }
+    commit_project_replace(&app, &state, proj, &format!("Removed plugin slot '{slot_id}'"))?;
+    Ok(())
+}
+
 struct BackgroundServicesCtx {
     app: AppHandle,
     workspace_root: PathBuf,
@@ -1928,8 +2455,10 @@ fn main() {
 
     let sf2_cache = Arc::new(Sf2Cache::new());
     let vocals_engine = Arc::new(DiffSingerEngine::from_workspace(&workspace_root));
+    let plugin_manager = Arc::new(Mutex::new(PluginHostManager::new(&workspace_root, None)));
     let track_id_order = Arc::new(Mutex::new(Vec::new()));
     let active_recording = Arc::new(Mutex::new(None));
+    let ai_producer_branch = Arc::new(Mutex::new(None));
     let approved_mcp_clients = Arc::new(Mutex::new(HashSet::new()));
     let pending_mcp_clients = Arc::new(Mutex::new(HashSet::new()));
 
@@ -1951,8 +2480,10 @@ fn main() {
         audio_engine: Arc::clone(&audio_engine),
         sf2_cache: Arc::clone(&sf2_cache),
         vocals_engine: Arc::clone(&vocals_engine),
+        plugin_manager: Arc::clone(&plugin_manager),
         track_id_order: Arc::clone(&track_id_order),
         active_recording: Arc::clone(&active_recording),
+        ai_producer_branch: Arc::clone(&ai_producer_branch),
         approved_mcp_clients: Arc::clone(&approved_mcp_clients),
         pending_mcp_clients: Arc::clone(&pending_mcp_clients),
     };
@@ -2020,9 +2551,29 @@ fn main() {
             virgo_vocals_runtime_status,
             virgo_vocals_list_voicebanks,
             virgo_vocals_generate_harmony,
+            virgo_comp_flatten,
+            virgo_import_external_project,
+            virgo_ai_producer_key_status,
+            virgo_ai_producer_set_key,
+            virgo_ai_producer_propose,
+            virgo_ai_producer_apply,
+            virgo_ai_producer_discard,
+            virgo_plugins_list,
+            virgo_plugins_scan,
+            virgo_plugins_set_isolation,
+            virgo_plugins_load_slot,
+            virgo_plugins_get_params,
+            virgo_plugins_set_param,
+            virgo_plugins_save_state,
+            virgo_plugins_open_editor,
+            virgo_plugins_close_editor,
+            virgo_plugins_remove_slot,
         ])
         .run(tauri::generate_context!());
 
+    if let Ok(mut mgr) = plugin_manager.lock() {
+        mgr.shutdown_all();
+    }
     audio_engine.shutdown();
     if let Err(err) = res {
         eprintln!("Error while running Virgo Studio: {err}");

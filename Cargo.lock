@@ -173,6 +173,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "atomic-polyfill"
+version = "1.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8cf2bce30dfe09ef0bfaef228b9d414faaf7e563035494d7fe092dba54b300f4"
+dependencies = [
+ "critical-section",
+]
+
+[[package]]
 name = "atomic-waker"
 version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -435,6 +444,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "clack-common"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0ca905d78f46117492bce49e64a765f8b3f5c71794486a1369242721860e2640"
+dependencies = [
+ "bitflags",
+ "clap-sys",
+]
+
+[[package]]
+name = "clack-extensions"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "733d43b7ebd76a65931e8de2aa077200add4902514f4bda941c99326c14937dd"
+dependencies = [
+ "bitflags",
+ "clack-common",
+ "clack-host",
+ "clap-sys",
+]
+
+[[package]]
+name = "clack-host"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "103a00f784a6477d82dc4580ea125e875074729c2703ccb29e5e9fb40bea5308"
+dependencies = [
+ "clack-common",
+ "clap-sys",
+ "libloading 0.8.9",
+ "objc2-foundation",
+]
+
+[[package]]
 name = "clap"
 version = "4.6.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -443,6 +486,12 @@ dependencies = [
  "clap_builder",
  "clap_derive",
 ]
+
+[[package]]
+name = "clap-sys"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a76abbdb2907f6fd97fb6bc0b7be96b77d328f2dd9669d1075cc03369ed22154"
 
 [[package]]
 name = "clap_builder"
@@ -475,10 +524,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
+name = "cobs"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0fa961b519f0b462e3a3b4a34b64d119eeaca1d59af726fe450bbba07a9fc0a1"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "colorchoice"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f7f11958434c85b6efac08f8299dc08bd263184ce080232e2168940cda4368e"
+
+[[package]]
+name = "com-scrape-types"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5ce183b975b8fc736a20919c4002717255fbd867df575c792aeefa9a56a73ad0"
 
 [[package]]
 name = "combine"
@@ -680,6 +744,12 @@ checksum = "fd9ae8fcb3ea71b0b26338b4ffb13006bb175de8fd07921089a906ce7e5e6945"
 dependencies = [
  "cfg-if",
 ]
+
+[[package]]
+name = "critical-section"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "790eea4361631c5e7d22598ecd5723ff611904e3344ce8720784c93e3d83d40b"
 
 [[package]]
 name = "crossbeam-channel"
@@ -1049,6 +1119,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4ef6b89e5b37196644d8796de5268852ff179b44e96276cf4290264843743bb7"
 
 [[package]]
+name = "embedded-io"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ef1a6892d9eef45c8fa6b9e0086428a2cca8491aca8f787c534a3d6d0bcb3ced"
+
+[[package]]
+name = "embedded-io"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "edd0f118536f44f5ccd48bcb8b111bdc3de888b58c74639dfb034a357d0f206d"
+
+[[package]]
 name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1152,7 +1234,7 @@ checksum = "74c892c2b5fa08f967e8b5ad29121570b4762202f2402033ce08479ec65eccd0"
 dependencies = [
  "built",
  "crc",
- "heapless",
+ "heapless 0.8.0",
  "md-5",
  "num-traits",
  "rustversion",
@@ -1575,6 +1657,15 @@ dependencies = [
 
 [[package]]
 name = "hash32"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b0c35f58762feb77d74ebe43bdbc3210f09be9fe6742234d573bacc26ed92b67"
+dependencies = [
+ "byteorder",
+]
+
+[[package]]
+name = "hash32"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47d60b12902ba28e2730cd37e95b8c9223af2808df9e902d4df49588d1470606"
@@ -1608,11 +1699,25 @@ dependencies = [
 
 [[package]]
 name = "heapless"
+version = "0.7.17"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cdc6457c0eb62c71aac4bc17216026d8410337c4126773b9c5daba343f17964f"
+dependencies = [
+ "atomic-polyfill",
+ "hash32 0.2.1",
+ "rustc_version",
+ "serde",
+ "spin",
+ "stable_deref_trait",
+]
+
+[[package]]
+name = "heapless"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0bfb9eb618601c89945a70e254898da93b13be0388091d42117462b265bb3fad"
 dependencies = [
- "hash32",
+ "hash32 0.3.1",
  "stable_deref_trait",
 ]
 
@@ -2429,6 +2534,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
+name = "memmap2"
+version = "0.9.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6b0ca1155a9ecc25aa12e8313a119f32edf0255fea2f44839c4ac0a12b2ac157"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "memoffset"
 version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3128,6 +3242,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "10ab3eb7f3becc3a1cbc4f2c6f20267996cfc1a6467a873763411b136a122715"
 dependencies = [
  "portable-atomic",
+]
+
+[[package]]
+name = "postcard"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5431b3dcfdf6d1985c87d11f267a171c0dec0a8cd544c6727b747d36365f1fca"
+dependencies = [
+ "cobs",
+ "embedded-io 0.4.0",
+ "embedded-io 0.6.1",
+ "heapless 0.7.17",
+ "serde",
 ]
 
 [[package]]
@@ -3917,6 +4044,15 @@ dependencies = [
  "gobject-sys",
  "libc",
  "system-deps 7.0.8",
+]
+
+[[package]]
+name = "spin"
+version = "0.9.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3763264f6b73151db08c50ff20d7d8a0b8796e021cdea7ceedad07b80155fa0e"
+dependencies = [
+ "lock_api",
 ]
 
 [[package]]
@@ -4965,16 +5101,19 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "virgo-cli"
-version = "2.0.0-alpha.3"
+version = "2.0.0"
 dependencies = [
  "clap",
  "serde_json",
  "thiserror 2.0.21",
  "virgo-dsp",
  "virgo-engine",
+ "virgo-interop",
+ "virgo-ipc",
  "virgo-mcp",
  "virgo-media",
  "virgo-model",
+ "virgo-plugins",
  "virgo-project",
  "virgo-session",
  "virgo-vocals",
@@ -4982,7 +5121,7 @@ dependencies = [
 
 [[package]]
 name = "virgo-desktop"
-version = "2.0.0-alpha.3"
+version = "2.0.0"
 dependencies = [
  "chrono",
  "interprocess",
@@ -4991,13 +5130,17 @@ dependencies = [
  "serde_json",
  "tauri",
  "tauri-build",
+ "tempfile",
  "thiserror 2.0.21",
  "ureq",
  "virgo-dsp",
  "virgo-engine",
+ "virgo-interop",
+ "virgo-ipc",
  "virgo-mcp",
  "virgo-media",
  "virgo-model",
+ "virgo-plugins",
  "virgo-project",
  "virgo-session",
  "virgo-vocals",
@@ -5005,7 +5148,7 @@ dependencies = [
 
 [[package]]
 name = "virgo-dsp"
-version = "2.0.0-alpha.3"
+version = "2.0.0"
 dependencies = [
  "realfft",
  "rustfft",
@@ -5018,7 +5161,7 @@ dependencies = [
 
 [[package]]
 name = "virgo-engine"
-version = "2.0.0-alpha.3"
+version = "2.0.0"
 dependencies = [
  "cpal",
  "hound",
@@ -5033,8 +5176,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "virgo-interop"
+version = "2.0.0"
+dependencies = [
+ "flate2",
+ "midly",
+ "quick-xml",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "virgo-media",
+ "virgo-model",
+ "zip",
+]
+
+[[package]]
+name = "virgo-ipc"
+version = "2.0.0"
+dependencies = [
+ "interprocess",
+ "memmap2",
+ "postcard",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "uuid",
+]
+
+[[package]]
 name = "virgo-mcp"
-version = "2.0.0-alpha.3"
+version = "2.0.0"
 dependencies = [
  "interprocess",
  "serde",
@@ -5048,7 +5221,7 @@ dependencies = [
 
 [[package]]
 name = "virgo-media"
-version = "2.0.0-alpha.3"
+version = "2.0.0"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -5072,7 +5245,7 @@ dependencies = [
 
 [[package]]
 name = "virgo-model"
-version = "2.0.0-alpha.3"
+version = "2.0.0"
 dependencies = [
  "chrono",
  "serde",
@@ -5082,8 +5255,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "virgo-plugin-host"
+version = "2.0.0"
+dependencies = [
+ "clack-extensions",
+ "clack-host",
+ "clap",
+ "libloading 0.9.1",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "virgo-ipc",
+ "vst3",
+ "windows",
+]
+
+[[package]]
+name = "virgo-plugins"
+version = "2.0.0"
+dependencies = [
+ "chrono",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "uuid",
+ "virgo-ipc",
+ "virgo-model",
+ "virgo-project",
+]
+
+[[package]]
 name = "virgo-project"
-version = "2.0.0-alpha.3"
+version = "2.0.0"
 dependencies = [
  "chrono",
  "flate2",
@@ -5102,7 +5306,7 @@ dependencies = [
 
 [[package]]
 name = "virgo-session"
-version = "2.0.0-alpha.3"
+version = "2.0.0"
 dependencies = [
  "chrono",
  "hex",
@@ -5118,7 +5322,7 @@ dependencies = [
 
 [[package]]
 name = "virgo-vocals"
-version = "2.0.0-alpha.3"
+version = "2.0.0"
 dependencies = [
  "hex",
  "hound",
@@ -5132,6 +5336,15 @@ dependencies = [
  "thiserror 2.0.21",
  "uuid",
  "virgo-model",
+]
+
+[[package]]
+name = "vst3"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e31e3fe7a6f028ded8c5a9984cf283319e6dc63572c9b71da1d4ee9d71d3b6bf"
+dependencies = [
+ "com-scrape-types",
 ]
 
 [[package]]

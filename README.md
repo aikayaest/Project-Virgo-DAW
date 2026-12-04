@@ -8,9 +8,10 @@
 </p>
 
 <p align="center">
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-2.0.0--alpha.3-4ade80?style=flat-square&logo=github" alt="Version 2.0.0-alpha.3" /></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-2.0.0-4ade80?style=flat-square&logo=github" alt="Version 2.0.0" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-facc15?style=flat-square" alt="MIT License" /></a>
   <img src="https://img.shields.io/badge/platform-Windows%2010%2F11-38bdf8?style=flat-square&logo=windows" alt="Windows 10/11" />
+  <img src="https://img.shields.io/badge/plugins-Isolated%20CLAP%20%2B%20VST3-ec4899?style=flat-square" alt="Isolated CLAP + VST3" />
   <img src="https://img.shields.io/badge/MCP-Named%20Pipe%20%2B%20Atomic%20Tx-a78bfa?style=flat-square" alt="MCP Native" />
   <img src="https://img.shields.io/badge/shell-Rust%20%2B%20Tauri%20v2-fb923c?style=flat-square&logo=rust" alt="Rust + Tauri v2" />
 </p>
@@ -33,7 +34,7 @@
 - **Unlike prompt-only AI music generators** that spit out a flat, uneditable audio file where you cannot fix a single note or instrument, Virgo Studio is a **real multi-track DAW**. Every drum hit, MIDI note, synth knob, vocal line, volume fader, and FX chain stays 100% editable by *you* or your AI agent — live in real time, with full `Ctrl+Z` undo.
 - **Built for Human + AI Co-Production:** Connect any MCP-capable agent via `virgo-cli mcp --attach` over a **local Windows named pipe** (zero open TCP ports, interactive in-app Allow/Deny consent, atomic transactions with 1-click `Ctrl+Z` undo), edit split-folder `MySong.virgo/` JSON files live with `problems.txt` validation, and optionally connect any local **Markdown / Obsidian Vault** so your agent remembers your favorite synth recipes and song notes across sessions.
 
-> **Virgo Studio v2.0 Alpha Roadmap:** `v2.0.0-alpha.3` ships the **100% MIT, zero-Python** pure-Rust DAW: native Tauri v2 shell, WASAPI Shared/Exclusive real-time audio core (`virgo-engine`), unified live = offline DSP/Synth/SF2/FX & codec engine (`virgo-dsp` + `virgo-media`), pure-Rust DiffSinger ONNX neural singing engine via `ort` v2 (`virgo-vocals`) with CUDA 12/DirectML/CPU & 1-click harmony stacks, split-folder live projects with SQLite WAL history, and zero-TCP named-pipe MCP. Next milestone: isolated 64-bit CLAP/VST3 plugin hosting (Phase 4).
+> **Virgo Studio v2.0 (100% MIT · Pure Rust · Zero Python · Zero Electron):** Powered by a native **Tauri v2** shell, **WASAPI Shared/Exclusive** real-time audio engine (`virgo-engine`), **process-isolated 64-bit CLAP & VST3 plugin hosting** (`virgo-plugin-host` + `virgo-plugins`) with `< 1.5 s` crash auto-recovery, pure-Rust **DiffSinger ONNX** neural singing (`virgo-vocals`), **Multi-Take Swipe Comping** & **Dynamic Tempo/Meter Maps**, external project import (**`.dawproject` / `.mid` / `.als` / `.flp`**), split-folder live projects with SQLite WAL history, an in-app **AI Producer Dry/Wet Sandbox**, and zero-TCP **named-pipe MCP**.
 
 ### Inspirations
 
@@ -69,14 +70,18 @@ See [AGENTS.md](AGENTS.md) for the complete automated agent playbook, named-pipe
 
 | Area | Highlights |
 | --- | --- |
-| **Beginner-Friendly Learning** | Built-in searchable **Beginner's Guide & Music Basics** (quick plain-English answers on top + expandable deep-dive guides below), interactive **Spotlight Walkthrough tutorials**, and **Play Mode** for zero-theory jamming. |
+| **Beginner-Friendly Learning** | Built-in searchable **Beginner's Guide & Music Basics**, interactive **Spotlight Walkthrough tutorials**, a live **20-Minute First Song Mission** tracker, and **Play Mode** for zero-theory jamming. |
+| **Isolated 64-bit CLAP & VST3 Hosting** | Out-of-process `virgo-plugin-host.exe` workers over lock-free shared memory (`ByBinary` / `ByVendor` / `PerInstance`), parallel 24h crash-quarantine scanning, Win32 floating plugin editors, SHA-256 preset blobs, and **< 1.5 s crash auto-recovery** without dropping the DAW. |
+| **In-App AI Producer (Dry/Wet Sandbox)** | Run **Built-in Offline Producer**, **Local Ollama**, or **BYOK OpenAI** (Windows DPAPI key) inside an atomic transaction with Dry/Wet audio auditioning, LUFS/Peak/Notes diff cards, and 1-click **Apply (1 Undo Step)** or **Discard (Rollback)**. |
 | **FL-Inspired Pro Studio** | Switch seamlessly between Split View and full-screen focus canvases (`F5` Arrangement, `F6` floating Channel Rack, `F7` Piano Roll, `F9` Mixer), cursor-anchored `Ctrl+Scroll` zoom, and smooth ruler edge auto-scroll. |
+| **Multi-Take Comping & Dynamic Tempo Map** | Non-destructive **Take Lanes** with equal-power 10 ms crossfade swipe-comp flattening to 24-bit WAV, plus step/ramp **Tempo Maps** and **Time-Signature Maps**. |
+| **External DAW Project Import** | Import sessions directly from **`.dawproject` v1.0**, **`.mid` SMF**, **Ableton Live `.als`**, and **FL Studio `.flp`** with clear dropped-device warning reports. |
 | **Piano Roll & Pattern Painting** | Last-used note length memory, drag-to-move notes, right-click/drag erase, **Ghost Notes** from other MIDI tracks, and **Clip Paint Brush (`B`)** with **Linked Patterns** + **Make Unique**. |
 | **Track Grouping & A/B Switching** | Group tracks (e.g., Lead + Harmony + Choir) for 1-click **Group Mute**, **Group Solo**, **`Alt+Click` Exclusive Solo**, and lane collapse. |
-| **Local Neural Singing & Vocal Studio** | Local **DiffSinger** ONNX singing synthesis (ships with optional CHiAKi voicebank for EN / JA / TR / 25+ languages via DirectML GPU or CPU), Auto-Tune, Vocal FX Chain, Voice Changer, and optional ElevenLabs cloud TTS. |
-| **Bring Your Own Sounds** | Easily import your own **`.sf2` SoundFont instruments**, **WAV/MP3/FLAC drum kits**, and **DiffSinger/OpenUtau `.zip` voicebanks** — either manually in the UI or by asking your AI agent. |
+| **Local Neural Singing & Vocal Studio** | Pure-Rust **DiffSinger ONNX** singing (`ort` v2 CUDA 12 / DirectML / CPU, EN/JA/TR/25+ languages), **1-Click Diatonic Harmony & 4-Part SATB Choir Stacks**, Auto-Tune, STFT Wiener Denoiser, 39 Voice Changers, Vocal FX Chain, and optional ElevenLabs TTS. |
+| **Bring Your Own Sounds** | Load **64-bit CLAP/VST3 plugins**, import **`.sf2` SoundFonts**, **WAV/MP3/FLAC drum kits**, and **DiffSinger/OpenUtau `.zip` voicebanks** — manually in the UI or by asking your AI agent. |
 | **6 Studio Themes** | 3 signature Virgo themes (*Cosmic Temple*, *Botanical Sanctuary*, *Neon Mythwave*) + 3 clean monochrome themes (*Alabaster Light*, *Carbon Gray*, *Pitch Black*), keeping track & clip colors customizable. |
-| **Mix Analyzer & Mastering Export** | Real-time metering, calibrated LUFS / True Peak / 6-band spectral diagnostics, 1-click Auto-Fix Mix, and 24-bit WAV / FLAC / 320 kbps MP3 / bus stems / `.virgodaw` export. |
+| **Mix Analyzer & Mastering Export** | Real-time WASAPI Shared/Exclusive metering, calibrated BS.1770-4 LUFS / 4× True Peak / 6-band spectral diagnostics, 1-click Auto-Fix Mix Doctor, and 24-bit WAV / FLAC / 320 kbps MP3 / bus stems / `.mid` / `.dawproject` / `.virgodaw` export. |
 | **Live Named-Pipe MCP + Markdown Vault** | Pure-Rust **Unified Command Engine** (`virgo-session`), zero-TCP local Windows named-pipe MCP (`virgo-cli mcp --attach`) with interactive Allow/Deny consent & atomic transactions, split-folder `MySong.virgo/` live reload, and optional **Vault** integration for any local Markdown / Obsidian folder (`VIRGO_VAULT`). |
 | **Built-In Update Alerts & Log** | Displays an `UPDATE READY` badge beside Settings and a startup summary popup when a new release drops, plus an in-app **Update Log** ([CHANGELOG.md](CHANGELOG.md)). |
 
@@ -119,7 +124,7 @@ cd Project-Virgo-Studio
 powershell -ExecutionPolicy Bypass -File .\setup.ps1
 ```
 
-`setup.ps1` installs frontend packages, compiles the 100% pure-Rust + Tauri v2 binaries (`app\Virgo Studio.exe` & `app\virgo-cli.exe`), bundles optional MIT `onnxruntime.dll` if present in `runtime\onnxruntime\`, and creates a **Virgo Studio** Desktop shortcut.
+`setup.ps1` installs frontend packages, compiles the 100% pure-Rust + Tauri v2 binaries (`app\Virgo Studio.exe`, `app\virgo-cli.exe`, and `app\virgo-plugin-host.exe`), bundles optional MIT `onnxruntime.dll` if present in `runtime\onnxruntime\`, and creates a **Virgo Studio** Desktop shortcut.
 
 <details>
 <summary><strong>Setup flags & fast incremental updater</strong></summary>
@@ -164,18 +169,22 @@ powershell -ExecutionPolicy Bypass -File .\update.ps1
 
 ```text
 Project-Virgo-Studio/
-├── crates/               # 100% Pure-Rust workspace crates (0 unsafe, MIT, Zero Python)
-│   ├── virgo-model/      # Schema v2 ProjectState, presets, music theory, starter songs
+├── crates/               # 100% Pure-Rust workspace crates (MIT, Zero Python)
+│   ├── virgo-model/      # Schema v2 ProjectState, Tempo/Meter Maps, Take Lanes, PluginSlot, presets, theory
 │   ├── virgo-project/    # Split-folder MySong.virgo/, atomic I/O, SHA-256 blobs, SQLite WAL history, watcher
 │   ├── virgo-session/    # Unified typed command engine, atomic tx, permissions, Markdown Vault & safe assets
 │   ├── virgo-mcp/        # Zero-TCP local Windows named-pipe bridge & JSON-RPC 2.0 stdio MCP server
 │   ├── virgo-dsp/        # PolyBLEP 23-archetype synth, rustysynth SF2, WSOLA stretch, FX+sidechain, Auto-Tune/Voice Changer, BS.1770 LUFS + Mix Doctor
-│   ├── virgo-media/      # Unified live=offline GraphRenderer, symphonia decode, WAV/FLAC/320k MP3 encode, .mid/.dawproject/.virgodaw & ElevenLabs TTS
+│   ├── virgo-media/      # Unified live=offline GraphRenderer, Take Comp flattener, symphonia decode, WAV/FLAC/320k MP3 encode, .mid/.dawproject/.virgodaw & ElevenLabs TTS
 │   ├── virgo-engine/     # WASAPI Shared/Exclusive real-time audio, lock-free rtrb bridge, atomic MeterBank, WinMM MIDI & disk-streaming recorder
-│   └── virgo-vocals/     # Pure-Rust DiffSinger ONNX singing engine (ort v2 CUDA/DirectML/CPU), EN/JA/TR G2P, SHA-256 cache, multi-voicebank & harmony stacks
+│   ├── virgo-vocals/     # Pure-Rust DiffSinger ONNX singing engine (ort v2 CUDA/DirectML/CPU), EN/JA/TR G2P, SHA-256 cache, multi-voicebank & harmony stacks
+│   ├── virgo-ipc/        # Lock-free shared-memory audio ring + Postcard control frames for out-of-process plugins
+│   ├── virgo-plugins/    # Parallel 24h quarantine CLAP/VST3 scanner, isolation supervisor, hang watchdog & <1.5 s crash recovery
+│   └── virgo-interop/    # Clean-room .dawproject, .mid, Ableton .als & FL Studio .flp importers with dropped-device warnings
 ├── apps/
-│   ├── virgo-desktop/    # Native Tauri v2 shell (Virgo Studio.exe), OS Credential Manager, permission handler, consent UI
-│   └── virgo-cli/        # Headless CLI & MCP attach client (inspect, commands, migrate, render, analyze, devices, voicebanks, mcp)
+│   ├── virgo-desktop/    # Native Tauri v2 shell (Virgo Studio.exe), OS Credential Manager, AI Producer, Plugin & Comp IPC
+│   ├── virgo-cli/        # Headless CLI & MCP attach client (inspect, commands, migrate, render, analyze, devices, voicebanks, plugin, import, mcp)
+│   └── virgo-plugin-host/# Out-of-process 64-bit CLAP (clack-host) + VST3 (vst3) worker with Win32 floating HWND editor
 ├── src/                  # React 19 + TypeScript UI, decoupled 60Hz playback store
 ├── scripts/              # Native release packager (build-exe.ps1) & file-type registration
 ├── assets/               # App icon, runtime SoundFonts, drum kits & voicebanks (gitignored)

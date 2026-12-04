@@ -22,6 +22,9 @@ import { ThemeSettingsModal } from './components/ThemeSettingsModal';
 import { PlayModeView } from './components/PlayModeView';
 import { GuidebookModal } from './components/GuidebookModal';
 import { SpotlightTour } from './components/SpotlightTour';
+import { AiProducerPanel } from './components/AiProducerPanel';
+import { FirstSongMissionModal } from './components/FirstSongMissionModal';
+import { TakeCompingAndTempoPanel } from './components/TakeCompingAndTempoPanel';
 import {
   KEYBINDS_CHANGED_EVENT,
   KeybindMap,
@@ -73,7 +76,24 @@ export default function App() {
   } = useDawStore();
 
   const [keybinds, setKeybinds] = useState<KeybindMap>(() => loadKeybinds());
+  const [showAiProducer, setShowAiProducer] = useState(false);
+  const [showFirstSongMission, setShowFirstSongMission] = useState(false);
+  const [showCompTempoModal, setShowCompTempoModal] = useState(false);
   const { t } = useI18n();
+
+  useEffect(() => {
+    const onOpenAi = () => setShowAiProducer(true);
+    const onOpenMission = () => setShowFirstSongMission(true);
+    const onOpenCompTempo = () => setShowCompTempoModal(true);
+    window.addEventListener('virgo-open-ai-producer', onOpenAi);
+    window.addEventListener('virgo-open-mission', onOpenMission);
+    window.addEventListener('virgo-open-comp-tempo', onOpenCompTempo);
+    return () => {
+      window.removeEventListener('virgo-open-ai-producer', onOpenAi);
+      window.removeEventListener('virgo-open-mission', onOpenMission);
+      window.removeEventListener('virgo-open-comp-tempo', onOpenCompTempo);
+    };
+  }, []);
 
   useEffect(() => {
     const reload = () => setKeybinds(loadKeybinds());
@@ -535,6 +555,9 @@ export default function App() {
       <GuidebookModal />
       <SpotlightTour />
       <McpConsentToast />
+      <AiProducerPanel open={showAiProducer} onClose={() => setShowAiProducer(false)} />
+      <FirstSongMissionModal open={showFirstSongMission} onClose={() => setShowFirstSongMission(false)} />
+      <TakeCompingAndTempoPanel open={showCompTempoModal} onClose={() => setShowCompTempoModal(false)} />
 
       {/* Busy Indicator */}
       {busyLabel && (
