@@ -548,6 +548,7 @@ fn emit_state_sync(app: &AppHandle, sess: &Session, source: &str, summary: &str)
         "can_redo": sess.can_redo(),
         "in_transaction": sess.in_transaction(),
         "autosave_enabled": sess.autosave_enabled(),
+        "dirty": sess.is_dirty(),
         "project_dir": sess.project_dir().to_string_lossy(),
         "problems": sess.last_problems(),
         "project": active_proj
@@ -685,6 +686,7 @@ fn virgo_get_state(state: State<'_, DesktopState>) -> Result<Value, String> {
         "can_redo": sess.can_redo(),
         "in_transaction": sess.in_transaction(),
         "autosave_enabled": sess.autosave_enabled(),
+        "dirty": sess.is_dirty(),
         "project_dir": sess.project_dir().to_string_lossy(),
         "problems": sess.last_problems(),
         "pipe_id": pipe_identifier(&state.workspace_root),
@@ -1135,8 +1137,10 @@ fn execute_desktop_command(
         } else if mutates || cmd_id == "project.save" {
             st.self_write.mark_self_write();
         }
-        if mutates {
+        if mutates || cmd_id == "project.save" {
             emit_state_sync(app, &sess, source.as_str(), &resp.summary);
+        }
+        if mutates {
             (
                 resp,
                 prev_snap,
@@ -1190,6 +1194,15 @@ fn virgo_set_autosave(
         .lock()
         .map_err(|_| "Session lock poisoned".to_string())?;
     sess.set_autosave_enabled(enabled);
+    if enabled && sess.is_dirty() {
+        state.self_write.mark_self_write();
+        if let Err(err) = sess.flush_to_disk() {
+            state
+                .logger
+                .error("autosave", format!("Immediate flush on re-enable failed: {err}"));
+        }
+        state.self_write.mark_self_write();
+    }
     emit_state_sync(
         &app,
         &sess,
@@ -1200,7 +1213,7 @@ fn virgo_set_autosave(
             "Auto-Save paused"
         },
     );
-    Ok(json!({ "autosave_enabled": enabled }))
+    Ok(json!({ "autosave_enabled": enabled, "dirty": sess.is_dirty() }))
 }
 
 #[tauri::command]
@@ -1665,51 +1678,121 @@ async fn virgo_check_update(
         }));
     }
 
-    // 2. Graceful fallback to GitHub tags API (e.g. before first signed v2 Release is published).
+    // 2. Resilient multi-source fallback when no signed `latest.json` release is available yet:
+    //    (a) GitHub Releases API (`releases/latest`),
+    //    (b) GitHub Tags API (`tags?per_page=100` so worktree tags never crowd out real semver tags),
+    //    (c) `raw.githubusercontent.com/.../main/package.json` (unaffected by GitHub REST 60 req/hr limit).
+    //    Also fetches remote `CHANGELOG.md` from `main` whenever a newer version is detected!
     tauri::async_runtime::spawn_blocking(move || {
-        let url = "https://api.github.com/repos/aikayaest/Project-Virgo-Studio/tags?per_page=20";
         let agent = ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(5)))
+            .timeout_global(Some(Duration::from_secs(6)))
             .build()
             .new_agent();
-        let resp = agent
-            .get(url)
-            .header("User-Agent", &format!("Virgo-Studio/{current}"))
-            .header("Accept", "application/vnd.github+json")
-            .call();
+        let ua = format!("Virgo-Studio/{current}");
 
-        let (latest, error) = match resp {
+        let is_clean_semver = |s: &str| {
+            let trimmed = s.trim().trim_start_matches(['v', 'V']);
+            trimmed.split('.').count() == 3
+                && trimmed
+                    .split('.')
+                    .all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()))
+        };
+
+        let mut candidates: Vec<String> = Vec::new();
+        let mut release_summary = String::new();
+        let mut release_url =
+            "https://github.com/aikayaest/Project-Virgo-Studio/tags".to_string();
+        let mut last_error: Option<String> = None;
+
+        // 2a. GitHub Releases API (preferred public channel when a Release exists)
+        if let Ok(mut r) = agent
+            .get("https://api.github.com/repos/aikayaest/Project-Virgo-Studio/releases/latest")
+            .header("User-Agent", &ua)
+            .header("Accept", "application/vnd.github+json")
+            .call()
+            && let Ok(rel_json) = r.body_mut().read_json::<Value>()
+            && let Some(tag) = rel_json.get("tag_name").and_then(Value::as_str)
+            && is_clean_semver(tag)
+        {
+            candidates.push(tag.trim_start_matches(['v', 'V']).to_string());
+            release_url = rel_json
+                .get("html_url")
+                .and_then(Value::as_str)
+                .unwrap_or("https://github.com/aikayaest/Project-Virgo-Studio/releases/latest")
+                .to_string();
+            if let Some(body) = rel_json.get("body").and_then(Value::as_str) {
+                release_summary = body.to_string();
+            }
+        }
+
+        // 2b. GitHub Tags API (`per_page=100` so worktree tags can't push semver tags off page 1)
+        match agent
+            .get("https://api.github.com/repos/aikayaest/Project-Virgo-Studio/tags?per_page=100")
+            .header("User-Agent", &ua)
+            .header("Accept", "application/vnd.github+json")
+            .call()
+        {
             Ok(mut r) => match r.body_mut().read_json::<Value>() {
                 Ok(Value::Array(tags)) => {
-                    let mut vers: Vec<String> = tags
-                        .iter()
-                        .filter_map(|t| t.get("name").and_then(Value::as_str))
-                        .filter(|n| {
-                            let s = n.trim_start_matches(['v', 'V']);
-                            s.split('.').count() == 3
-                                && s.chars().all(|c| c.is_ascii_digit() || c == '.')
-                        })
-                        .map(|n| n.trim_start_matches(['v', 'V']).to_string())
-                        .collect();
-                    vers.sort_by(|a, b| compare_semver(b, a));
-                    (vers.into_iter().next(), None)
+                    for t in &tags {
+                        if let Some(name) = t.get("name").and_then(Value::as_str)
+                            && is_clean_semver(name)
+                        {
+                            candidates.push(name.trim_start_matches(['v', 'V']).to_string());
+                        }
+                    }
                 }
-                _ => (None, Some("Invalid GitHub tags response".to_string())),
+                _ => {
+                    last_error = Some("Invalid GitHub tags response".to_string());
+                }
             },
-            Err(e) => (None, Some(e.to_string())),
-        };
+            Err(e) => {
+                last_error = Some(e.to_string());
+            }
+        }
+
+        // 2c. Raw `main/package.json` fallback (no GitHub REST rate limit!)
+        if let Ok(mut r) = agent
+            .get("https://raw.githubusercontent.com/aikayaest/Project-Virgo-Studio/main/package.json")
+            .header("User-Agent", &ua)
+            .call()
+            && let Ok(pkg_json) = r.body_mut().read_json::<Value>()
+            && let Some(ver) = pkg_json.get("version").and_then(Value::as_str)
+            && is_clean_semver(ver)
+        {
+            candidates.push(ver.trim_start_matches(['v', 'V']).to_string());
+        }
+
+        candidates.sort_by(|a, b| compare_semver(b, a));
+        let latest = candidates.into_iter().next();
+        let error = if latest.is_some() { None } else { last_error };
 
         let update_available = latest
             .as_deref()
             .is_some_and(|l| compare_semver(l, &current).is_gt());
+
+        // Fetch remote CHANGELOG.md from `main` when a newer version is available so the modal shows what's new.
+        let changelog = if update_available {
+            agent
+                .get("https://raw.githubusercontent.com/aikayaest/Project-Virgo-Studio/main/CHANGELOG.md")
+                .header("User-Agent", &ua)
+                .call()
+                .ok()
+                .and_then(|mut r| r.body_mut().read_to_string().ok())
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(local_changelog)
+        } else {
+            local_changelog
+        };
+
         json!({
             "currentVersion": current,
             "latestVersion": latest.unwrap_or(current),
             "updateAvailable": update_available,
             "signedUpdaterAvailable": false,
-            "summary": "",
-            "changelog": local_changelog,
-            "releaseUrl": "https://github.com/aikayaest/Project-Virgo-Studio/releases/latest",
+            "summary": release_summary,
+            "changelog": changelog,
+            "releaseUrl": release_url,
             "error": error
         })
     })
@@ -3784,6 +3867,7 @@ fn spawn_background_services(ctx: BackgroundServicesCtx) {
         });
 
     // 0b. Debounced Background Autosave Flusher (450 ms quiet window after rapid slider/knob edits)
+    let as_app = ctx.app.clone();
     let as_sess = Arc::clone(&ctx.state.session);
     let as_sw = Arc::clone(&ctx.state.self_write);
     let as_shutdown = Arc::clone(&ctx.shutdown);
@@ -3797,11 +3881,24 @@ fn spawn_background_services(ctx: BackgroundServicesCtx) {
                     continue;
                 }
                 if let Ok(mut sess) = as_sess.lock()
+                    && sess.autosave_enabled()
                     && sess.is_dirty()
                 {
                     as_sw.mark_self_write();
-                    if let Err(err) = sess.flush_to_disk() {
-                        as_log.error("autosave", format!("Debounced autosave failed: {err}"));
+                    match sess.flush_to_disk() {
+                        Ok(true) => {
+                            let _ = as_app.emit(
+                                "virgo:autosave-status",
+                                json!({
+                                    "dirty": sess.is_dirty(),
+                                    "autosave_enabled": sess.autosave_enabled()
+                                }),
+                            );
+                        }
+                        Ok(false) => {}
+                        Err(err) => {
+                            as_log.error("autosave", format!("Debounced autosave failed: {err}"));
+                        }
                     }
                     as_sw.mark_self_write();
                 }

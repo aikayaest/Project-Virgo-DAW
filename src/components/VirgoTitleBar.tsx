@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowUpCircle,
   Copy,
@@ -98,6 +99,9 @@ export const VirgoTitleBar: React.FC = () => {
   const [updating, setUpdating] = useState(false);
   const [updateError, setUpdateError] = useState<string | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const menuPortalRef = useRef<HTMLDivElement | null>(null);
+  const menuBtnRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const [menuPos, setMenuPos] = useState<{ left: number; top: number }>({ left: 8, top: 38 });
 
   const hasNativeControls = virgoBridge.isDesktop();
 
@@ -227,19 +231,32 @@ export const VirgoTitleBar: React.FC = () => {
 
   useEffect(() => {
     if (!openMenu) return;
+    const syncPos = () => {
+      const btn = menuBtnRefs.current[openMenu];
+      if (!btn) return;
+      const r = btn.getBoundingClientRect();
+      setMenuPos({
+        left: Math.max(8, Math.min(window.innerWidth - 264, Math.round(r.left))),
+        top: Math.round(r.bottom + 4),
+      });
+    };
+    syncPos();
     const onDown = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
-        setOpenMenu(null);
-      }
+      const t = e.target as Node;
+      if (menuRef.current?.contains(t)) return;
+      if (menuPortalRef.current?.contains(t)) return;
+      setOpenMenu(null);
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setOpenMenu(null);
     };
-    window.addEventListener('mousedown', onDown);
+    window.addEventListener('mousedown', onDown, true);
     window.addEventListener('keydown', onKey);
+    window.addEventListener('resize', syncPos);
     return () => {
-      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('mousedown', onDown, true);
       window.removeEventListener('keydown', onKey);
+      window.removeEventListener('resize', syncPos);
     };
   }, [openMenu]);
 
@@ -369,11 +386,14 @@ export const VirgoTitleBar: React.FC = () => {
             return (
               <div key={key} className="relative">
                 <button
+                  ref={(el) => {
+                    menuBtnRefs.current[key] = el;
+                  }}
                   onClick={() => setOpenMenu(active ? null : key)}
                   onMouseEnter={() => {
                     if (openMenu) setOpenMenu(key);
                   }}
-                  className={`px-2 py-1 rounded text-[11px] transition-colors ${
+                  className={`px-2 py-1 rounded text-[11px] transition-colors whitespace-nowrap ${
                     active
                       ? 'bg-[var(--v-elevated)] text-[var(--v-primary-yellow)]'
                       : 'text-[var(--v-muted)] hover:text-[var(--v-text)] hover:bg-[var(--v-surface)]'
@@ -381,38 +401,43 @@ export const VirgoTitleBar: React.FC = () => {
                 >
                   {menuLabels[key]}
                 </button>
-
-                {active && (
-                  <div className="absolute left-0 top-full mt-1 w-64 rounded-lg virgo-panel border border-[var(--v-border)] shadow-2xl py-1 z-50 virgo-tip-enter">
-                    {menus[key].map((item, idx) => (
-                      <React.Fragment key={idx}>
-                        {item.dividerBefore && <div className="my-1 border-t border-[var(--v-border)]/70" />}
-                        <button
-                          onClick={() => {
-                            setOpenMenu(null);
-                            item.action();
-                          }}
-                          className={`w-full px-3 py-1.5 text-left flex items-center justify-between gap-2 text-[11px] transition-colors ${
-                            item.danger
-                              ? 'text-rose-400 hover:bg-rose-500/20'
-                              : 'text-[var(--v-text)] hover:bg-[var(--v-elevated)] hover:text-[var(--v-primary-yellow)]'
-                          }`}
-                        >
-                          <span className="truncate">{item.label}</span>
-                          {item.shortcut && (
-                            <span className="text-[10px] font-mono text-[var(--v-muted)] shrink-0">
-                              {item.shortcut}
-                            </span>
-                          )}
-                        </button>
-                      </React.Fragment>
-                    ))}
-                  </div>
-                )}
               </div>
             );
           })}
         </nav>
+
+        {openMenu && typeof document !== 'undefined' && createPortal(
+          <div
+            ref={menuPortalRef}
+            style={{ position: 'fixed', left: menuPos.left, top: menuPos.top }}
+            className="w-64 rounded-lg virgo-panel border border-[var(--v-border)] shadow-2xl py-1 z-[9955] virgo-tip-enter"
+          >
+            {menus[openMenu].map((item, idx) => (
+              <React.Fragment key={idx}>
+                {item.dividerBefore && <div className="my-1 border-t border-[var(--v-border)]/70" />}
+                <button
+                  onClick={() => {
+                    setOpenMenu(null);
+                    item.action();
+                  }}
+                  className={`w-full px-3 py-1.5 text-left flex items-center justify-between gap-2 text-[11px] transition-colors ${
+                    item.danger
+                      ? 'text-rose-400 hover:bg-rose-500/20'
+                      : 'text-[var(--v-text)] hover:bg-[var(--v-elevated)] hover:text-[var(--v-primary-yellow)]'
+                  }`}
+                >
+                  <span className="truncate">{item.label}</span>
+                  {item.shortcut && (
+                    <span className="text-[10px] font-mono text-[var(--v-muted)] shrink-0">
+                      {item.shortcut}
+                    </span>
+                  )}
+                </button>
+              </React.Fragment>
+            ))}
+          </div>,
+          document.body
+        )}
       </div>
 
       {/* Center: Mode Switcher + Workspace Density Pill + Command Palette */}

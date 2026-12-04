@@ -78,6 +78,7 @@ interface DawStore {
   canUndo: boolean;
   canRedo: boolean;
   autosaveEnabled: boolean;
+  dirtyOnDisk: boolean;
   projectDir: string;
   pipeId: string;
   projectProblems: ProjectProblem[];
@@ -290,6 +291,7 @@ export const useDawStore = create<DawStore>((set, get) => ({
   canUndo: false,
   canRedo: false,
   autosaveEnabled: readStored<string>('virgo_autosave_enabled', 'on') !== 'off',
+  dirtyOnDisk: false,
   projectDir: '',
   pipeId: '',
   projectProblems: [],
@@ -374,6 +376,7 @@ export const useDawStore = create<DawStore>((set, get) => ({
         canUndo: snap.can_undo,
         canRedo: snap.can_redo,
         autosaveEnabled: prefAutosave,
+        dirtyOnDisk: Boolean(snap.dirty),
         projectDir: snap.project_dir,
         pipeId: snap.pipe_id,
         projectProblems: snap.problems || [],
@@ -436,6 +439,7 @@ export const useDawStore = create<DawStore>((set, get) => ({
           canUndo: !!msg.can_undo,
           canRedo: !!msg.can_redo,
           autosaveEnabled: typeof msg.autosave_enabled === 'boolean' ? msg.autosave_enabled : get().autosaveEnabled,
+          dirtyOnDisk: typeof msg.dirty === 'boolean' ? msg.dirty : get().dirtyOnDisk,
           projectDir: msg.project_dir || get().projectDir,
           projectProblems: msg.problems || [],
           selectedTrackId: nextTrackId,
@@ -450,6 +454,16 @@ export const useDawStore = create<DawStore>((set, get) => ({
 
       virgoBridge.onProblems((problems) => {
         set({ projectProblems: problems });
+      });
+
+      virgoBridge.onAutosaveStatus((ev) => {
+        set({
+          dirtyOnDisk: Boolean(ev.dirty),
+          autosaveEnabled:
+            typeof ev.autosave_enabled === 'boolean'
+              ? ev.autosave_enabled
+              : get().autosaveEnabled,
+        });
       });
 
       virgoBridge.onMcpConsentRequest((req) => {
@@ -1064,7 +1078,13 @@ export const useDawStore = create<DawStore>((set, get) => ({
   addTrack: async (name, trackType, presetName) => {
     try {
       const params: Record<string, any> = { name, track_type: trackType };
-      if (presetName) params.preset_name = presetName;
+      if (presetName) {
+        if (trackType === 'drums') {
+          params.drum_kit = presetName;
+        } else {
+          params.preset_name = presetName;
+        }
+      }
       const res = await virgoBridge.execute('track.add', params);
       if (res.data?.track?.id) get().selectTrack(res.data.track.id, null);
     } catch (err: any) {

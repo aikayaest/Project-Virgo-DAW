@@ -40,6 +40,7 @@ export interface VirgoDesktopStateSnapshot {
   can_redo: boolean;
   in_transaction: boolean;
   autosave_enabled: boolean;
+  dirty?: boolean;
   project_dir: string;
   problems: ProjectProblem[];
   pipe_id: string;
@@ -78,6 +79,7 @@ export interface StateSyncEvent {
   can_redo: boolean;
   in_transaction: boolean;
   autosave_enabled: boolean;
+  dirty?: boolean;
   project_dir: string;
   problems: ProjectProblem[];
   project: ProjectState;
@@ -667,6 +669,22 @@ export const virgoBridge = {
     let disposed = false;
     let unlisten: UnlistenFn | null = null;
     void listen<NativeMeterEvent>('virgo:meters', (ev) => {
+      if (!disposed) cb(ev.payload);
+    }).then((fn) => {
+      if (disposed) fn();
+      else unlisten = fn;
+    });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  },
+
+  onAutosaveStatus(cb: (evt: { dirty: boolean; autosave_enabled: boolean }) => void): () => void {
+    if (!isTauriRuntime()) return () => {};
+    let disposed = false;
+    let unlisten: UnlistenFn | null = null;
+    void listen<{ dirty: boolean; autosave_enabled: boolean }>('virgo:autosave-status', (ev) => {
       if (!disposed) cb(ev.payload);
     }).then((fn) => {
       if (disposed) fn();

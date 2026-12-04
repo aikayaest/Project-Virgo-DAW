@@ -443,8 +443,8 @@ export const VocalStudio: React.FC = () => {
   return (
     <div className="flex flex-col h-full virgo-bg overflow-hidden">
       {/* Vocal Header Bar */}
-      <div className="h-9 virgo-panel border-b border-[var(--v-border)] px-3 flex items-center justify-between gap-2 shrink-0 text-xs">
-        <div className="flex items-center gap-2">
+      <div className="min-h-9 py-1 virgo-panel border-b border-[var(--v-border)] px-3 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 shrink-0 text-xs">
+        <div className="flex flex-wrap items-center gap-2">
           <span className="font-semibold text-[var(--v-support-pink)]">{tr ? 'Vokal Stüdyo' : 'Vocal Studio'} · {vocalTrack.name}</span>
           <select
             value={clip?.id || ''}

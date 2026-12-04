@@ -291,8 +291,13 @@ impl Session {
 
     /// Flush any deferred in-memory autosave + SQLite history entry to disk atomically.
     /// Returns `Ok(true)` if a write was actually performed.
+    /// When `autosave_enabled` is `false`, `dirty_on_disk` intentionally stays `true` until
+    /// manual `project.save` or re-enabling Auto-Save.
     pub fn flush_to_disk(&mut self) -> Result<bool, CommandError> {
         if !self.dirty_on_disk {
+            return Ok(false);
+        }
+        if !self.autosave_enabled {
             return Ok(false);
         }
         if let Some((src, summary)) = self.pending_history.take()
@@ -300,15 +305,11 @@ impl Session {
         {
             let _ = hist.record(&self.project, &src, &summary, None);
         }
-        if self.autosave_enabled {
-            write_split_project(&self.project_dir, &self.project)
-                .map_err(|e| CommandError::new(ErrorCode::IoError, e.to_string()))?;
-            self.remember_last_session();
-            self.dirty_on_disk = false;
-            return Ok(true);
-        }
+        write_split_project(&self.project_dir, &self.project)
+            .map_err(|e| CommandError::new(ErrorCode::IoError, e.to_string()))?;
+        self.remember_last_session();
         self.dirty_on_disk = false;
-        Ok(false)
+        Ok(true)
     }
 
     pub fn last_problems(&self) -> &[ProjectProblem] {
@@ -529,11 +530,15 @@ impl Session {
         }
         self.pending_history = None;
 
-        if write_to_disk && self.autosave_enabled {
-            write_split_project(&self.project_dir, &self.project)
-                .map_err(|e| CommandError::new(ErrorCode::IoError, e.to_string()))?;
-            self.remember_last_session();
-            self.dirty_on_disk = false;
+        if write_to_disk {
+            if self.autosave_enabled {
+                write_split_project(&self.project_dir, &self.project)
+                    .map_err(|e| CommandError::new(ErrorCode::IoError, e.to_string()))?;
+                self.remember_last_session();
+                self.dirty_on_disk = false;
+            } else {
+                self.dirty_on_disk = true;
+            }
         }
         Ok(())
     }
@@ -698,9 +703,17 @@ impl Session {
                     }
                 write_split_project(&self.project_dir, &self.project)
                     .map_err(|e| CommandError::new(ErrorCode::IoError, e.to_string()))?;
+                if let Some(ref mut hist) = self.history {
+                    let (src, label) = self
+                        .pending_history
+                        .take()
+                        .unwrap_or_else(|| (source.as_str().to_string(), "Manual save checkpoint".to_string()));
+                    let _ = hist.record(&self.project, &src, &label, None);
+                } else {
+                    self.pending_history = None;
+                }
                 self.remember_last_session();
                 self.dirty_on_disk = false;
-                self.pending_history = None;
                 Ok(self.make_response(
                     &format!("Saved project to {}", self.project_dir.display()),
                     json!({ "file_path": self.project_dir.to_string_lossy(), "project": *self.project }),
@@ -882,7 +895,12 @@ impl Session {
                 restored.updated_at = utc_now();
                 self.project = Arc::new(restored);
                 if self.autosave_enabled {
-                    let _ = write_split_project(&self.project_dir, &self.project);
+                    write_split_project(&self.project_dir, &self.project)
+                        .map_err(|e| CommandError::new(ErrorCode::IoError, e.to_string()))?;
+                    self.remember_last_session();
+                    self.dirty_on_disk = false;
+                } else {
+                    self.dirty_on_disk = true;
                 }
                 Ok(self.make_response("Undo", json!({ "ok": true, "project": *self.project })))
             }
@@ -905,7 +923,12 @@ impl Session {
                 restored.updated_at = utc_now();
                 self.project = Arc::new(restored);
                 if self.autosave_enabled {
-                    let _ = write_split_project(&self.project_dir, &self.project);
+                    write_split_project(&self.project_dir, &self.project)
+                        .map_err(|e| CommandError::new(ErrorCode::IoError, e.to_string()))?;
+                    self.remember_last_session();
+                    self.dirty_on_disk = false;
+                } else {
+                    self.dirty_on_disk = true;
                 }
                 Ok(self.make_response("Redo", json!({ "ok": true, "project": *self.project })))
             }
@@ -1213,15 +1236,13 @@ impl Session {
                     .unwrap_or_else(|| {
                         TRACK_COLORS[working.tracks.len() % TRACK_COLORS.len()].to_string()
                     });
-                let preset_name = req
-                    .params
-                    .get("preset_name")
-                    .and_then(Value::as_str)
-                    .unwrap_or("Synthpop Poly Saw");
+                let preset_name_param = req.params.get("preset_name").and_then(Value::as_str);
+                let preset_name = preset_name_param.unwrap_or("Synthpop Poly Saw");
                 let drum_kit = req
                     .params
                     .get("drum_kit")
                     .and_then(Value::as_str)
+                    .or(if ttype == "drums" { preset_name_param } else { None })
                     .unwrap_or("synthpop_80s");
                 let sf2_program = req
                     .params
@@ -2043,5 +2064,95 @@ fn sync_linked_patterns(
                     .collect();
             }
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod autosave_and_track_tests {
+    use super::*;
+    use tempfile::tempdir;
+    use virgo_project::load_split_project;
+
+    fn make_req(id: &str, params: Value) -> CommandRequest {
+        CommandRequest {
+            id: id.to_string(),
+            params: params.as_object().cloned().unwrap_or_default(),
+            expected_revision: None,
+            request_id: None,
+        }
+    }
+
+    #[test]
+    fn autosave_pause_preserves_dirty_flag_and_manual_save_records_checkpoint() {
+        let dir = tempdir().expect("tempdir");
+        let mut sess = Session::open(dir.path().to_path_buf()).expect("open session");
+
+        // Disable Auto-Save, make an edit, verify disk is NOT overwritten and dirty stays true across flush_to_disk().
+        sess.set_autosave_enabled(false);
+        let orig_bpm = sess.project().transport.bpm;
+        sess.execute_deferred(
+            make_req("transport.update", json!({ "updates": { "bpm": orig_bpm + 17.0 } })),
+            CommandSource::Ui,
+        )
+        .expect("deferred bpm edit");
+        assert!(sess.is_dirty(), "dirty flag must be true after deferred edit");
+        assert!(
+            !sess.flush_to_disk().expect("flush while paused"),
+            "flush_to_disk must not write while autosave is paused"
+        );
+        assert!(
+            sess.is_dirty(),
+            "dirty flag must remain true while autosave is paused"
+        );
+
+        let (disk_before, _) =
+            load_split_project(sess.project_dir(), false).expect("load disk before");
+        assert_eq!(disk_before.expect("proj").transport.bpm, orig_bpm);
+
+        // Manual save must flush to disk, clear dirty_on_disk, and record a SQLite checkpoint!
+        let before_hist = sess
+            .execute(make_req("history.list", json!({ "limit": 50 })), CommandSource::Ui)
+            .expect("history.list before");
+        let count_before = before_hist.data["entries"]
+            .as_array()
+            .map(|a| a.len())
+            .unwrap_or(0);
+
+        sess.execute(make_req("project.save", json!({})), CommandSource::Ui)
+            .expect("manual save");
+        assert!(!sess.is_dirty(), "dirty flag must clear after manual save");
+
+        let (disk_after, _) =
+            load_split_project(sess.project_dir(), false).expect("load disk after");
+        assert_eq!(disk_after.expect("proj").transport.bpm, orig_bpm + 17.0);
+
+        let after_hist = sess
+            .execute(make_req("history.list", json!({ "limit": 50 })), CommandSource::Ui)
+            .expect("history.list after");
+        let count_after = after_hist.data["entries"]
+            .as_array()
+            .map(|a| a.len())
+            .unwrap_or(0);
+        assert!(
+            count_after > count_before,
+            "manual project.save must record a SQLite history checkpoint"
+        );
+    }
+
+    #[test]
+    fn track_add_drums_honors_preset_name_as_drum_kit_fallback() {
+        let dir = tempdir().expect("tempdir");
+        let mut sess = Session::open(dir.path().to_path_buf()).expect("open session");
+        let resp = sess
+            .execute(
+                make_req(
+                    "track.add",
+                    json!({ "name": "Trap Kit", "track_type": "drums", "preset_name": "trap_808" }),
+                ),
+                CommandSource::Ui,
+            )
+            .expect("track.add drums");
+        assert_eq!(resp.data["track"]["instrument"]["drum_kit"], "trap_808");
     }
 }

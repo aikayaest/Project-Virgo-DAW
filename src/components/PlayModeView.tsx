@@ -53,6 +53,7 @@ import { useI18n } from '../data/i18n';
 import { virgoBridge } from '../ipc/virgoBridge';
 import { virgoLog } from '../utils/logger';
 import { HelpTip } from './HelpTip';
+import { PortalPopover } from './PortalPopover';
 
 const PLAY_SANDBOX_STORAGE_KEY = 'virgo_play_sandbox_v2';
 
@@ -171,7 +172,7 @@ export const PlayModeView: React.FC = () => {
   const [tutorialOpen, setTutorialOpen] = useState(false);
   const [masterVol, setMasterVol] = useState<number>(() => project?.transport.master_volume ?? 0.9);
   const [showSendMenu, setShowSendMenu] = useState(false);
-  const sendMenuRef = useRef<HTMLDivElement>(null);
+  const sendBtnRef = useRef<HTMLButtonElement>(null);
 
   // Auto-persist Play Mode sketch across mode switches & reloads
   useEffect(() => {
@@ -186,18 +187,6 @@ export const PlayModeView: React.FC = () => {
   useEffect(() => {
     jamEngine.setMasterVolume(masterVol);
   }, [masterVol]);
-
-  // Close Send menu on outside click
-  useEffect(() => {
-    if (!showSendMenu) return;
-    const onDown = (e: MouseEvent) => {
-      if (sendMenuRef.current && !sendMenuRef.current.contains(e.target as Node)) {
-        setShowSendMenu(false);
-      }
-    };
-    window.addEventListener('mousedown', onDown);
-    return () => window.removeEventListener('mousedown', onDown);
-  }, [showSendMenu]);
 
   // StrictMode-safe history mutation (computes & updates stacks outside setState updater)
   const mutateSandbox = (updater: (prev: SandboxProject) => SandboxProject, recordHistory = true) => {
@@ -1267,19 +1256,27 @@ export const PlayModeView: React.FC = () => {
             <RotateCcw className="w-3.5 h-3.5" />
           </button>
 
-          {/* Safe Send to Pro Studio Button + Append/Replace Popover */}
-          <div ref={sendMenuRef} className="relative">
+          {/* Safe Send to Pro Studio Button + Portaled Append/Replace Popover */}
+          <div className="relative">
             <button
+              ref={sendBtnRef}
               data-tour="jam-save"
               onClick={handleSendClick}
-              className="studio-btn-primary py-1.5 px-3 text-xs font-semibold flex items-center gap-1.5 virgo-press"
+              className="studio-btn-primary py-1.5 px-3 text-xs font-semibold virgo-press"
             >
-              <Send className="w-3.5 h-3.5" />
+              <Send className="w-3.5 h-3.5 shrink-0" />
               <span>{tr ? 'Pro Stüdyoya Gönder' : 'Send to Pro Studio'}</span>
-              {hasExistingProMidiTracks && <ChevronDown className="w-3 h-3 opacity-80" />}
+              {hasExistingProMidiTracks && <ChevronDown className={`w-3 h-3 shrink-0 opacity-80 transition-transform duration-150 ${showSendMenu ? 'rotate-180' : ''}`} />}
             </button>
-            {showSendMenu && (
-              <div className="absolute right-0 top-full mt-1.5 w-64 rounded-xl virgo-panel border border-[var(--v-border)] shadow-2xl p-1.5 z-50 virgo-modal-enter">
+            <PortalPopover
+              open={showSendMenu}
+              anchorRef={sendBtnRef}
+              onClose={() => setShowSendMenu(false)}
+              align="right"
+              width={264}
+              zIndexClass="z-[9950]"
+              className="rounded-xl virgo-panel border border-[var(--v-border)] shadow-2xl p-1.5 virgo-modal-enter"
+            >
                 <div className="text-[10px] font-mono uppercase tracking-wider text-[var(--v-muted)] px-2.5 py-1">
                   {tr ? 'Pro Stüdyo Aktarım Modu' : 'Send to Pro Studio'}
                 </div>
@@ -1311,8 +1308,7 @@ export const PlayModeView: React.FC = () => {
                     </div>
                   </div>
                 </button>
-              </div>
-            )}
+            </PortalPopover>
           </div>
         </div>
       </div>

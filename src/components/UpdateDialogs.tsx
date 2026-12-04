@@ -17,6 +17,7 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
+import { virgoBridge } from '../ipc/virgoBridge';
 
 export interface VirgoUpdateInfo {
   currentVersion: string;
@@ -742,15 +743,18 @@ export const UpdateLogModal: React.FC<UpdateLogModalProps> = ({
 
         {/* Footer */}
         <div className="px-5 py-3 border-t border-[var(--v-border)] bg-[var(--v-bg)]/50 flex flex-wrap items-center justify-between gap-2 shrink-0">
-          <a
-            href="https://github.com/aikayaest/Project-Virgo-Studio/tags"
-            target="_blank"
-            rel="noreferrer"
+          <button
+            type="button"
+            onClick={() =>
+              void virgoBridge.openUrl(
+                updateInfo?.releaseUrl || 'https://github.com/aikayaest/Project-Virgo-Studio/releases'
+              )
+            }
             className="text-[11px] font-mono text-[var(--v-muted)] hover:text-[var(--v-text)] inline-flex items-center gap-1.5 transition-colors"
           >
             <ExternalLink className="w-3 h-3" />
             github.com/aikayaest/Project-Virgo-Studio
-          </a>
+          </button>
 
           <div className="flex items-center gap-2">
             {updateInfo?.updateAvailable && (

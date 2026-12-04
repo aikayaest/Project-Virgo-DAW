@@ -1,8 +1,10 @@
 import React from 'react';
 import {
   AlertTriangle,
+  CheckCircle2,
   Cpu,
   Radio,
+  Save,
   Terminal,
 } from 'lucide-react';
 import { useDawStore } from '../store/useDawStore';
@@ -45,6 +47,9 @@ export const StudioStatusBar: React.FC = () => {
   const setSettingsInitialTab = useWorkspaceStore((s) => s.setSettingsInitialTab);
 
   const wsConnected = useDawStore((s) => s.wsConnected);
+  const autosaveEnabled = useDawStore((s) => s.autosaveEnabled);
+  const dirtyOnDisk = useDawStore((s) => s.dirtyOnDisk);
+  const saveProject = useDawStore((s) => s.saveProject);
   const setShowSettingsModal = useDawStore((s) => s.setShowSettingsModal);
   const problemsCount = useDawStore((s) => s.projectProblems.length);
 
@@ -53,7 +58,7 @@ export const StudioStatusBar: React.FC = () => {
 
   if (!showStatusBar) return null;
 
-  const openSettingsTab = (tab: 'audio' | 'diagnostics') => {
+  const openSettingsTab = (tab: 'audio' | 'workflow' | 'diagnostics') => {
     setSettingsInitialTab(tab);
     setShowSettingsModal(true);
   };
@@ -91,6 +96,46 @@ export const StudioStatusBar: React.FC = () => {
           <Radio className={`w-2.5 h-2.5 ${wsConnected ? 'animate-pulse' : ''}`} />
           <span>{wsConnected ? 'MCP Ready' : 'MCP Offline'}</span>
         </span>
+
+        <div className="h-3 w-px bg-[var(--v-border)]" />
+
+        <button
+          onClick={() => (dirtyOnDisk ? void saveProject() : openSettingsTab('workflow'))}
+          className={`inline-flex items-center gap-1 font-mono transition-colors ${
+            dirtyOnDisk
+              ? 'text-amber-400 hover:text-amber-300 font-semibold'
+              : autosaveEnabled
+              ? 'text-[var(--v-muted)] hover:text-[var(--v-text)]'
+              : 'text-amber-300/80 hover:text-amber-200'
+          }`}
+          title={
+            dirtyOnDisk
+              ? tr
+                ? 'Kaydedilmemiş değişiklikler var — şimdi kaydetmek için tıkla (Ctrl+S)'
+                : 'Unsaved changes pending — click to save now (Ctrl+S)'
+              : autosaveEnabled
+              ? tr
+                ? 'Otomatik kaydetme AÇIK — tüm değişiklikler diske kaydedildi'
+                : 'Auto-Save ON — all edits saved to disk'
+              : tr
+                ? 'Otomatik kaydetme KAPALI — ayarlamak için tıkla'
+                : 'Auto-Save PAUSED — click to configure in Workflow settings'
+          }
+        >
+          {dirtyOnDisk ? (
+            <>
+              <Save className="w-2.5 h-2.5" />
+              <span>{tr ? 'Kaydedilmedi' : 'Unsaved'}</span>
+            </>
+          ) : autosaveEnabled ? (
+            <>
+              <CheckCircle2 className="w-2.5 h-2.5 text-[var(--v-primary-green)]" />
+              <span>{tr ? 'Otomatik Kayıt' : 'Auto-Saved'}</span>
+            </>
+          ) : (
+            <span>{tr ? 'Oto-Kayıt Kapalı' : 'Auto-Save Off'}</span>
+          )}
+        </button>
 
         {problemsCount > 0 && (
           <span className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 font-mono">

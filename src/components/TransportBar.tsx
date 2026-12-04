@@ -30,6 +30,7 @@ import { jamEngine } from '../audio/JamEngine';
 import { NOTE_NAMES, SCALE_LABELS } from '../audio/musicTheory';
 import { virgoBridge } from '../ipc/virgoBridge';
 import { HelpTip } from './HelpTip';
+import { PortalPopover } from './PortalPopover';
 import { useI18n } from '../data/i18n';
 
 const TYPING_PIANO_KEYS: Record<string, number> = {
@@ -145,7 +146,7 @@ export const TransportBar: React.FC = () => {
   const [typingOctave, setTypingOctave] = useState(4);
   const [showCustomize, setShowCustomize] = useState(false);
   const tapTimesRef = useRef<number[]>([]);
-  const customRef = useRef<HTMLDivElement | null>(null);
+  const customBtnRef = useRef<HTMLButtonElement | null>(null);
 
   // Sync master volume to Play Mode engine as well
   useEffect(() => {
@@ -153,17 +154,6 @@ export const TransportBar: React.FC = () => {
       jamEngine.setMasterVolume(project.transport.master_volume);
     }
   }, [project?.transport.master_volume]);
-
-  useEffect(() => {
-    if (!showCustomize) return;
-    const onDown = (e: MouseEvent) => {
-      if (customRef.current && !customRef.current.contains(e.target as Node)) {
-        setShowCustomize(false);
-      }
-    };
-    window.addEventListener('mousedown', onDown);
-    return () => window.removeEventListener('mousedown', onDown);
-  }, [showCustomize]);
 
   // Typing Piano (only in Pro Studio when toggled ON and no modal is open)
   useEffect(() => {
@@ -248,8 +238,8 @@ export const TransportBar: React.FC = () => {
       <div className="virgo-accent-bar" />
       <div
         className={`${
-          transportCompact ? 'h-10' : 'h-12'
-        } px-2.5 lg:px-3 flex flex-nowrap items-center justify-between gap-2 w-full transition-[height] duration-150`}
+          transportCompact ? 'min-h-10 py-1' : 'min-h-12 py-1'
+        } px-2.5 lg:px-3 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 w-full transition-[min-height] duration-150`}
       >
         {/* Left Module: Session Pill + Save + Undo/Redo */}
         <div className="flex items-center gap-1.5 shrink-0 min-w-0">
@@ -549,9 +539,10 @@ export const TransportBar: React.FC = () => {
             </div>
           )}
 
-          {/* Customize Toolbar Popover */}
-          <div className="relative" ref={customRef}>
+          {/* Customize Toolbar Popover (Portaled above all tracks & headers) */}
+          <div className="relative">
             <button
+              ref={customBtnRef}
               onClick={() => setShowCustomize((v) => !v)}
               className={`p-1.5 rounded-md studio-icon-btn ${showCustomize ? 'bg-[var(--v-elevated)] text-[var(--v-primary-yellow)]' : ''}`}
               title={isTr ? 'Araç Çubuğunu Özelleştir' : 'Customize Toolbar Modules'}
@@ -559,8 +550,15 @@ export const TransportBar: React.FC = () => {
               <SlidersHorizontal className="w-3.5 h-3.5" />
             </button>
 
-            {showCustomize && (
-              <div className="absolute right-0 top-full mt-1.5 w-64 rounded-xl virgo-panel border border-[var(--v-border)] shadow-2xl p-2.5 z-50 space-y-2 virgo-tip-enter">
+            <PortalPopover
+              open={showCustomize}
+              anchorRef={customBtnRef}
+              onClose={() => setShowCustomize(false)}
+              align="right"
+              width={260}
+              zIndexClass="z-[9950]"
+              className="rounded-xl virgo-panel border border-[var(--v-border)] shadow-2xl p-2.5 space-y-2 virgo-tip-enter"
+            >
                 <div className="flex items-center justify-between px-1">
                   <span className="text-[10.5px] font-bold uppercase tracking-wider text-[var(--v-primary-yellow)]">
                     {isTr ? 'Araç Çubuğu' : 'Toolbar'}
@@ -603,8 +601,7 @@ export const TransportBar: React.FC = () => {
                     );
                   })}
                 </div>
-              </div>
-            )}
+            </PortalPopover>
           </div>
         </div>
       </div>

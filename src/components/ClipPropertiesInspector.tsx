@@ -464,14 +464,14 @@ export const ClipPropertiesInspector: React.FC = () => {
           <button
             key={t.id}
             onClick={() => setInspectorTab(t.id)}
-            className={`py-1.5 rounded text-[10.5px] font-medium flex items-center justify-center gap-1 transition-all border relative ${
+            className={`py-1.5 px-1 rounded text-[10px] font-medium flex items-center justify-center gap-1 min-w-0 transition-all border relative ${
               inspectorTab === t.id
                 ? 'bg-[var(--v-elevated)] text-cyan-300 border-cyan-400/60 shadow-[0_0_8px_rgba(34,211,238,0.2)]'
                 : 'text-slate-400 border-transparent hover:text-slate-200 hover:bg-white/5'
             }`}
           >
-            {t.icon}
-            <span>{t.label}</span>
+            <span className="shrink-0">{t.icon}</span>
+            <span className="truncate">{t.label}</span>
             {t.id === 'fx' && activeFxCount > 0 && (
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 absolute top-1 right-1" />
             )}

@@ -117,7 +117,7 @@ export const BrainMemoryDrawer: React.FC = () => {
   };
 
   return (
-    <div className="fixed top-[86px] bottom-0 right-0 w-96 z-40 virgo-panel border-l border-[var(--v-support-pink)]/50 shadow-2xl flex flex-col virgo-slide-right">
+    <div className="fixed top-9 bottom-6 right-0 w-96 max-w-[calc(100vw-24px)] z-[60] virgo-panel border-l border-[var(--v-support-pink)]/50 shadow-2xl flex flex-col virgo-slide-right">
       <div className="px-3 py-2.5 border-b border-[var(--v-border)] flex items-center justify-between">
         <div className="flex items-center gap-2">
           <FolderOpen className="w-4 h-4 text-[var(--v-support-pink)]" />

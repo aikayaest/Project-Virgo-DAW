@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowRightToLine,
   AudioLines,
@@ -39,6 +40,7 @@ import { useDawStore } from '../store/useDawStore';
 import { usePlaybackStore } from '../store/usePlaybackStore';
 import { Clip, Track } from '../types/daw';
 import { useI18n } from '../data/i18n';
+import { PortalPopover } from './PortalPopover';
 
 function formatTimecode(beat: number, bpm: number): string {
   const sec = Math.max(0, beat * (60 / Math.max(20, bpm)));
@@ -289,18 +291,7 @@ export const ArrangementView: React.FC = () => {
   const [dragTrackId, setDragTrackId] = useState<string | null>(null);
   const [dropTargetTrackId, setDropTargetTrackId] = useState<string | null>(null);
   const [showAddTrackMenu, setShowAddTrackMenu] = useState(false);
-  const addTrackMenuRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!showAddTrackMenu) return;
-    const onDown = (e: MouseEvent) => {
-      if (addTrackMenuRef.current && !addTrackMenuRef.current.contains(e.target as Node)) {
-        setShowAddTrackMenu(false);
-      }
-    };
-    window.addEventListener('mousedown', onDown);
-    return () => window.removeEventListener('mousedown', onDown);
-  }, [showAddTrackMenu]);
+  const addTrackBtnRef = useRef<HTMLButtonElement>(null);
 
   const reorderTracks = (fromIdx: number, toIdx: number) => {
     if (!project || fromIdx === toIdx || fromIdx < 0 || toIdx < 0 || fromIdx >= project.tracks.length || toIdx >= project.tracks.length) return;
@@ -966,31 +957,39 @@ export const ArrangementView: React.FC = () => {
         </div>
       )}
 
-      {/* Pro Arrangement Toolbar (Modular, Decluttered) */}
-      <div className="h-10 virgo-panel border-b border-[var(--v-border)] px-3 flex items-center justify-between gap-2 shrink-0 relative z-30">
-        <div className="flex items-center gap-1.5 shrink-0">
-          <div className="flex items-center gap-1.5 mr-1.5">
+      {/* Pro Arrangement Toolbar (Modular, Responsive, Portal-Safe) */}
+      <div className="min-h-10 py-1 virgo-panel border-b border-[var(--v-border)] px-3 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 shrink-0 relative z-40">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex items-center gap-1.5 mr-1.5 shrink-0">
             <AudioLines className="w-3.5 h-3.5 text-[var(--v-primary-yellow)]" />
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--v-primary-yellow)]">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--v-primary-yellow)] whitespace-nowrap">
               {tr ? 'Düzenleme' : 'Arrangement'}
             </span>
           </div>
 
-          {/* Unified + Add Track Popover */}
-          <div ref={addTrackMenuRef} className="relative">
+          {/* Unified + Add Track Popover (Portaled to document.body so it NEVER paints behind tracks) */}
+          <div className="relative shrink-0">
             <button
+              ref={addTrackBtnRef}
               onClick={() => setShowAddTrackMenu((v) => !v)}
               className={`studio-btn-primary text-[11px] py-1 px-2.5 virgo-press ${
                 showAddTrackMenu ? 'ring-1 ring-[var(--v-primary-green)]' : ''
               }`}
               title={tr ? 'Yeni kanal ekle (Synth, Enstrüman, Davul, Vokal)' : 'Add a new track (Synth, Real Instrument, Drums, Vocal)'}
             >
-              <Plus className="w-3.5 h-3.5" />
+              <Plus className="w-3.5 h-3.5 shrink-0" />
               <span>{tr ? 'Kanal Ekle' : 'Add Track'}</span>
-              <ChevronDown className="w-3 h-3 opacity-80" />
+              <ChevronDown className={`w-3 h-3 shrink-0 opacity-80 transition-transform duration-150 ${showAddTrackMenu ? 'rotate-180' : ''}`} />
             </button>
-            {showAddTrackMenu && (
-              <div className="absolute left-0 top-full mt-1.5 w-60 rounded-xl virgo-panel border border-[var(--v-border)] shadow-2xl p-1.5 z-50 virgo-modal-enter">
+            <PortalPopover
+              open={showAddTrackMenu}
+              anchorRef={addTrackBtnRef}
+              onClose={() => setShowAddTrackMenu(false)}
+              align="left"
+              width={252}
+              zIndexClass="z-[9950]"
+              className="rounded-xl virgo-panel border border-[var(--v-border)] shadow-2xl p-1.5 virgo-modal-enter"
+            >
                 <div className="text-[9.5px] font-mono uppercase tracking-wider text-[var(--v-muted)] px-2.5 py-1">
                   {tr ? 'Kanal Türü Seç' : 'Choose Track Type'}
                 </div>
@@ -1064,8 +1063,7 @@ export const ArrangementView: React.FC = () => {
                     </div>
                   </div>
                 </button>
-              </div>
-            )}
+            </PortalPopover>
           </div>
 
           <button
@@ -1087,7 +1085,7 @@ export const ArrangementView: React.FC = () => {
           </button>
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-1.5">
           {/* Select vs FL-style Clip Paint Brush Toggle */}
           <div className="flex items-center rounded border border-[var(--v-border)] bg-[var(--v-surface)] p-0.5 gap-0.5">
             <button
@@ -1990,12 +1988,15 @@ export const ArrangementView: React.FC = () => {
         </div>
       </div>
 
-      {/* CapCut-Style Right-Click Clip Context Menu */}
-      {ctxMenu && ctxTrack && ctxClip && (
+      {/* CapCut-Style Right-Click Clip Context Menu (Portaled & Viewport-Clamped) */}
+      {ctxMenu && ctxTrack && ctxClip && typeof document !== 'undefined' && createPortal(
         <div
           onClick={(e) => e.stopPropagation()}
-          className="fixed z-50 w-56 virgo-panel border border-[var(--v-border)] rounded-lg shadow-2xl py-1.5 text-xs text-slate-200"
-          style={{ left: ctxMenu.x, top: ctxMenu.y }}
+          className="fixed z-[9960] w-56 virgo-panel border border-[var(--v-border)] rounded-lg shadow-2xl py-1.5 text-xs text-[var(--v-text)] virgo-tip-enter"
+          style={{
+            left: Math.max(8, Math.min(window.innerWidth - 236, ctxMenu.x)),
+            top: Math.max(8, Math.min(window.innerHeight - 380, ctxMenu.y)),
+          }}
         >
           <div className="px-3 py-1 border-b border-[var(--v-border-soft)] text-[10px] font-mono text-[var(--v-primary-yellow)] truncate">
             {ctxClip.name}
@@ -2147,7 +2148,8 @@ export const ArrangementView: React.FC = () => {
             <span className="flex items-center gap-2"><Trash2 className="w-3.5 h-3.5" /> {tr ? 'Klibi Sil' : 'Delete Clip'}</span>
             <span className="text-[10px] font-mono text-rose-400/70">Del</span>
           </button>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* Inline Rename Clip Modal */}
