@@ -1,8 +1,8 @@
-# Register .virgodaw file association and custom Virgo DAW document icon in Windows Explorer (HKCU)
+# Register .virgodaw file association and custom Virgo Studio document icon in Windows Explorer (HKCU)
 $ErrorActionPreference = "Stop"
 $root    = Split-Path -Parent $PSScriptRoot
 $icoPath = Join-Path $root "assets\icons\virgodaw-file.ico"
-$exePath = Join-Path $root "app\Virgo DAW.exe"
+$exePath = Join-Path $root "app\Virgo Studio.exe"
 $extKey  = "HKCU:\Software\Classes\.virgodaw"
 $progKey = "HKCU:\Software\Classes\VirgoDAW.Project"
 
@@ -12,7 +12,7 @@ Set-ItemProperty -Path $extKey -Name "Content Type" -Value "application/x-virgo-
 Set-ItemProperty -Path $extKey -Name "PerceivedType" -Value "audio"
 
 New-Item -Path $progKey -Force | Out-Null
-Set-ItemProperty -Path $progKey -Name "(default)" -Value "Virgo DAW Project File"
+Set-ItemProperty -Path $progKey -Name "(default)" -Value "Virgo Studio Project File"
 
 New-Item -Path "$progKey\DefaultIcon" -Force | Out-Null
 Set-ItemProperty -Path "$progKey\DefaultIcon" -Name "(default)" -Value "`"$icoPath`",0"

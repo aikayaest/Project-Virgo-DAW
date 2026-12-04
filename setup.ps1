@@ -1,11 +1,11 @@
 <#
 .SYNOPSIS
-  One-command Windows installer for Virgo DAW.
+  One-command Windows installer for Virgo Studio.
 .DESCRIPTION
   Sets up Python .venv, installs Python & Node.js dependencies, automatically
   downloads/builds all extras (8 WAV drum kits, CHiAKi Neural DiffSinger voicebank,
   CC0 orchestral SoundFonts), compiles the frontend & Electron backend, and builds
-  the native taskbar-pinnable Virgo DAW.exe + Desktop shortcut.
+  the native taskbar-pinnable Virgo Studio.exe + Desktop shortcut.
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File .\setup.ps1
 .EXAMPLE
@@ -32,12 +32,12 @@ function Write-Step([string]$Msg) {
 }
 
 Write-Host @"
- __     ___                   ____    ___        __
- \ \   / (_)_ __ __ _  ___   |  _ \  / \ \      / /
-  \ \ / /| | '__/ _` |/ _ \  | | | |/ _ \ \ /\ / /
-   \ V / | | | | (_| | (_) | | |_| / ___ \ V  V /
-    \_/  |_|_|  \__, |\___/  |____/_/   \_\_/\_/
-                |___/   Open-Source One-Command Setup
+ __     ___                   ____  _             _ _
+ \ \   / (_)_ __ __ _  ___   / ___|| |_ _   _  __| (_) ___
+  \ \ / /| | '__/ _` |/ _ \  \___ \| __| | | |/ _` | |/ _ \
+   \ V / | | | | (_| | (_) |  ___) | |_| |_| | (_| | | (_) |
+    \_/  |_|_|  \__, |\___/  |____/ \__|\__,_|\__,_|_|\___/
+                |___/        Open-Source One-Command Setup
 "@ -ForegroundColor Green
 
 # 1. Check Node.js & Python
@@ -93,7 +93,7 @@ if ($LASTEXITCODE -ne 0) {
 
 # 3. Install Node.js dependencies
 Write-Step "3/6 Installing Node.js / Electron Dependencies"
-& npm install
+& npm.cmd install
 if ($LASTEXITCODE -ne 0) { throw "npm install failed." }
 
 # 4. Download & build extras (Drum kits, CHiAKi DiffSinger, SoundFonts)
@@ -112,13 +112,13 @@ if (-not $SkipExtras) {
 }
 
 # 5. Build Vite renderer & Electron TypeScript
-Write-Step "5/6 Building Virgo DAW Renderer & Electron Main"
-& npm run build
+Write-Step "5/6 Building Virgo Studio Renderer & Electron Main"
+& npm.cmd run build
 if ($LASTEXITCODE -ne 0) { throw "npm run build failed." }
 
-# 6. Build native Virgo DAW.exe + Desktop Shortcut
+# 6. Build native Virgo Studio.exe + Desktop Shortcut
 if (-not $NoExe) {
-  Write-Step "6/6 Building Native Virgo DAW.exe & Desktop Shortcut"
+  Write-Step "6/6 Building Native Virgo Studio.exe & Desktop Shortcut"
   & powershell -ExecutionPolicy Bypass -File (Join-Path $Root "scripts\build-exe.ps1")
   if ($LASTEXITCODE -ne 0) { throw "build-exe.ps1 failed." }
 } else {
@@ -131,15 +131,15 @@ if ($RegisterFileType) {
 }
 
 Write-Host "`n============================================================" -ForegroundColor Green
-Write-Host "  Virgo DAW is installed and ready!" -ForegroundColor Green
+Write-Host "  Virgo Studio is installed and ready!" -ForegroundColor Green
 Write-Host "============================================================" -ForegroundColor Green
-Write-Host "  Launch via Desktop shortcut 'Virgo DAW', or run:  .\app\Virgo DAW.exe" -ForegroundColor White
+Write-Host "  Launch via Desktop shortcut 'Virgo Studio', or run:  .\app\Virgo Studio.exe" -ForegroundColor White
 Write-Host "  Dev mode:  npm run dev" -ForegroundColor Gray
 
 if (-not $NoLaunch -and -not $NoExe) {
-  $AppExe = Join-Path $Root "app\Virgo DAW.exe"
+  $AppExe = Join-Path $Root "app\Virgo Studio.exe"
   if (Test-Path $AppExe) {
-    Write-Host "`nLaunching Virgo DAW..." -ForegroundColor Cyan
+    Write-Host "`nLaunching Virgo Studio..." -ForegroundColor Cyan
     Start-Process -FilePath $AppExe -WorkingDirectory $Root
   }
 }

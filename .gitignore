@@ -22,6 +22,9 @@ dist/
 dist-electron/
 *.lnk
 Virgo DAW.exe
+Virgo Studio.exe
+*.tmp
+*.bak
 
 # Dependencies & Caches
 node_modules/
