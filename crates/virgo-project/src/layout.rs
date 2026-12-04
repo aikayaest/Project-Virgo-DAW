@@ -12,6 +12,7 @@ use thiserror::Error;
 use virgo_model::{
     AgentPermissions, AutomationLane, CURRENT_SCHEMA_VERSION, Clip, FXModule, InstrumentConfig,
     PluginSlot, ProjectState, SectionMarker, StepSequencerData, Track, TrackGroup, TransportState,
+    VisualizerSettings,
 };
 use zip::write::SimpleFileOptions;
 
@@ -73,6 +74,8 @@ struct SplitManifest {
     pub notes: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cover_art_path: Option<String>,
+    #[serde(default)]
+    pub visualizer: VisualizerSettings,
     #[serde(default)]
     pub permissions: AgentPermissions,
 }
@@ -332,6 +335,7 @@ pub fn write_split_project(project_dir: &Path, project: &ProjectState) -> Result
         send_delay_params: project.send_delay_params.clone(),
         notes: project.notes.clone(),
         cover_art_path: project.cover_art_path.clone(),
+        visualizer: project.visualizer.clone(),
         permissions: project.permissions.clone(),
     };
     let manifest_bytes = serde_json::to_vec_pretty(&manifest).map_err(|e| LayoutError::Json {
@@ -593,6 +597,7 @@ pub fn load_split_project(
         send_delay_params: manifest.send_delay_params,
         notes: manifest.notes,
         cover_art_path: manifest.cover_art_path,
+        visualizer: manifest.visualizer,
         permissions: manifest.permissions,
     };
 

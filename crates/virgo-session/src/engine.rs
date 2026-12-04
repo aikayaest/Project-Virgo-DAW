@@ -10,6 +10,7 @@ use crate::assets;
 use crate::commands::{CommandCategory, CommandSource, ParamType, PathScope, find_spec};
 use crate::error::{CommandError, ErrorCode};
 use crate::vault;
+use crate::visualizers;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::VecDeque;
@@ -19,7 +20,7 @@ use std::sync::Arc;
 use virgo_model::{
     AgentPermissionMode, AutomationLane, AutomationPoint, Clip, FXModule, InstrumentConfig,
     MidiNote, ProjectState, SectionMarker, StepSequencerLane, SynthParams, Track, TrackGroup,
-    new_id, presets, starter, theory, utc_now,
+    VisualizerSectionCue, new_id, presets, starter, theory, utc_now,
 };
 use virgo_project::{
     HistoryStore, ProjectLock, ProjectProblem, confine_path, export_virgodaw_archive,
@@ -2123,6 +2124,204 @@ impl Session {
                     json!({ "track_id": tid, "frozen": false }),
                     true,
                 )
+            }
+            "visualizer.get" => {
+                let builtins: Vec<Value> = visualizers::BUILTIN_VISUALIZER_SCENES
+                    .iter()
+                    .map(|(id, name, desc)| json!({ "id": id, "name": name, "description": desc }))
+                    .collect();
+                let custom = visualizers::list_custom_visualizers(&self.workspace_root);
+                return Ok(self.make_response(
+                    "Read project visualizer settings and available scenes",
+                    json!({
+                        "visualizer": working.visualizer,
+                        "builtin_scenes": builtins,
+                        "custom_visualizers": custom,
+                        "code_api": visualizers::VISUALIZER_CODE_API_DOC,
+                    }),
+                ));
+            }
+            "visualizer.list_custom" => {
+                let custom = visualizers::list_custom_visualizers(&self.workspace_root);
+                let msg = format!("Listed {} custom visualizer(s)", custom.len());
+                return Ok(self.make_response(&msg, json!({ "visualizers": custom })));
+            }
+            "visualizer.get_custom" => {
+                let id = req
+                    .params
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| CommandError::new(ErrorCode::InvalidParams, "Missing id"))?;
+                let tpl = visualizers::get_custom_visualizer(&self.workspace_root, id)
+                    .map_err(|e| CommandError::new(ErrorCode::NotFound, e))?;
+                let msg = format!("Loaded custom visualizer '{}'", tpl.name);
+                return Ok(self.make_response(
+                    &msg,
+                    json!({ "visualizer": tpl, "code_api": visualizers::VISUALIZER_CODE_API_DOC }),
+                ));
+            }
+            "visualizer.configure" => {
+                let v = &mut working.visualizer;
+                if let Some(s) = req.params.get("scene_id").and_then(Value::as_str)
+                    && !s.trim().is_empty()
+                {
+                    v.scene_id = s.trim().to_string();
+                }
+                if let Some(ar) = req.params.get("aspect_ratio").and_then(Value::as_str)
+                    && matches!(ar, "16:9" | "9:16" | "1:1")
+                {
+                    v.aspect_ratio = ar.to_string();
+                }
+                if let Some(pal) = req.params.get("palette").and_then(Value::as_str)
+                    && !pal.trim().is_empty()
+                {
+                    v.palette = pal.trim().to_string();
+                }
+                if let Some(b) = req.params.get("show_cover_art").and_then(Value::as_bool) {
+                    v.show_cover_art = b;
+                }
+                if let Some(b) = req.params.get("show_lyrics").and_then(Value::as_bool) {
+                    v.show_lyrics = b;
+                }
+                if let Some(b) = req.params.get("show_track_hud").and_then(Value::as_bool) {
+                    v.show_track_hud = b;
+                }
+                if let Some(bloom) = req.params.get("bloom_intensity").and_then(Value::as_f64)
+                    && bloom.is_finite()
+                {
+                    v.bloom_intensity = bloom.clamp(0.0, 1.5);
+                }
+                if let Some(react) = req.params.get("reactivity").and_then(Value::as_f64)
+                    && react.is_finite()
+                {
+                    v.reactivity = react.clamp(0.2, 2.0);
+                }
+                if let Some(title) = req.params.get("title_override").and_then(Value::as_str) {
+                    v.title_override = if title.trim().is_empty() {
+                        None
+                    } else {
+                        Some(title.trim().to_string())
+                    };
+                }
+                if let Some(sub) = req.params.get("subtitle_override").and_then(Value::as_str) {
+                    v.subtitle_override = if sub.trim().is_empty() {
+                        None
+                    } else {
+                        Some(sub.trim().to_string())
+                    };
+                }
+                if let Some(obj) = req.params.get("params").and_then(Value::as_object) {
+                    for (k, val) in obj {
+                        v.params.insert(k.clone(), val.clone());
+                    }
+                }
+                if let Some(cues_val) = req.params.get("section_cues")
+                    && let Ok(cues) = serde_json::from_value::<Vec<VisualizerSectionCue>>(cues_val.clone())
+                {
+                    v.section_cues = cues;
+                }
+                let scene_label = v.scene_id.clone();
+                let snapshot = serde_json::to_value(v).unwrap_or(Value::Null);
+                (
+                    format!("Configured visualizer scene '{scene_label}'"),
+                    json!({ "visualizer": snapshot }),
+                    true,
+                )
+            }
+            "visualizer.save_custom" => {
+                let id = req.params.get("id").and_then(Value::as_str);
+                let name = req
+                    .params
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| CommandError::new(ErrorCode::InvalidParams, "Missing name"))?;
+                let description = req
+                    .params
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let default_author = if source == CommandSource::Mcp { "agent" } else { "user" };
+                let author = req
+                    .params
+                    .get("author")
+                    .and_then(Value::as_str)
+                    .unwrap_or(default_author);
+                let default_palette = req.params.get("default_palette").and_then(Value::as_str);
+                let default_params = req
+                    .params
+                    .get("default_params")
+                    .and_then(Value::as_object)
+                    .cloned();
+                let code = req
+                    .params
+                    .get("code")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| CommandError::new(ErrorCode::InvalidParams, "Missing code"))?;
+                let activate = req
+                    .params
+                    .get("activate")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+
+                let saved = visualizers::save_custom_visualizer(
+                    &self.workspace_root,
+                    id,
+                    name,
+                    description,
+                    author,
+                    default_palette,
+                    default_params,
+                    code,
+                )
+                .map_err(|e| CommandError::new(ErrorCode::InvalidParams, e))?;
+
+                if activate {
+                    working.visualizer.scene_id = format!("custom:{}", saved.id);
+                    if !saved.default_palette.is_empty() {
+                        working.visualizer.palette = saved.default_palette.clone();
+                    }
+                    if !saved.default_params.is_empty() {
+                        for (k, val) in &saved.default_params {
+                            working.visualizer.params.insert(k.clone(), val.clone());
+                        }
+                    }
+                    (
+                        format!("Saved & activated custom visualizer '{}'", saved.name),
+                        json!({
+                            "visualizer": saved,
+                            "active_scene_id": working.visualizer.scene_id,
+                        }),
+                        true,
+                    )
+                } else {
+                    let msg = format!("Saved custom visualizer '{}'", saved.name);
+                    return Ok(self.make_response(&msg, json!({ "visualizer": saved })));
+                }
+            }
+            "visualizer.delete_custom" => {
+                let id = req
+                    .params
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| CommandError::new(ErrorCode::InvalidParams, "Missing id"))?;
+                let deleted = visualizers::delete_custom_visualizer(&self.workspace_root, id)
+                    .map_err(|e| CommandError::new(ErrorCode::IoError, e))?;
+                let custom_ref = format!("custom:{}", id.strip_prefix("custom:").unwrap_or(id));
+                if deleted && working.visualizer.scene_id == custom_ref {
+                    working.visualizer.scene_id = "neon_rain".to_string();
+                    (
+                        format!("Deleted custom visualizer '{id}' and reset scene to neon_rain"),
+                        json!({ "deleted": true, "id": id }),
+                        true,
+                    )
+                } else {
+                    let msg = if deleted {
+                        format!("Deleted custom visualizer '{id}'")
+                    } else {
+                        format!("Custom visualizer '{id}' not found")
+                    };
+                    return Ok(self.make_response(&msg, json!({ "deleted": deleted, "id": id })));
+                }
             }
             other => {
                 return Err(CommandError::new(

@@ -855,6 +855,63 @@ export const virgoBridge = {
     };
   },
 
+  async visualizerExportBegin(opts: {
+    width: number;
+    height: number;
+    fps: number;
+    filename?: string;
+    start_beat?: number;
+    end_beat?: number;
+  }): Promise<{
+    ok: boolean;
+    job_id: string;
+    duration_s: number;
+    total_frames: number;
+    fps: number;
+    width: number;
+    height: number;
+    ffmpeg_available: boolean;
+    frame_energies: number[];
+    frame_bass: number[];
+  }> {
+    if (!isTauriRuntime()) {
+      throw new Error('Offline MP4 video export requires Virgo Studio desktop runtime');
+    }
+    return invoke('virgo_visualizer_export_begin', {
+      width: opts.width,
+      height: opts.height,
+      fps: opts.fps,
+      filename: opts.filename ?? null,
+      startBeat: opts.start_beat ?? null,
+      endBeat: opts.end_beat ?? null,
+    });
+  },
+
+  async visualizerExportFrames(
+    jobId: string,
+    startIndex: number,
+    framesBase64: string[],
+  ): Promise<{ ok: boolean; written: number }> {
+    return invoke('virgo_visualizer_export_frames', {
+      jobId,
+      startIndex,
+      framesBase64,
+    });
+  },
+
+  async visualizerExportFinish(jobId: string): Promise<{
+    ok: boolean;
+    output_path: string;
+    exports_dir: string;
+    size_bytes: number;
+  }> {
+    return invoke('virgo_visualizer_export_finish', { jobId });
+  },
+
+  async visualizerExportCancel(jobId: string): Promise<{ ok: boolean; cancelled: boolean }> {
+    return invoke('virgo_visualizer_export_cancel', { jobId });
+  },
+
   onLibraryUpdated(cb: (evt: { category?: string }) => void): () => void {
     if (!isTauriRuntime()) return () => {};
     let disposed = false;

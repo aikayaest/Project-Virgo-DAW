@@ -5,6 +5,7 @@ pub mod commands;
 pub mod engine;
 pub mod error;
 pub mod vault;
+pub mod visualizers;
 
 pub use commands::{
     COMMAND_SPECS, CommandCategory, CommandSource, CommandSpec, ParamSpec, ParamType, PathScope,

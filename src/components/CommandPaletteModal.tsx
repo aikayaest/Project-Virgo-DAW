@@ -99,6 +99,16 @@ export const CommandPaletteModal: React.FC = () => {
         },
       },
       {
+        id: 'mode-visualizer-studio',
+        label: 'Switch to Visualizer Studio (Music Video & Custom Scenes)',
+        category: 'Workspace',
+        icon: <Sparkles className="w-3.5 h-3.5 text-sky-400" />,
+        run: () => {
+          setShowProjectHub(false, true);
+          setUiMode('visualizer');
+        },
+      },
+      {
         id: 'layout-sound-design',
         label: 'Layout: Sound Design (Instruments + SFX Split-Stacked)',
         category: 'Workspace',

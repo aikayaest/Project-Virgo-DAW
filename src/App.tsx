@@ -24,6 +24,7 @@ import { ProjectHubView } from './components/ProjectHubView';
 import { ThemeSettingsModal } from './components/ThemeSettingsModal';
 import { PlayModeView } from './components/PlayModeView';
 import { VocalStudioModeView } from './vocal-studio/VocalStudioModeView';
+import { VisualizerModeView } from './visualizer/VisualizerModeView';
 import { GuidebookModal } from './components/GuidebookModal';
 import { SpotlightTour } from './components/SpotlightTour';
 import { AiProducerPanel } from './components/AiProducerPanel';
@@ -346,7 +347,7 @@ export default function App() {
   return (
     <div className="h-screen w-screen flex flex-col virgo-bg text-[var(--v-text)] overflow-hidden">
       <VirgoTitleBar />
-      {!(hasProject && (showProjectHub || uiMode === 'vocal')) && <TransportBar />}
+      {!(hasProject && (showProjectHub || uiMode === 'vocal' || uiMode === 'visualizer')) && <TransportBar />}
 
       {!hasProject ? (
         <div className="flex-1 flex flex-col items-center justify-center p-6 text-center select-none">
@@ -406,12 +407,14 @@ export default function App() {
         <PlayModeView />
       ) : uiMode === 'vocal' ? (
         <VocalStudioModeView />
+      ) : uiMode === 'visualizer' ? (
+        <VisualizerModeView />
       ) : (
         <StudioDockShell />
       )}
 
       {/* Slim Bottom Status Bar */}
-      {hasProject && !showProjectHub && uiMode !== 'vocal' && <StudioStatusBar />}
+      {hasProject && !showProjectHub && uiMode !== 'vocal' && uiMode !== 'visualizer' && <StudioStatusBar />}
 
       {/* Overlays, Tactile Drag Ghost & Modals */}
       <StudioDragOverlay />

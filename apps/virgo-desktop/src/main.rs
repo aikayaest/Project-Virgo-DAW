@@ -16,6 +16,7 @@
 mod ai_producer;
 mod diagnostics;
 mod studio_library;
+mod visualizer_export;
 
 use diagnostics::{DiagnosticsLogger, LogLevel};
 use interprocess::local_socket::traits::ListenerExt as _;
@@ -175,6 +176,7 @@ struct DesktopState {
     approved_mcp_clients: Arc<Mutex<HashSet<String>>>,
     pending_mcp_clients: Arc<Mutex<HashSet<String>>>,
     session_entered: Arc<AtomicBool>,
+    visualizer_export: Arc<visualizer_export::VisualizerExportRegistry>,
 }
 
 fn resolve_workspace_root() -> PathBuf {
@@ -4791,6 +4793,129 @@ fn perform_clean_shutdown(
     logger.info("desktop.exit", "Virgo Studio shut down cleanly.");
 }
 
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn virgo_visualizer_export_begin(
+    width: u32,
+    height: u32,
+    fps: u32,
+    filename: Option<String>,
+    start_beat: Option<f64>,
+    end_beat: Option<f64>,
+    state: State<'_, DesktopState>,
+) -> Result<Value, String> {
+    let st = state.inner().clone();
+    let w = width.clamp(320, 3840) & !1; // H.264 requires even dimensions
+    let h = height.clamp(320, 3840) & !1;
+    let clamped_fps = fps.clamp(15, 60);
+    tauri::async_runtime::spawn_blocking(move || {
+        let (proj, proj_dir) = {
+            let sess = st.session.lock().map_err(|_| "Session lock poisoned".to_string())?;
+            (sess.project().clone(), sess.project_dir().to_path_buf())
+        };
+        let opts = OfflineRenderOptions {
+            start_beat: start_beat.unwrap_or(0.0).max(0.0),
+            end_beat,
+            tail_seconds: 1.5,
+            target_lufs: None,
+            sample_rate: 44_100,
+            collect_stems: false,
+        };
+        let plg_host = build_offline_plugin_host(&st, &proj, &proj_dir, opts.sample_rate);
+        let res = render_project_offline_with_plugins_cached(
+            &proj,
+            &proj_dir,
+            &st.workspace_root,
+            &opts,
+            Some(&st.sf2_cache),
+            Some(&st.asset_cache),
+            plg_host,
+        );
+        let samples = res.master_left.len().min(res.master_right.len());
+        let duration_s = (samples as f64) / (res.sample_rate.max(1) as f64);
+        let (frame_energies, frame_bass) = visualizer_export::compute_frame_envelopes(
+            &res.master_left,
+            &res.master_right,
+            res.sample_rate,
+            clamped_fps,
+        );
+        let total_frames = frame_energies.len().max(1) as u32;
+        let default_name = format!("{}-visualizer", proj.name);
+        let out_name = filename
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&default_name);
+        let job = st.visualizer_export.register_job(
+            &st.workspace_root,
+            out_name,
+            clamped_fps,
+        )?;
+        write_wav(
+            &job.wav_path,
+            &res.master_left,
+            &res.master_right,
+            res.sample_rate,
+            WavBitDepth::Pcm24,
+        )
+        .map_err(|e| format!("Failed writing master WAV for video export: {e}"))?;
+
+        let result = visualizer_export::ExportBeginResult {
+            ok: true,
+            job_id: job.id,
+            duration_s,
+            total_frames,
+            fps: clamped_fps,
+            width: w,
+            height: h,
+            ffmpeg_available: visualizer_export::is_ffmpeg_available(),
+            frame_energies,
+            frame_bass,
+        };
+        serde_json::to_value(result).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Visualizer export init task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn virgo_visualizer_export_frames(
+    job_id: String,
+    start_index: u32,
+    frames_base64: Vec<String>,
+    state: State<'_, DesktopState>,
+) -> Result<Value, String> {
+    let reg = Arc::clone(&state.visualizer_export);
+    tauri::async_runtime::spawn_blocking(move || {
+        let written = reg.write_frame_batch(&job_id, start_index, &frames_base64)?;
+        Ok(json!({ "ok": true, "written": written }))
+    })
+    .await
+    .map_err(|e| format!("Visualizer frame write failed: {e}"))?
+}
+
+#[tauri::command]
+async fn virgo_visualizer_export_finish(
+    job_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<Value, String> {
+    let reg = Arc::clone(&state.visualizer_export);
+    tauri::async_runtime::spawn_blocking(move || {
+        let res = reg.finish_job(&job_id)?;
+        serde_json::to_value(res).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Visualizer ffmpeg mux failed: {e}"))?
+}
+
+#[tauri::command]
+fn virgo_visualizer_export_cancel(
+    job_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<Value, String> {
+    let cancelled = state.visualizer_export.cancel_job(&job_id)?;
+    Ok(json!({ "ok": true, "cancelled": cancelled }))
+}
+
 fn main() {
     let workspace_root = resolve_workspace_root();
     let logger = DiagnosticsLogger::new(&workspace_root);
@@ -4882,6 +5007,7 @@ fn main() {
         approved_mcp_clients: Arc::clone(&approved_mcp_clients),
         pending_mcp_clients: Arc::clone(&pending_mcp_clients),
         session_entered: Arc::clone(&session_entered),
+        visualizer_export: Arc::new(visualizer_export::VisualizerExportRegistry::default()),
     };
 
     let bg_state = state.clone();
@@ -5031,6 +5157,10 @@ fn main() {
             virgo_plugins_open_editor,
             virgo_plugins_close_editor,
             virgo_plugins_remove_slot,
+            virgo_visualizer_export_begin,
+            virgo_visualizer_export_frames,
+            virgo_visualizer_export_finish,
+            virgo_visualizer_export_cancel,
         ])
         .build(tauri::generate_context!());
 

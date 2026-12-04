@@ -22,7 +22,7 @@ import { virgoLog } from '../utils/logger';
 
 export type BottomTab = 'piano_roll' | 'step_seq' | 'mixer' | 'vocal_studio' | 'sfx_library';
 export type InspectorTab = 'basic' | 'fx' | 'voice_changer' | 'speed' | 'instrument';
-export type StudioUiMode = 'pro' | 'play' | 'vocal';
+export type StudioUiMode = 'pro' | 'play' | 'vocal' | 'visualizer';
 export type WorkspaceLayout = 'split' | 'arrangement' | 'piano_roll' | 'mixer';
 export type ArrangementTool = 'select' | 'paint';
 export type VirgoThemeId =

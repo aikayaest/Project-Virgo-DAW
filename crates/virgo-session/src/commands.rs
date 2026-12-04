@@ -38,6 +38,7 @@ pub enum CommandCategory {
     Plugins,
     Vocals,
     AiProducer,
+    Visualizer,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -730,6 +731,80 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         description: "Unfreeze a frozen track to resume live synth/SF2/plugin/FX synthesis.",
         params: &[
             ParamSpec { name: "track_id", param_type: ParamType::String, required: true, description: "Track id to unfreeze" },
+        ],
+    },
+    CommandSpec {
+        id: "visualizer.get",
+        category: CommandCategory::Visualizer,
+        mutates: false,
+        agent_allowed: true,
+        description: "Read the active project's music-video visualizer settings, built-in scene generators, saved custom code visualizers, and the Canvas2D render(ctx, frame) API contract.",
+        params: &[],
+    },
+    CommandSpec {
+        id: "visualizer.configure",
+        category: CommandCategory::Visualizer,
+        mutates: true,
+        agent_allowed: true,
+        description: "Configure the active project's music-video visualizer (built-in or 'custom:<id>' scene, aspect ratio, palette, cover art, synced lyrics, bloom, reactivity, custom params, and section-marker cues).",
+        params: &[
+            ParamSpec { name: "scene_id", param_type: ParamType::String, required: false, description: "Built-in scene id ('neon_rain', 'vinyl_stage', 'horizon_grid', 'prism_ribbons', 'kinetic_lyrics') or 'custom:<id>'" },
+            ParamSpec { name: "aspect_ratio", param_type: ParamType::String, required: false, description: "16:9 | 9:16 | 1:1" },
+            ParamSpec { name: "palette", param_type: ParamType::String, required: false, description: "neon_rain | virgo_gold | cyber_rose | emerald_night | aurora" },
+            ParamSpec { name: "show_cover_art", param_type: ParamType::Boolean, required: false, description: "Show project cover art overlay" },
+            ParamSpec { name: "show_lyrics", param_type: ParamType::Boolean, required: false, description: "Show synced Vocal Studio lyric captions" },
+            ParamSpec { name: "show_track_hud", param_type: ParamType::Boolean, required: false, description: "Show title/BPM/section HUD" },
+            ParamSpec { name: "bloom_intensity", param_type: ParamType::Number, required: false, description: "Glow/bloom multiplier (0.0..1.5)" },
+            ParamSpec { name: "reactivity", param_type: ParamType::Number, required: false, description: "Audio & MIDI reactivity multiplier (0.2..2.0)" },
+            ParamSpec { name: "title_override", param_type: ParamType::String, required: false, description: "Optional custom display title (empty string clears override)" },
+            ParamSpec { name: "subtitle_override", param_type: ParamType::String, required: false, description: "Optional custom subtitle/artist (empty string clears override)" },
+            ParamSpec { name: "params", param_type: ParamType::Object, required: false, description: "Custom key-value parameters passed into frame.params" },
+            ParamSpec { name: "section_cues", param_type: ParamType::Array, required: false, description: "Optional array of { marker_name, scene_id?, palette?, intensity? } cues" },
+        ],
+    },
+    CommandSpec {
+        id: "visualizer.list_custom",
+        category: CommandCategory::Visualizer,
+        mutates: false,
+        agent_allowed: true,
+        description: "List all user- and agent-authored custom code visualizers stored in the workspace visualizers/ library.",
+        params: &[],
+    },
+    CommandSpec {
+        id: "visualizer.get_custom",
+        category: CommandCategory::Visualizer,
+        mutates: false,
+        agent_allowed: true,
+        description: "Read the full metadata and JavaScript render(ctx, frame) source code of a custom visualizer by id.",
+        params: &[
+            ParamSpec { name: "id", param_type: ParamType::String, required: true, description: "Custom visualizer id (with or without 'custom:' prefix)" },
+        ],
+    },
+    CommandSpec {
+        id: "visualizer.save_custom",
+        category: CommandCategory::Visualizer,
+        mutates: true,
+        agent_allowed: true,
+        description: "Create or update a sandboxed custom JavaScript Canvas2D visualizer (`render(ctx, frame)` body, max 64 KiB) in the workspace library and optionally activate it on the current project.",
+        params: &[
+            ParamSpec { name: "id", param_type: ParamType::String, required: false, description: "Optional slug id (auto-generated from name if omitted)" },
+            ParamSpec { name: "name", param_type: ParamType::String, required: true, description: "Human-readable visualizer name" },
+            ParamSpec { name: "description", param_type: ParamType::String, required: false, description: "Short summary of visual look & reactivity" },
+            ParamSpec { name: "author", param_type: ParamType::String, required: false, description: "Author tag (e.g. 'agent' or 'user')" },
+            ParamSpec { name: "default_palette", param_type: ParamType::String, required: false, description: "Default palette id (default 'neon_rain')" },
+            ParamSpec { name: "default_params", param_type: ParamType::Object, required: false, description: "Optional default custom params object" },
+            ParamSpec { name: "code", param_type: ParamType::String, required: true, description: "JavaScript function body executed as render(ctx, frame) inside a sandboxed iframe" },
+            ParamSpec { name: "activate", param_type: ParamType::Boolean, required: false, description: "If true, immediately set project.visualizer.scene_id to 'custom:<id>'" },
+        ],
+    },
+    CommandSpec {
+        id: "visualizer.delete_custom",
+        category: CommandCategory::Visualizer,
+        mutates: true,
+        agent_allowed: true,
+        description: "Delete a custom code visualizer from the workspace visualizers/ library.",
+        params: &[
+            ParamSpec { name: "id", param_type: ParamType::String, required: true, description: "Custom visualizer id to delete" },
         ],
     },
 ];

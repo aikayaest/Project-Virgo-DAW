@@ -1344,6 +1344,84 @@ pub fn default_send_delay_params() -> Map<String, Value> {
     m
 }
 
+fn default_visualizer_scene() -> String {
+    "neon_rain".to_string()
+}
+
+fn default_visualizer_aspect() -> String {
+    "16:9".to_string()
+}
+
+fn default_visualizer_palette() -> String {
+    "neon_rain".to_string()
+}
+
+fn default_bloom_intensity() -> f64 {
+    0.85
+}
+
+/// Optional per-section-marker visual cue override (scene/palette/intensity shift).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VisualizerSectionCue {
+    pub marker_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scene_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub palette: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intensity: Option<f64>,
+}
+
+/// Pure-JSON music-video visualizer configuration stored in `project.json`
+/// (zero executable scripts inside project folders; custom render scripts live in workspace `visualizers/`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VisualizerSettings {
+    #[serde(default = "default_visualizer_scene")]
+    pub scene_id: String,
+    #[serde(default = "default_visualizer_aspect")]
+    pub aspect_ratio: String,
+    #[serde(default = "default_visualizer_palette")]
+    pub palette: String,
+    #[serde(default = "default_true")]
+    pub show_cover_art: bool,
+    #[serde(default = "default_true")]
+    pub show_lyrics: bool,
+    #[serde(default = "default_true")]
+    pub show_track_hud: bool,
+    #[serde(default = "default_bloom_intensity")]
+    pub bloom_intensity: f64,
+    #[serde(default = "default_one_f64")]
+    pub reactivity: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title_override: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtitle_override: Option<String>,
+    #[serde(default)]
+    pub params: Map<String, Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub section_cues: Vec<VisualizerSectionCue>,
+}
+
+impl Default for VisualizerSettings {
+    fn default() -> Self {
+        Self {
+            scene_id: default_visualizer_scene(),
+            aspect_ratio: default_visualizer_aspect(),
+            palette: default_visualizer_palette(),
+            show_cover_art: true,
+            show_lyrics: true,
+            show_track_hud: true,
+            bloom_intensity: default_bloom_intensity(),
+            reactivity: 1.0,
+            title_override: None,
+            subtitle_override: None,
+            params: Map::new(),
+            section_cues: Vec::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ProjectState {
@@ -1368,6 +1446,8 @@ pub struct ProjectState {
     pub notes: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cover_art_path: Option<String>,
+    #[serde(default)]
+    pub visualizer: VisualizerSettings,
     pub permissions: AgentPermissions,
 }
 
@@ -1392,6 +1472,7 @@ impl Default for ProjectState {
             send_delay_params: default_send_delay_params(),
             notes: String::new(),
             cover_art_path: None,
+            visualizer: VisualizerSettings::default(),
             permissions: AgentPermissions::default(),
         }
     }

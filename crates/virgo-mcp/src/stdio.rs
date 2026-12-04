@@ -75,7 +75,7 @@ pub fn mcp_tool_definitions() -> Value {
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "category": { "type": "string", "description": "Optional filter: read | project | transport | mix | arrangement | midi | history | transaction | vault | assets" }
+                        "category": { "type": "string", "description": "Optional filter: read | project | transport | mix | arrangement | midi | history | transaction | vault | assets | plugins | vocals | ai_producer | visualizer" }
                     }
                 }
             },

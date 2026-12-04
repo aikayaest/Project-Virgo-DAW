@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import {
   ArrowUpCircle,
   Copy,
+  Film,
   Gamepad2,
   Home,
   Mic,
@@ -319,6 +320,7 @@ export const VirgoTitleBar: React.FC = () => {
     view: [
       { label: uiMode === 'pro' ? t('menu_switch_play') : t('menu_switch_pro'), shortcut: formatCombo(keybinds.toggle_play_mode), action: () => { setShowProjectHub(false, true); setUiMode(uiMode === 'pro' ? 'play' : 'pro'); } },
       { label: isTr ? 'Vokal Stüdyo Moduna Geç' : 'Switch to Vocal Studio Mode', action: () => { setShowProjectHub(false, false); setUiMode('vocal'); } },
+      { label: isTr ? 'Görselleştirici Stüdyo Moduna Geç' : 'Switch to Visualizer Studio Mode', action: () => { setShowProjectHub(false, true); setUiMode('visualizer'); } },
       { label: isTr ? 'Hızlı Komut Paleti' : 'Quick Command Palette', shortcut: formatCombo(keybinds.command_palette), action: () => setShowCommandPalette(true) },
       { label: leftRailOpen ? (isTr ? 'Sol Tarayıcıyı Gizle' : 'Hide Left Studio Browser') : (isTr ? 'Sol Tarayıcıyı Göster' : 'Show Left Studio Browser'), shortcut: formatCombo(keybinds.toggle_left_rail), action: () => setLeftRailOpen(!leftRailOpen), dividerBefore: true },
       { label: showInspector ? t('menu_hide_inspector') : t('menu_show_inspector'), shortcut: formatCombo(keybinds.toggle_inspector), action: () => setShowInspector(!showInspector) },
@@ -514,6 +516,23 @@ export const VirgoTitleBar: React.FC = () => {
           >
             <Mic className="w-3 h-3 text-[var(--v-support-pink)]" />
             <span className="hidden lg:inline">{isTr ? 'Vokal Stüdyo' : 'Vocal Studio'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setShowProjectHub(false, true);
+              setUiMode('visualizer');
+            }}
+            className={`px-2.5 py-0.5 rounded-md text-[10.5px] font-semibold flex items-center gap-1.5 transition-all virgo-press ${
+              !showProjectHub && uiMode === 'visualizer'
+                ? 'bg-gradient-to-r from-sky-500/30 to-indigo-500/30 text-sky-200 border border-sky-400/50 shadow-sm'
+                : 'text-sky-300 hover:bg-sky-500/15 hover:text-sky-200'
+            }`}
+            data-vtip-title="Visualizer Studio"
+            data-vtip-desc="Turn your song into an audio- and MIDI-reactive music video with built-in generators, custom code scenes, and MP4 export."
+          >
+            <Film className="w-3 h-3 text-sky-400" />
+            <span className="hidden lg:inline">{isTr ? 'Görselleştirici' : 'Visualizer'}</span>
           </button>
         </div>
 

@@ -322,6 +322,29 @@ export interface ProjectState {
   send_delay_params: Record<string, any>;
   notes: string;
   cover_art_path?: string | null;
+  visualizer?: VisualizerSettings;
+}
+
+export interface VisualizerSectionCue {
+  marker_name: string;
+  scene_id?: string | null;
+  palette?: string | null;
+  intensity?: number | null;
+}
+
+export interface VisualizerSettings {
+  scene_id: string;
+  aspect_ratio: '16:9' | '9:16' | '1:1' | string;
+  palette: string;
+  show_cover_art: boolean;
+  show_lyrics: boolean;
+  show_track_hud: boolean;
+  bloom_intensity: number;
+  reactivity: number;
+  title_override?: string | null;
+  subtitle_override?: string | null;
+  params: Record<string, any>;
+  section_cues: VisualizerSectionCue[];
 }
 
 export interface MixAnalysis {
