@@ -321,6 +321,7 @@ export interface ProjectState {
   send_reverb_params: Record<string, any>;
   send_delay_params: Record<string, any>;
   notes: string;
+  cover_art_path?: string | null;
 }
 
 export interface MixAnalysis {

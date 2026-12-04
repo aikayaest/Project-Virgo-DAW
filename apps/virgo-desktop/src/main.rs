@@ -9,12 +9,13 @@
 //!   atomic 60 Hz `MeterBank`, native WinMM MIDI input (`midir`), and 24-bit WAV disk recorder.
 //! - `virgo-dsp` & `virgo-media`: Unified live = offline `GraphRenderer`, PolyBLEP 23-archetype
 //!   synth, `rustysynth` SF2, WSOLA stretch, FX + sidechain + PDC, Auto-Tune / Voice Changer /
-//!   Wiener denoiser, BS.1770 LUFS + Mix Doctor, WAV/FLAC/320k MP3/`.mid`/`.dawproject`, ElevenLabs.
+//!   Wiener denoiser, BS.1770 LUFS + Mix Doctor, WAV/FLAC/320k MP3/`.mid`/`.dawproject`.
 //! - `virgo-vocals`: Pure-Rust DiffSinger ONNX (`ort` v2 CUDA/DirectML/CPU), multi-voicebank
 //!   manager, SHA-256 phrase cache, and 1-click diatonic Harmony / SATB Choir Stack generator.
 
 mod ai_producer;
 mod diagnostics;
+mod studio_library;
 
 use diagnostics::{DiagnosticsLogger, LogLevel};
 use interprocess::local_socket::traits::ListenerExt as _;
@@ -29,7 +30,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 use tauri::webview::{PermissionKind, PermissionResponse, WebviewWindowBuilder};
-use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WebviewUrl, WindowEvent};
 use tauri_plugin_updater::UpdaterExt;
 use virgo_dsp::{Sf2Cache, compute_and_apply_mix_fixes, process_vocal_audio};
 use virgo_engine::{
@@ -39,11 +40,10 @@ use virgo_interop::import_external_project;
 use virgo_ipc::PluginFormat;
 use virgo_mcp::{bind_pipe_listener, pipe_identifier, serve_single_connection};
 use virgo_media::{
-    AudioAssetCache, AudioExportOptions, ElevenLabsTtsRequest, GraphRenderer, OfflineRenderOptions,
-    PluginSlotProcessor, WavBitDepth, bounce_midi_clip_to_wav, compute_waveform_peaks,
-    decode_audio_file, export_daw_package, export_project_audio_with_plugins, flatten_comp_clip,
-    import_audio_bytes_to_project, list_elevenlabs_voices,
-    render_project_offline_with_plugins_cached, synthesize_elevenlabs_tts, write_wav,
+    AudioAssetCache, AudioExportOptions, GraphRenderer, OfflineRenderOptions, PluginSlotProcessor,
+    WavBitDepth, bounce_midi_clip_to_wav, compute_waveform_peaks, decode_audio_file,
+    export_daw_package, export_project_audio_with_plugins, flatten_comp_clip,
+    import_audio_bytes_to_project, render_project_offline_with_plugins_cached, write_wav,
 };
 use virgo_model::{
     AutoTuneConfig, Clip, MidiNote, PluginSlot, ProjectState, TempoChange, TimeSignatureChange,
@@ -62,9 +62,6 @@ use virgo_vocals::{
     DiffSingerEngine, HarmonyPreset, SingingNoteEvent, VoiceSynthesisOptions,
     generate_harmony_stack, write_stereo_wav_f32,
 };
-
-const KEYRING_SERVICE: &str = "com.virgostudio.app";
-const KEYRING_ELEVENLABS_USER: &str = "elevenlabs_api_key";
 
 struct ActiveRecording {
     track_id: String,
@@ -177,6 +174,7 @@ struct DesktopState {
     ai_producer_branch: Arc<Mutex<Option<ai_producer::AiProducerBranchState>>>,
     approved_mcp_clients: Arc<Mutex<HashSet<String>>>,
     pending_mcp_clients: Arc<Mutex<HashSet<String>>>,
+    session_entered: Arc<AtomicBool>,
 }
 
 fn resolve_workspace_root() -> PathBuf {
@@ -1414,50 +1412,777 @@ async fn virgo_import_voicebank(
     .map_err(|e| e.to_string())?
 }
 
-fn read_elevenlabs_key() -> Option<String> {
-    if let Ok(env_k) = std::env::var("ELEVENLABS_API_KEY")
-        && !env_k.trim().is_empty()
-    {
-        return Some(env_k.trim().to_string());
-    }
-    let entry = keyring::Entry::new(KEYRING_SERVICE, KEYRING_ELEVENLABS_USER).ok()?;
-    entry.get_password().ok().filter(|s| !s.trim().is_empty())
+// ============================================================================
+// Session Management (Trashcan / Cover Art / Duplicate / Metadata),
+// Custom Templates, Portable Track Presets & Floating Vocal Studio OS Window
+// ============================================================================
+
+#[tauri::command]
+fn virgo_set_session_entered(state: State<'_, DesktopState>, entered: bool) -> bool {
+    state.session_entered.store(entered, Ordering::Release);
+    entered
 }
 
 #[tauri::command]
-fn virgo_secrets_status() -> Value {
-    match read_elevenlabs_key() {
-        Some(k) => {
-            let preview = if k.len() > 8 {
-                format!("{}...{}", &k[..4], &k[k.len() - 4..])
-            } else {
-                "****".to_string()
-            };
-            json!({
-                "configured": true,
-                "key_preview": preview,
-                "secrets_path": "Windows Credential Manager (DPAPI)"
-            })
+fn virgo_get_session_entered(state: State<'_, DesktopState>) -> Value {
+    let entered = state.session_entered.load(Ordering::Acquire);
+    let (active_name, active_path) = state
+        .session
+        .lock()
+        .map(|s| {
+            (
+                s.working_project().name.clone(),
+                s.project_dir().to_string_lossy().to_string(),
+            )
+        })
+        .unwrap_or_default();
+    json!({
+        "entered": entered,
+        "active_name": active_name,
+        "active_path": active_path,
+    })
+}
+
+#[tauri::command]
+fn virgo_project_trash(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+    project_path: String,
+) -> Result<Value, String> {
+    let projects_dir = state.workspace_root.join("projects");
+    let target = PathBuf::from(&project_path);
+
+    // Check if the trashed session is currently loaded in memory
+    let is_active = state
+        .session
+        .lock()
+        .map(|s| s.project_dir() == target.as_path())
+        .unwrap_or(false);
+
+    let res = studio_library::move_project_to_trash(&projects_dir, &target)?;
+
+    if is_active {
+        state.session_entered.store(false, Ordering::Release);
+        // Load another available project in memory (or fresh unsaved placeholder) so state stays valid
+        let next_projects = state
+            .session
+            .lock()
+            .map(|s| s.list_saved_projects())
+            .unwrap_or_default();
+        if let Some(first_path) = next_projects
+            .first()
+            .and_then(|v| v.get("file_path"))
+            .and_then(Value::as_str)
+        {
+            let mut params = Map::new();
+            params.insert("project_path".into(), Value::String(first_path.to_string()));
+            if let Ok(mut sess) = state.session.lock() {
+                state.self_write.mark_self_write();
+                let _ = sess.execute(
+                    CommandRequest {
+                        id: "project.load".into(),
+                        params,
+                        expected_revision: None,
+                        request_id: None,
+                    },
+                    CommandSource::Ui,
+                );
+                emit_state_sync(&app, &sess, "ui", "Moved session to Trash");
+            }
         }
-        None => json!({
-            "configured": false,
-            "key_preview": "",
-            "secrets_path": "Windows Credential Manager (DPAPI)"
-        }),
     }
+    let _ = app.emit("virgo:projects-updated", json!({ "action": "trash" }));
+    Ok(res)
 }
 
 #[tauri::command]
-fn virgo_secrets_set_elevenlabs(api_key: Option<String>) -> Result<Value, String> {
-    let entry =
-        keyring::Entry::new(KEYRING_SERVICE, KEYRING_ELEVENLABS_USER).map_err(|e| e.to_string())?;
-    let trimmed = api_key.unwrap_or_default().trim().to_string();
-    if trimmed.is_empty() {
-        let _ = entry.delete_credential();
-    } else {
-        entry.set_password(&trimmed).map_err(|e| e.to_string())?;
+fn virgo_project_trash_list(state: State<'_, DesktopState>) -> Value {
+    let projects_dir = state.workspace_root.join("projects");
+    json!({ "items": studio_library::list_trash(&projects_dir) })
+}
+
+#[tauri::command]
+fn virgo_project_restore(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+    trash_path: String,
+) -> Result<Value, String> {
+    let projects_dir = state.workspace_root.join("projects");
+    let res = studio_library::restore_project_from_trash(&projects_dir, Path::new(&trash_path))?;
+    let _ = app.emit("virgo:projects-updated", json!({ "action": "restore" }));
+    Ok(res)
+}
+
+#[tauri::command]
+fn virgo_project_delete_permanent(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+    trash_path: String,
+) -> Result<Value, String> {
+    let projects_dir = state.workspace_root.join("projects");
+    let res = studio_library::delete_trash_entry_permanently(&projects_dir, Path::new(&trash_path))?;
+    let _ = app.emit("virgo:projects-updated", json!({ "action": "delete_permanent" }));
+    Ok(res)
+}
+
+#[tauri::command]
+fn virgo_project_empty_trash(app: AppHandle, state: State<'_, DesktopState>) -> Result<Value, String> {
+    let projects_dir = state.workspace_root.join("projects");
+    let res = studio_library::empty_trash(&projects_dir)?;
+    let _ = app.emit("virgo:projects-updated", json!({ "action": "empty_trash" }));
+    Ok(res)
+}
+
+#[tauri::command]
+fn virgo_project_duplicate(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+    project_path: String,
+    new_name: Option<String>,
+) -> Result<Value, String> {
+    let projects_dir = state.workspace_root.join("projects");
+    let res = studio_library::duplicate_project(
+        &projects_dir,
+        Path::new(&project_path),
+        new_name.as_deref(),
+    )?;
+    let _ = app.emit("virgo:projects-updated", json!({ "action": "duplicate" }));
+    Ok(res)
+}
+
+#[tauri::command]
+fn virgo_project_update_meta(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+    project_path: String,
+    patch: studio_library::ProjectMetaPatch,
+) -> Result<Value, String> {
+    let projects_dir = state.workspace_root.join("projects");
+    let target = PathBuf::from(&project_path);
+    let updated = studio_library::update_project_metadata(&projects_dir, &target, patch)?;
+
+    // If this project is currently active in memory, sync live session too!
+    let is_active = state
+        .session
+        .lock()
+        .map(|s| s.project_dir() == target.as_path())
+        .unwrap_or(false);
+    if is_active {
+        let _ = commit_project_replace(
+            &app,
+            &state,
+            updated.clone(),
+            &format!("Updated details for '{}'", updated.name),
+        );
     }
-    Ok(virgo_secrets_status())
+    let _ = app.emit("virgo:projects-updated", json!({ "action": "update_meta" }));
+    Ok(json!({
+        "ok": true,
+        "name": updated.name,
+        "genre": updated.genre,
+        "bpm": updated.transport.bpm,
+        "key": updated.transport.key,
+        "scale": updated.transport.scale,
+        "notes": updated.notes,
+        "cover_art_path": updated.cover_art_path,
+    }))
+}
+
+#[tauri::command]
+async fn virgo_project_set_cover_art(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+    project_path: String,
+    filename: String,
+    bytes: Vec<u8>,
+) -> Result<Value, String> {
+    let st = state.inner().clone();
+    let projects_dir = st.workspace_root.join("projects");
+    let target = PathBuf::from(&project_path);
+    let rel_cover = tauri::async_runtime::spawn_blocking(move || {
+        studio_library::set_project_cover_art(&projects_dir, &target, &filename, &bytes)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    // Sync active session cover_art_path if matching
+    let is_active = st
+        .session
+        .lock()
+        .map(|s| s.project_dir() == Path::new(&project_path))
+        .unwrap_or(false);
+    if is_active {
+        let _ = commit_project_mutation(
+            &app,
+            &st,
+            "Updated session cover art",
+            |proj| {
+                proj.cover_art_path = Some(rel_cover.clone());
+                Ok(())
+            },
+        );
+    }
+    let _ = app.emit("virgo:projects-updated", json!({ "action": "cover_art" }));
+    Ok(json!({ "ok": true, "cover_art_path": rel_cover }))
+}
+
+#[tauri::command]
+async fn virgo_project_read_cover(
+    state: State<'_, DesktopState>,
+    project_path: String,
+    rel_cover: String,
+) -> Result<String, String> {
+    let projects_dir = state.workspace_root.join("projects");
+    tauri::async_runtime::spawn_blocking(move || {
+        studio_library::read_project_cover_data_url(
+            &projects_dir,
+            Path::new(&project_path),
+            &rel_cover,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn virgo_templates_list(state: State<'_, DesktopState>) -> Value {
+    json!({ "templates": studio_library::list_custom_templates(&state.workspace_root) })
+}
+
+#[tauri::command]
+fn virgo_template_save(
+    state: State<'_, DesktopState>,
+    project_path: Option<String>,
+    name: String,
+    genre: String,
+    description: String,
+) -> Result<Value, String> {
+    let (proj, src_dir) = if let Some(pp) = project_path.filter(|s| !s.trim().is_empty()) {
+        let projects_dir = state.workspace_root.join("projects");
+        let dir = confine_path(&projects_dir, Path::new(&pp)).map_err(|e| e.to_string())?;
+        let p = studio_library::load_any_project(&dir)?;
+        (p, dir)
+    } else {
+        let sess = state
+            .session
+            .lock()
+            .map_err(|_| "Session lock poisoned".to_string())?;
+        (sess.working_project().clone(), sess.project_dir().to_path_buf())
+    };
+    studio_library::save_custom_template(
+        &state.workspace_root,
+        &proj,
+        &src_dir,
+        &name,
+        &genre,
+        &description,
+    )
+}
+
+#[tauri::command]
+fn virgo_template_create_project(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+    template_id: String,
+    project_name: String,
+) -> Result<Value, String> {
+    let projects_dir = state.workspace_root.join("projects");
+    let (_proj, dest) = studio_library::create_project_from_template(
+        &state.workspace_root,
+        &projects_dir,
+        &template_id,
+        &project_name,
+    )?;
+
+    let mut params = Map::new();
+    params.insert(
+        "project_path".into(),
+        Value::String(dest.to_string_lossy().to_string()),
+    );
+    let (proj_clone, proj_dir) = {
+        state.self_write.mark_self_write();
+        let mut sess = state
+            .session
+            .lock()
+            .map_err(|_| "Session lock poisoned".to_string())?;
+        sess.execute(
+            CommandRequest {
+                id: "project.load".into(),
+                params,
+                expected_revision: None,
+                request_id: None,
+            },
+            CommandSource::Ui,
+        )
+        .map_err(|e| e.message)?;
+        state.session_entered.store(true, Ordering::Release);
+        emit_state_sync(&app, &sess, "ui", &format!("Created '{}' from template", project_name));
+        (sess.working_project().clone(), sess.project_dir().to_path_buf())
+    };
+    state.graph_scheduler.schedule(proj_clone.clone(), proj_dir, true);
+    let _ = app.emit("virgo:projects-updated", json!({ "action": "create_from_template" }));
+    Ok(json!({ "ok": true, "project": proj_clone }))
+}
+
+#[tauri::command]
+fn virgo_template_delete(state: State<'_, DesktopState>, template_id: String) -> Result<Value, String> {
+    studio_library::delete_custom_template(&state.workspace_root, &template_id)
+}
+
+#[tauri::command]
+fn virgo_presets_list(state: State<'_, DesktopState>) -> Value {
+    json!({ "presets": studio_library::list_track_presets(&state.workspace_root) })
+}
+
+#[tauri::command]
+fn virgo_preset_save(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+    name: String,
+    category: String,
+    description: String,
+    track_ids: Vec<String>,
+) -> Result<Value, String> {
+    let (proj, proj_dir) = {
+        let sess = state
+            .session
+            .lock()
+            .map_err(|_| "Session lock poisoned".to_string())?;
+        (sess.working_project().clone(), sess.project_dir().to_path_buf())
+    };
+    let res = studio_library::save_track_preset(
+        &state.workspace_root,
+        &proj,
+        &proj_dir,
+        &name,
+        &category,
+        &description,
+        &track_ids,
+    )?;
+    let _ = app.emit("virgo:presets-updated", json!({ "action": "save" }));
+    Ok(res)
+}
+
+#[tauri::command]
+fn virgo_preset_apply(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+    preset_id: String,
+) -> Result<Value, String> {
+    let dest_dir = state
+        .session
+        .lock()
+        .map_err(|_| "Session lock poisoned".to_string())?
+        .project_dir()
+        .to_path_buf();
+
+    let (preset_name, new_tracks) =
+        studio_library::materialize_preset_tracks(&state.workspace_root, &preset_id, &dest_dir)?;
+    let added_count = new_tracks.len();
+    let first_id = new_tracks.first().map(|t| t.id.clone());
+    let summary = format!(
+        "Loaded preset '{preset_name}' ({added_count} track{})",
+        if added_count == 1 { "" } else { "s" }
+    );
+    commit_project_mutation(&app, &state, &summary, |proj| {
+        proj.tracks.extend(new_tracks);
+        Ok(())
+    })?;
+    Ok(json!({
+        "ok": true,
+        "name": preset_name,
+        "added_tracks": added_count,
+        "first_track_id": first_id,
+    }))
+}
+
+#[tauri::command]
+fn virgo_preset_delete(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+    preset_id: String,
+) -> Result<Value, String> {
+    let res = studio_library::delete_track_preset(&state.workspace_root, &preset_id)?;
+    let _ = app.emit("virgo:presets-updated", json!({ "action": "delete" }));
+    Ok(res)
+}
+
+#[tauri::command]
+fn virgo_open_vocal_studio_window(app: AppHandle) -> Result<Value, String> {
+    if let Some(existing) = app.get_webview_window("vocal-studio") {
+        let _ = existing.unminimize();
+        let _ = existing.show();
+        let _ = existing.set_focus();
+        return Ok(json!({ "ok": true, "reused": true }));
+    }
+
+    WebviewWindowBuilder::new(
+        &app,
+        "vocal-studio",
+        WebviewUrl::App(PathBuf::from("index.html?window=vocal-studio")),
+    )
+    .title("Virgo Vocal Studio")
+    .inner_size(1260.0, 820.0)
+    .min_inner_size(960.0, 640.0)
+    .decorations(false)
+    .resizable(true)
+    .center()
+    .on_permission_request(|_, kind| match kind {
+        PermissionKind::Midi
+        | PermissionKind::Microphone
+        | PermissionKind::Autoplay
+        | PermissionKind::ClipboardRead => PermissionResponse::Allow,
+        _ => PermissionResponse::Deny,
+    })
+    .build()
+    .map_err(|e| format!("Failed to open Vocal Studio window: {e}"))?;
+
+    Ok(json!({ "ok": true, "reused": false }))
+}
+
+#[tauri::command]
+async fn virgo_vocal_studio_synthesize(
+    state: State<'_, DesktopState>,
+    payload: Value,
+) -> Result<Value, String> {
+    let st = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let bpm = payload
+            .get("bpm")
+            .and_then(Value::as_f64)
+            .unwrap_or(120.0)
+            .clamp(40.0, 240.0);
+        let language = payload
+            .get("language")
+            .and_then(Value::as_str)
+            .unwrap_or("auto")
+            .to_string();
+        let voicebank = payload
+            .get("voicebank")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let backend = payload
+            .get("backend")
+            .and_then(Value::as_str)
+            .unwrap_or("diffsinger_onnx")
+            .to_string();
+        let notes_in = payload
+            .get("notes")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        if notes_in.is_empty() {
+            return Err("Add at least one vocal note on the piano canvas before synthesizing".to_string());
+        }
+
+        let mut events: Vec<SingingNoteEvent> = Vec::with_capacity(notes_in.len());
+        for n in &notes_in {
+            let pitch = n.get("pitch").and_then(Value::as_i64).unwrap_or(64).clamp(36, 96) as i32;
+            let sb = n.get("start_beat").and_then(Value::as_f64).unwrap_or(0.0).max(0.0);
+            let db = n.get("duration_beat").and_then(Value::as_f64).unwrap_or(1.0).max(0.125);
+            let vel = n.get("velocity").and_then(Value::as_i64).unwrap_or(104).clamp(1, 127) as i32;
+            let lyr = n
+                .get("lyric")
+                .and_then(Value::as_str)
+                .unwrap_or("la")
+                .trim()
+                .to_string();
+            let mut ev = SingingNoteEvent::new(pitch, sb, db, if lyr.is_empty() { "la" } else { &lyr });
+            ev.velocity = vel;
+            events.push(ev);
+        }
+
+        let opts = VoiceSynthesisOptions {
+            bpm,
+            vibrato_rate_hz: payload.get("vibrato_rate_hz").and_then(Value::as_f64).unwrap_or(5.4),
+            vibrato_depth_cents: payload.get("vibrato_depth_cents").and_then(Value::as_f64).unwrap_or(20.0),
+            breathiness: payload.get("breathiness").and_then(Value::as_f64).unwrap_or(0.14),
+            formant_shift_st: payload.get("formant_shift_st").and_then(Value::as_f64).unwrap_or(0.0),
+            brightness: payload.get("brightness").and_then(Value::as_f64).unwrap_or(0.68),
+            voicebank_name: voicebank,
+            backend,
+            language,
+            ..VoiceSynthesisOptions::default()
+        };
+
+        let rendered = st
+            .vocals_engine
+            .synthesize_singing(&events, &opts, 44_100)
+            .map_err(|e| e.to_string())?;
+
+        let drafts_dir = st.workspace_root.join("assets").join("vocal_studio").join("drafts");
+        fs::create_dir_all(&drafts_dir).map_err(|e| e.to_string())?;
+        let draft_id = new_id("vocdraft");
+        let wav_name = format!("{draft_id}.wav");
+        let wav_path = drafts_dir.join(&wav_name);
+        write_stereo_wav_f32(&wav_path, &rendered.samples, rendered.sample_rate)
+            .map_err(|e| e.to_string())?;
+
+        let mut left = Vec::with_capacity(rendered.frame_count);
+        let mut right = Vec::with_capacity(rendered.frame_count);
+        for &[l, r] in rendered.samples.as_chunks::<2>().0 {
+            left.push(l);
+            right.push(r);
+        }
+        let peaks: Vec<f64> = compute_waveform_peaks(&left, &right, 160)
+            .into_iter()
+            .map(f64::from)
+            .collect();
+        let dur_beats = (rendered.duration_secs() * bpm / 60.0).max(0.5);
+
+        Ok(json!({
+            "ok": true,
+            "audio_path": format!("assets/vocal_studio/drafts/{wav_name}"),
+            "duration_beats": dur_beats,
+            "duration_secs": rendered.duration_secs(),
+            "sample_rate": rendered.sample_rate,
+            "peaks": peaks,
+            "active_provider": rendered.active_provider,
+            "voicebank_used": rendered.voicebank_used,
+            "language_used": rendered.language_used,
+            "backend_used": rendered.backend_used,
+            "cache_hits": rendered.cache_hits,
+        }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn virgo_vocal_studio_send(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+    payload: Value,
+) -> Result<Value, String> {
+    let st = state.inner().clone();
+    let app_clone = app.clone();
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        let src_audio_rel = payload
+            .get("audio_path")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "Synthesize or record a vocal phrase first".to_string())?;
+        let src_wav = confine_path(&st.workspace_root, Path::new(src_audio_rel))
+            .map_err(|e| e.to_string())?;
+        if !src_wav.is_file() {
+            return Err(format!("Vocal audio file not found: {src_audio_rel}"));
+        }
+
+        let clip_name = payload
+            .get("clip_name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Vocal Studio Lead")
+            .to_string();
+        let lyrics = payload
+            .get("lyrics")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let voicebank = payload
+            .get("voicebank")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .map(ToString::to_string);
+        let bpm = payload.get("bpm").and_then(Value::as_f64).unwrap_or(120.0).clamp(40.0, 240.0);
+        let key = payload.get("key").and_then(Value::as_str).unwrap_or("C").to_string();
+        let scale = payload.get("scale").and_then(Value::as_str).unwrap_or("minor").to_string();
+        let create_new_name = payload
+            .get("create_new_project_name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let target_project_path = payload
+            .get("target_project_path")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+
+        // 1. Switch or create destination session if requested
+        if let Some(new_proj_name) = create_new_name {
+            let mut params = Map::new();
+            params.insert("name".into(), Value::String(new_proj_name));
+            params.insert("genre".into(), Value::String("Vocal Session".into()));
+            params.insert("bpm".into(), Value::from(bpm));
+            params.insert("key".into(), Value::String(key));
+            params.insert("scale".into(), Value::String(scale));
+            params.insert("with_starter_tracks".into(), Value::Bool(false));
+            let mut sess = st.session.lock().map_err(|_| "Session lock poisoned".to_string())?;
+            st.self_write.mark_self_write();
+            sess.execute(
+                CommandRequest {
+                    id: "project.create".into(),
+                    params,
+                    expected_revision: None,
+                    request_id: None,
+                },
+                CommandSource::Ui,
+            )
+            .map_err(|e| e.message)?;
+        } else if let Some(tp) = target_project_path {
+            let mut params = Map::new();
+            params.insert("project_path".into(), Value::String(tp));
+            let mut sess = st.session.lock().map_err(|_| "Session lock poisoned".to_string())?;
+            st.self_write.mark_self_write();
+            sess.execute(
+                CommandRequest {
+                    id: "project.load".into(),
+                    params,
+                    expected_revision: None,
+                    request_id: None,
+                },
+                CommandSource::Ui,
+            )
+            .map_err(|e| e.message)?;
+        }
+
+        let (proj_dir, target_bpm) = {
+            let sess = st.session.lock().map_err(|_| "Session lock poisoned".to_string())?;
+            (
+                sess.project_dir().to_path_buf(),
+                sess.working_project().transport.bpm.clamp(20.0, 300.0),
+            )
+        };
+
+        // 2. Copy synthesized WAV into destination project's assets/audio/
+        let clip_id = new_id("clip");
+        let audio_dir = proj_dir.join("assets").join("audio");
+        fs::create_dir_all(&audio_dir).map_err(|e| e.to_string())?;
+        let wav_name = format!("{clip_id}_raw.wav");
+        let dest_wav = audio_dir.join(&wav_name);
+        fs::copy(&src_wav, &dest_wav).map_err(|e| format!("Failed copying vocal WAV: {e}"))?;
+
+        let dec = decode_audio_file(&dest_wav).map_err(|e| e.to_string())?;
+        let dur_beats = (dec.duration_sec() * target_bpm / 60.0).max(0.5);
+        let peaks: Vec<f64> = compute_waveform_peaks(&dec.left, &dec.right, 160)
+            .into_iter()
+            .map(f64::from)
+            .collect();
+
+        let clip_notes: Vec<MidiNote> = payload
+            .get("notes")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .map(|n| MidiNote {
+                        id: new_id("note"),
+                        pitch: n.get("pitch").and_then(Value::as_i64).unwrap_or(64).clamp(36, 96) as i32,
+                        start_beat: n.get("start_beat").and_then(Value::as_f64).unwrap_or(0.0).max(0.0),
+                        duration_beat: n.get("duration_beat").and_then(Value::as_f64).unwrap_or(1.0).max(0.125),
+                        velocity: n.get("velocity").and_then(Value::as_i64).unwrap_or(104).clamp(1, 127) as i32,
+                        lyric: n.get("lyric").and_then(Value::as_str).map(ToString::to_string),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let clip = Clip {
+            id: clip_id.clone(),
+            name: clip_name.clone(),
+            clip_type: "audio".to_string(),
+            start_beat: payload.get("start_beat").and_then(Value::as_f64).unwrap_or(0.0).max(0.0),
+            duration_beats: dur_beats,
+            notes: clip_notes,
+            raw_audio_path: Some(format!("assets/audio/{wav_name}")),
+            use_processed: false,
+            waveform_peaks: peaks,
+            vocaloid_lyrics: if lyrics.trim().is_empty() { None } else { Some(lyrics) },
+            vocaloid_backend: "diffsinger_onnx".to_string(),
+            voicebank,
+            ..Clip::default()
+        };
+
+        let mut new_track = Track {
+            id: new_id("trk"),
+            name: clip_name.clone(),
+            track_type: "audio".to_string(),
+            bus: "vocals".to_string(),
+            color: "#ec4899".to_string(),
+            clips: vec![clip],
+            ..Track::default()
+        };
+        new_track.instrument.engine = "audio".to_string();
+        new_track.instrument.preset_name = "Vocal Studio".to_string();
+        let new_track_id = new_track.id.clone();
+
+        let summary = format!("Sent '{}' from Vocal Studio to Pro Studio", clip_name);
+        commit_project_mutation(&app_clone, &st, &summary, |proj| {
+            proj.tracks.push(new_track);
+            Ok(())
+        })?;
+        st.session_entered.store(true, Ordering::Release);
+
+        let proj_name = st
+            .session
+            .lock()
+            .map(|s| s.working_project().name.clone())
+            .unwrap_or_default();
+
+        let _ = app_clone.emit(
+            "virgo:focus-pro-studio",
+            json!({
+                "track_id": new_track_id,
+                "clip_id": clip_id,
+                "project_name": proj_name,
+            }),
+        );
+        let _ = app_clone.emit("virgo:projects-updated", json!({ "action": "vocal_send" }));
+
+        Ok(json!({
+            "ok": true,
+            "project_name": proj_name,
+            "track_id": new_track_id,
+            "clip_id": clip_id,
+        }))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    // Bring main Virgo Studio window to the front seamlessly
+    if let Some(main_win) = app.get_webview_window("main") {
+        let _ = main_win.unminimize();
+        let _ = main_win.show();
+        let _ = main_win.set_focus();
+    }
+    Ok(res)
+}
+
+#[tauri::command]
+async fn virgo_vocal_studio_save_to_library(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+    audio_path: String,
+    name: String,
+    category: Option<String>,
+) -> Result<Value, String> {
+    let ws = state.workspace_root.clone();
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let src = confine_path(&ws, Path::new(&audio_path)).map_err(|e| e.to_string())?;
+        if !src.is_file() {
+            return Err("Vocal audio file not found".to_string());
+        }
+        let bytes = fs::read(&src).map_err(|e| e.to_string())?;
+        let safe = name
+            .trim()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == ' ' { c } else { '_' })
+            .collect::<String>()
+            .trim()
+            .to_string();
+        let filename = format!("{}.wav", if safe.is_empty() { "Vocal_Phrase" } else { &safe });
+        let cat = category
+            .filter(|c| !c.trim().is_empty())
+            .unwrap_or_else(|| "Vocals".to_string());
+        let res = assets::import_sfx_bytes(&ws, &filename, &cat, &bytes)?;
+        let _ = app_clone.emit("virgo:library-updated", json!({ "category": cat }));
+        Ok(res)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -3139,111 +3864,6 @@ fn virgo_dsp_bridge_sync(
             }))
         }
 
-        "elevenlabs_voices" => {
-            let key = read_elevenlabs_key()
-                .ok_or_else(|| "ElevenLabs API key not configured".to_string())?;
-            let voices = list_elevenlabs_voices(&key).map_err(|e| e.to_string())?;
-            Ok(json!({ "ok": true, "voices": voices }))
-        }
-
-        "elevenlabs_tts" => {
-            let key = read_elevenlabs_key()
-                .ok_or_else(|| "ElevenLabs API key not configured".to_string())?;
-            let text = payload
-                .get("text")
-                .and_then(Value::as_str)
-                .ok_or_else(|| "Missing text".to_string())?
-                .to_string();
-            let voice_id = payload
-                .get("voice_id")
-                .and_then(Value::as_str)
-                .ok_or_else(|| "Missing voice_id".to_string())?
-                .to_string();
-            let start_beat = payload
-                .get("start_beat")
-                .and_then(Value::as_f64)
-                .unwrap_or(0.0);
-
-            let tid = if let Some(t) = payload.get("track_id").and_then(Value::as_str) {
-                t.to_string()
-            } else if let Some(existing) = proj.tracks.iter().find(|t| t.track_type == "audio") {
-                existing.id.clone()
-            } else {
-                let mut vox = Track {
-                    id: new_id("trk"),
-                    name: "AI Vocals".to_string(),
-                    track_type: "audio".to_string(),
-                    bus: "vocals".to_string(),
-                    color: "#ec4899".to_string(),
-                    ..Track::default()
-                };
-                vox.instrument.engine = "audio".to_string();
-                let id = vox.id.clone();
-                proj.tracks.push(vox);
-                id
-            };
-
-            let clip_id = new_id("clip");
-            let wav_name = format!("{clip_id}_raw.wav");
-            let wav_path = proj_dir.join("assets").join("audio").join(&wav_name);
-            let req = ElevenLabsTtsRequest {
-                text: text.clone(),
-                voice_id,
-                model_id: payload
-                    .get("model_id")
-                    .and_then(Value::as_str)
-                    .unwrap_or("eleven_v3")
-                    .to_string(),
-                stability: payload
-                    .get("stability")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(0.5) as f32,
-                similarity_boost: payload
-                    .get("similarity_boost")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(0.75) as f32,
-                style: payload.get("style").and_then(Value::as_f64).unwrap_or(0.15) as f32,
-                speed: payload.get("speed").and_then(Value::as_f64).unwrap_or(1.0) as f32,
-                target_sample_rate: 44_100,
-            };
-            let dec = synthesize_elevenlabs_tts(&key, &req, &wav_path).map_err(|e| e.to_string())?;
-            let bpm = proj.transport.bpm.clamp(20.0, 300.0);
-            let dur_beats = (dec.duration_sec() * bpm / 60.0).max(0.25);
-            let peaks: Vec<f64> = compute_waveform_peaks(&dec.left, &dec.right, 160)
-                .into_iter()
-                .map(f64::from)
-                .collect();
-            let clip_name = payload
-                .get("clip_name")
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty())
-                .map(ToString::to_string)
-                .unwrap_or_else(|| format!("TTS: {}", text.trim().chars().take(26).collect::<String>()));
-
-            let clip = Clip {
-                id: clip_id,
-                name: clip_name,
-                clip_type: "audio".to_string(),
-                start_beat,
-                duration_beats: dur_beats,
-                raw_audio_path: Some(format!("assets/audio/{wav_name}")),
-                use_processed: false,
-                waveform_peaks: peaks,
-                ..Clip::default()
-            };
-            if let Some(trk) = proj.tracks.iter_mut().find(|t| t.id == tid) {
-                trk.clips.push(clip.clone());
-            }
-            let summary = format!("Generated ElevenLabs TTS '{}'", clip.name);
-            commit_project_replace(&app, state, proj, &summary)?;
-            Ok(json!({
-                "ok": true,
-                "track_id": tid,
-                "clip": clip,
-                "summary": summary
-            }))
-        }
-
         other => Err(format!("Unknown pure-Rust DSP action: '{other}'")),
     }
 }
@@ -4257,8 +4877,15 @@ fn main() {
     let track_id_order = Arc::new(Mutex::new(Vec::new()));
     let active_recording = Arc::new(Mutex::new(None));
     let ai_producer_branch = Arc::new(Mutex::new(None));
+    // Auto-purge trashed sessions older than 30 days on startup
+    let purged = studio_library::purge_expired_trash(&workspace_root.join("projects"));
+    if purged > 0 {
+        logger.info("trash.purge", format!("Auto-purged {purged} expired session(s) (>30 days old) from Trash."));
+    }
+
     let approved_mcp_clients = Arc::new(Mutex::new(HashSet::new()));
     let pending_mcp_clients = Arc::new(Mutex::new(HashSet::new()));
+    let session_entered = Arc::new(AtomicBool::new(false));
 
     // Queue initial audio graph compilation asynchronously so the desktop window opens immediately!
     if let Ok(sess) = session.lock() {
@@ -4287,6 +4914,7 @@ fn main() {
         ai_producer_branch: Arc::clone(&ai_producer_branch),
         approved_mcp_clients: Arc::clone(&approved_mcp_clients),
         pending_mcp_clients: Arc::clone(&pending_mcp_clients),
+        session_entered: Arc::clone(&session_entered),
     };
 
     let bg_state = state.clone();
@@ -4371,8 +4999,29 @@ fn main() {
             virgo_import_soundfont,
             virgo_import_drum_kit,
             virgo_import_voicebank,
-            virgo_secrets_status,
-            virgo_secrets_set_elevenlabs,
+            virgo_set_session_entered,
+            virgo_get_session_entered,
+            virgo_project_trash,
+            virgo_project_trash_list,
+            virgo_project_restore,
+            virgo_project_delete_permanent,
+            virgo_project_empty_trash,
+            virgo_project_duplicate,
+            virgo_project_update_meta,
+            virgo_project_set_cover_art,
+            virgo_project_read_cover,
+            virgo_templates_list,
+            virgo_template_save,
+            virgo_template_create_project,
+            virgo_template_delete,
+            virgo_presets_list,
+            virgo_preset_save,
+            virgo_preset_apply,
+            virgo_preset_delete,
+            virgo_open_vocal_studio_window,
+            virgo_vocal_studio_synthesize,
+            virgo_vocal_studio_send,
+            virgo_vocal_studio_save_to_library,
             virgo_mcp_consent_state,
             virgo_mcp_respond_consent,
             virgo_open_folder,

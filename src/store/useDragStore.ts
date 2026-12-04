@@ -2,6 +2,7 @@ import { create } from 'zustand';
 
 export type StudioPanelId =
   | 'instruments'
+  | 'presets'
   | 'sfx'
   | 'plugins'
   | 'vault'
@@ -20,6 +21,7 @@ export type StudioDragPayload =
   | { kind: 'sf2_instrument'; sf2Path: string; bank: number; program: number; name: string }
   | { kind: 'drum_kit'; kitId: string; name: string }
   | { kind: 'sfx_sample'; path: string; name: string; category?: string }
+  | { kind: 'track_preset'; presetId: string; name: string; tracksCount: number }
   | { kind: 'plugin'; format: string; path: string; pluginId: string; name: string; vendor: string }
   | { kind: 'track'; trackId: string; trackName: string; color: string; index: number }
   | { kind: 'clip'; trackId: string; clipId: string; clipName: string; count: number; color: string; clipType: string }

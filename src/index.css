@@ -320,8 +320,10 @@ input[type='range'].studio-fader:active::-webkit-slider-thumb {
 }
 
 /* ============================================================================
-   Tactile Studio Controls & Surfaces
+   Tactile Studio Controls & Surfaces (Layered in @layer components so Tailwind
+   utility classes like pl-8 / px-3 on search inputs ALWAYS win!)
    ============================================================================ */
+@layer components {
 .studio-btn {
   padding: 0.25rem 0.625rem;
   border-radius: 0.375rem;
@@ -457,6 +459,7 @@ input[type='range'].studio-fader:active::-webkit-slider-thumb {
   outline: none;
   border-color: var(--v-primary-green);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--v-primary-green) 24%, transparent);
+}
 }
 
 .virgo-titlebar {

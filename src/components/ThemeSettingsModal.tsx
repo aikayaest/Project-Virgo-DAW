@@ -1178,12 +1178,12 @@ export const ThemeSettingsModal: React.FC = () => {
                   <label className="flex items-center justify-between gap-2 cursor-pointer">
                     <div>
                       <div className="text-[var(--v-text)] font-medium">
-                        {isTr ? 'Açılışta Proje Merkezini (Hub) Göster' : 'Open Project Hub on Launch'}
+                        {isTr ? 'Açılışta Ana Sayfayı (Home) Göster' : 'Open Home on Launch'}
                       </div>
                       <div className="text-[10px] text-[var(--v-muted)]">
                         {isTr
-                          ? 'Virgo Studio açıldığında doğrudan proje galerisi ve şablonlarla başla.'
-                          : 'Start on the dedicated Project Hub Home screen when launching Virgo Studio.'}
+                          ? 'Virgo Studio açıldığında doğrudan Ana Sayfa proje galerisi ve şablonlarla başla.'
+                          : 'Start on the dedicated Home screen when launching Virgo Studio.'}
                       </div>
                     </div>
                     <input

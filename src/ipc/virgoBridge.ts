@@ -324,12 +324,131 @@ export const virgoBridge = {
     return invoke('virgo_import_voicebank', { filename: file.name, name: name ?? null, bytes });
   },
 
-  async secretsStatus(): Promise<{ configured: boolean; key_preview: string; secrets_path: string }> {
-    return invoke('virgo_secrets_status');
+  // Session Management (Trashcan / Cover Art / Duplicate / Metadata), Custom Templates, Track Presets & Floating Vocal Studio
+  async setSessionEntered(entered: boolean): Promise<boolean> {
+    if (!isTauriRuntime()) return entered;
+    return invoke<boolean>('virgo_set_session_entered', { entered });
   },
 
-  async secretsSetElevenLabs(apiKey: string | null): Promise<{ configured: boolean; key_preview: string; secrets_path: string }> {
-    return invoke('virgo_secrets_set_elevenlabs', { apiKey });
+  async getSessionEntered(): Promise<{ entered: boolean; active_name: string; active_path: string }> {
+    if (!isTauriRuntime()) return { entered: false, active_name: '', active_path: '' };
+    return invoke('virgo_get_session_entered');
+  },
+
+  async projectTrash(projectPath: string): Promise<{ ok: boolean; name: string; trash_path: string; expires_at_epoch: number }> {
+    return invoke('virgo_project_trash', { projectPath });
+  },
+
+  async projectTrashList(): Promise<{ items: any[] }> {
+    return invoke('virgo_project_trash_list');
+  },
+
+  async projectRestore(trashPath: string): Promise<{ ok: boolean; name: string; file_path: string }> {
+    return invoke('virgo_project_restore', { trashPath });
+  },
+
+  async projectDeletePermanent(trashPath: string): Promise<{ ok: boolean }> {
+    return invoke('virgo_project_delete_permanent', { trashPath });
+  },
+
+  async projectEmptyTrash(): Promise<{ ok: boolean; deleted: number }> {
+    return invoke('virgo_project_empty_trash');
+  },
+
+  async projectDuplicate(projectPath: string, newName?: string | null): Promise<{ ok: boolean; id: string; name: string; file_path: string }> {
+    return invoke('virgo_project_duplicate', { projectPath, newName: newName ?? null });
+  },
+
+  async projectUpdateMeta(
+    projectPath: string,
+    patch: { name?: string; genre?: string; bpm?: number; key?: string; scale?: string; notes?: string }
+  ): Promise<any> {
+    return invoke('virgo_project_update_meta', { projectPath, patch });
+  },
+
+  async projectSetCoverArt(projectPath: string, file: File): Promise<{ ok: boolean; cover_art_path: string }> {
+    const bytes = await fileToByteArray(file);
+    return invoke('virgo_project_set_cover_art', { projectPath, filename: file.name, bytes });
+  },
+
+  async projectReadCover(projectPath: string, relCover: string): Promise<string> {
+    return invoke<string>('virgo_project_read_cover', { projectPath, relCover });
+  },
+
+  async templatesList(): Promise<{ templates: any[] }> {
+    return invoke('virgo_templates_list');
+  },
+
+  async templateSave(payload: {
+    projectPath?: string | null;
+    name: string;
+    genre: string;
+    description: string;
+  }): Promise<any> {
+    return invoke('virgo_template_save', {
+      projectPath: payload.projectPath ?? null,
+      name: payload.name,
+      genre: payload.genre,
+      description: payload.description,
+    });
+  },
+
+  async templateCreateProject(templateId: string, projectName: string): Promise<{ ok: boolean; project: ProjectState }> {
+    return invoke('virgo_template_create_project', { templateId, projectName });
+  },
+
+  async templateDelete(templateId: string): Promise<{ ok: boolean }> {
+    return invoke('virgo_template_delete', { templateId });
+  },
+
+  async presetsList(): Promise<{ presets: any[] }> {
+    return invoke('virgo_presets_list');
+  },
+
+  async presetSave(payload: {
+    name: string;
+    category: string;
+    description: string;
+    trackIds: string[];
+  }): Promise<{ ok: boolean; id: string; name: string; tracks_count: number }> {
+    return invoke('virgo_preset_save', {
+      name: payload.name,
+      category: payload.category,
+      description: payload.description,
+      trackIds: payload.trackIds,
+    });
+  },
+
+  async presetApply(presetId: string): Promise<{ ok: boolean; name: string; added_tracks: number; first_track_id?: string }> {
+    return invoke('virgo_preset_apply', { presetId });
+  },
+
+  async presetDelete(presetId: string): Promise<{ ok: boolean }> {
+    return invoke('virgo_preset_delete', { presetId });
+  },
+
+  async openVocalStudioWindow(): Promise<{ ok: boolean; reused: boolean }> {
+    if (!isTauriRuntime()) {
+      window.open(`${window.location.pathname}?window=vocal-studio`, '_blank', 'width=1240,height=800');
+      return { ok: true, reused: false };
+    }
+    return invoke('virgo_open_vocal_studio_window');
+  },
+
+  async vocalStudioSynthesize(payload: Record<string, any>): Promise<any> {
+    return invoke('virgo_vocal_studio_synthesize', { payload });
+  },
+
+  async vocalStudioSend(payload: Record<string, any>): Promise<any> {
+    return invoke('virgo_vocal_studio_send', { payload });
+  },
+
+  async vocalStudioSaveToLibrary(audioPath: string, name: string, category?: string): Promise<any> {
+    return invoke('virgo_vocal_studio_save_to_library', {
+      audioPath,
+      name,
+      category: category ?? 'Vocals',
+    });
   },
 
   async mcpConsentState(): Promise<{ pipe_id: string; approved: string[]; pending: string[] }> {
@@ -685,6 +804,70 @@ export const virgoBridge = {
     let disposed = false;
     let unlisten: UnlistenFn | null = null;
     void listen<{ dirty: boolean; autosave_enabled: boolean }>('virgo:autosave-status', (ev) => {
+      if (!disposed) cb(ev.payload);
+    }).then((fn) => {
+      if (disposed) fn();
+      else unlisten = fn;
+    });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  },
+
+  onFocusProStudio(cb: (evt: { track_id?: string; clip_id?: string; project_name?: string }) => void): () => void {
+    if (!isTauriRuntime()) return () => {};
+    let disposed = false;
+    let unlisten: UnlistenFn | null = null;
+    void listen<{ track_id?: string; clip_id?: string; project_name?: string }>('virgo:focus-pro-studio', (ev) => {
+      if (!disposed) cb(ev.payload);
+    }).then((fn) => {
+      if (disposed) fn();
+      else unlisten = fn;
+    });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  },
+
+  onProjectsUpdated(cb: (evt: { action?: string }) => void): () => void {
+    if (!isTauriRuntime()) return () => {};
+    let disposed = false;
+    let unlisten: UnlistenFn | null = null;
+    void listen<{ action?: string }>('virgo:projects-updated', (ev) => {
+      if (!disposed) cb(ev.payload);
+    }).then((fn) => {
+      if (disposed) fn();
+      else unlisten = fn;
+    });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  },
+
+  onPresetsUpdated(cb: (evt: { action?: string }) => void): () => void {
+    if (!isTauriRuntime()) return () => {};
+    let disposed = false;
+    let unlisten: UnlistenFn | null = null;
+    void listen<{ action?: string }>('virgo:presets-updated', (ev) => {
+      if (!disposed) cb(ev.payload);
+    }).then((fn) => {
+      if (disposed) fn();
+      else unlisten = fn;
+    });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  },
+
+  onLibraryUpdated(cb: (evt: { category?: string }) => void): () => void {
+    if (!isTauriRuntime()) return () => {};
+    let disposed = false;
+    let unlisten: UnlistenFn | null = null;
+    void listen<{ category?: string }>('virgo:library-updated', (ev) => {
       if (!disposed) cb(ev.payload);
     }).then((fn) => {
       if (disposed) fn();

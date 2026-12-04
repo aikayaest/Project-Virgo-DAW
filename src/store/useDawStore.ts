@@ -156,7 +156,7 @@ interface DawStore {
   toggleTrackFreeze: (trackId: string) => Promise<void>;
   setTempoMap: (tempoMap: Array<{ beat: number; bpm: number; curve: 'step' | 'ramp' }>) => Promise<void>;
 
-  // Vocals, Audio Upload, Vocaloid, Bounce, SFX, ElevenLabs
+  // Vocals, Audio Upload, Vocaloid, Bounce, SFX
   uploadAudioFile: (trackId: string, file: File | Blob, clipName: string, startBeat?: number) => Promise<Clip | null>;
   importExternalAudioFile: (file: File, targetTrackId?: string | null, startBeat?: number) => Promise<Clip | null>;
   processVocalClip: (trackId: string, clipId: string, payload: Record<string, any>) => Promise<Clip | null>;
@@ -168,10 +168,6 @@ interface DawStore {
   fetchSfxLibrary: () => Promise<void>;
   uploadSfxFile: (file: File, category: string) => Promise<SfxItem | null>;
   addSfxToTimeline: (sfxPath: string, startBeat?: number, trackId?: string | null, clipName?: string) => Promise<Clip | null>;
-  getElevenLabsStatus: () => Promise<{ configured: boolean; key_preview: string; secrets_path: string }>;
-  saveElevenLabsKey: (apiKey: string | null, testConnection?: boolean) => Promise<any>;
-  fetchElevenLabsVoices: () => Promise<any[]>;
-  generateElevenLabsTts: (payload: Record<string, any>) => Promise<Clip | null>;
 
   // Render, Mix Analysis & Export
   runMixAnalysis: () => Promise<MixAnalysis | null>;
@@ -1555,42 +1551,6 @@ export const useDawStore = create<DawStore>((set, get) => ({
       return clip;
     } catch (err: any) {
       get().notify(`SFX add failed: ${err?.message || err}`, 'error');
-      return null;
-    } finally {
-      set({ busyLabel: null });
-    }
-  },
-
-  getElevenLabsStatus: async () => virgoBridge.secretsStatus(),
-
-  saveElevenLabsKey: async (apiKey, testConnection = false) => {
-    const status = await virgoBridge.secretsSetElevenLabs(apiKey);
-    let voices: any[] = [];
-    if (testConnection && status.configured) {
-      voices = await get().fetchElevenLabsVoices();
-    }
-    return { ...status, voices };
-  },
-
-  fetchElevenLabsVoices: async () => {
-    const res = await virgoBridge.dspBridge('elevenlabs_voices');
-    return res.voices || [];
-  },
-
-  generateElevenLabsTts: async (payload) => {
-    set({ busyLabel: 'Generating ElevenLabs voice...' });
-    try {
-      const res = await virgoBridge.dspBridge('elevenlabs_tts', payload);
-      if (res.clip?.raw_audio_path && !virgoBridge.isDesktop()) {
-        await audioEngine.loadAudioBuffer(res.clip.raw_audio_path, true);
-      }
-      if (res.clip) {
-        set({ selectedTrackId: res.track_id, selectedClipId: res.clip.id, showInspector: true, inspectorTab: 'basic' });
-        get().notify(`Generated ElevenLabs clip '${res.clip.name}'`, 'ui');
-      }
-      return res.clip || null;
-    } catch (err: any) {
-      get().notify(`ElevenLabs error: ${err?.message || err}`, 'error');
       return null;
     } finally {
       set({ busyLabel: null });

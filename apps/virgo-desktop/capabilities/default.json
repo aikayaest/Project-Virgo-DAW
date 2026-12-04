@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "identifier": "default",
-  "description": "Minimal locked-down permissions for Virgo Studio main window",
-  "windows": ["main"],
+  "description": "Minimal locked-down permissions for Virgo Studio main & Vocal Studio windows",
+  "windows": ["main", "vocal-studio"],
   "permissions": [
     "core:default",
     "core:event:default",

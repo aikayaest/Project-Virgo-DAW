@@ -73,6 +73,8 @@ export function startAssetPointerDrag(
       hint =
         opts.payload.kind === 'sfx_sample'
           ? `Drop on "${target.trackName}" @ beat ${target.beat}`
+          : opts.payload.kind === 'track_preset'
+          ? `Add ${opts.payload.tracksCount} preset track(s) to session`
           : opts.payload.kind === 'plugin'
           ? `Insert plugin on "${target.trackName}"`
           : `Load onto "${target.trackName}"`;
@@ -81,6 +83,8 @@ export function startAssetPointerDrag(
       hint =
         opts.payload.kind === 'sfx_sample'
           ? `Place SFX at beat ${target.beat}`
+          : opts.payload.kind === 'track_preset'
+          ? `Add ${opts.payload.tracksCount} preset track(s) to session`
           : 'Create new track on timeline';
     }
 
@@ -111,6 +115,17 @@ export function startAssetPointerDrag(
 
     if (p.kind === 'sfx_sample') {
       void daw.addSfxToTimeline(p.path, target.beat, target.kind === 'track' ? target.trackId : null, p.name);
+      return;
+    }
+
+    if (p.kind === 'track_preset' && virgoBridge.isDesktop()) {
+      void virgoBridge
+        .presetApply(p.presetId)
+        .then((res) => {
+          if (res.first_track_id) daw.selectTrack(res.first_track_id);
+          daw.notify(`Added preset "${res.name}" (${res.added_tracks} track${res.added_tracks === 1 ? '' : 's'})`, 'ui');
+        })
+        .catch((err) => daw.notify(`Preset load failed: ${err?.message || err}`, 'error'));
       return;
     }
 
@@ -360,6 +375,10 @@ export const SfxSamplesBrowserPanel: React.FC = () => {
 
   useEffect(() => {
     if (!sfxLibrary) void fetchSfxLibrary();
+    const unsub = virgoBridge.onLibraryUpdated(() => {
+      void fetchSfxLibrary();
+    });
+    return () => unsub();
   }, [sfxLibrary, fetchSfxLibrary]);
 
   const sfxItems = useMemo(() => {

@@ -5,6 +5,7 @@ import {
   ArrowLeft,
   ArrowRightToLine,
   AudioLines,
+  BookmarkPlus,
   Box,
   ChevronDown,
   ChevronUp,
@@ -3026,6 +3027,20 @@ export const ArrangementView: React.FC = () => {
                             </button>
                           );
                         })()}
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            useWorkspaceStore.getState().openPanel('presets');
+                            window.dispatchEvent(
+                              new CustomEvent('virgo-save-track-preset', { detail: { trackIds: [track.id] } })
+                            );
+                          }}
+                          className="p-1 rounded text-slate-500 hover:text-emerald-300 hover:bg-emerald-500/10 transition-colors"
+                          data-vtip-title="Save Track as Preset"
+                          data-vtip-desc="Save this full track (instrument, FX, MIDI & clips) to your Preset Library."
+                        >
+                          <BookmarkPlus className="w-3 h-3" />
+                        </button>
                         <button
                           onClick={(e) => {
                             e.stopPropagation();

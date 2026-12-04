@@ -76,6 +76,10 @@ export default function App() {
 
   useEffect(() => {
     void init();
+    if (virgoBridge.isDesktop()) {
+      const entered = !useWorkspaceStore.getState().showProjectHub;
+      void virgoBridge.setSessionEntered(entered).catch(() => {});
+    }
     try {
       const savedZoom = Number(localStorage.getItem('virgo_ui_zoom') || '1');
       if (Number.isFinite(savedZoom) && savedZoom >= 0.8 && savedZoom <= 1.35 && savedZoom !== 1) {
@@ -99,6 +103,23 @@ export default function App() {
     };
     window.addEventListener('contextmenu', onContextMenu);
     return () => window.removeEventListener('contextmenu', onContextMenu);
+  }, []);
+
+  // React immediately when the separate Vocal Studio floating OS window sends a vocal to Pro Studio!
+  useEffect(() => {
+    const unsub = virgoBridge.onFocusProStudio((evt) => {
+      const ws = useWorkspaceStore.getState();
+      const daw = useDawStore.getState();
+      ws.setShowProjectHub(false);
+      daw.setUiMode('pro');
+      if (evt.track_id) {
+        daw.selectTrack(evt.track_id, evt.clip_id || null);
+      }
+      if (evt.project_name) {
+        daw.notify(`Received vocal from Vocal Studio in '${evt.project_name}'`, 'ui');
+      }
+    });
+    return () => unsub();
   }, []);
 
   // Global Customizable DAW Keyboard Shortcuts (cleanly guarded when ANY modal or text input is focused)

@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  BookmarkPlus,
   Brain,
   Grid3X3,
   Library,
@@ -18,6 +19,7 @@ import {
   SfxSamplesBrowserPanel,
   VaultBrowserPanel,
 } from './StudioBrowserPanels';
+import { PresetLibraryPanel } from './PresetLibraryPanel';
 import { ClipPropertiesInspector } from './ClipPropertiesInspector';
 import { AiProducerPanel } from './AiProducerPanel';
 import { PianoRoll } from './PianoRoll';
@@ -49,6 +51,15 @@ export const STUDIO_PANEL_META: Record<StudioPanelId, StudioPanelMeta> = {
     shortcut: 'Alt+B',
     guideTopic: 'synths-and-soundfonts',
     icon: Library,
+  },
+  presets: {
+    id: 'presets',
+    title: 'Presets Library',
+    shortLabel: 'Presets',
+    desc: 'Save single or multi-track presets (instruments, FX, MIDI & clips) and drag them into any session.',
+    accent: '#34d399',
+    defaultZone: 'left',
+    icon: BookmarkPlus,
   },
   sfx: {
     id: 'sfx',
@@ -154,6 +165,8 @@ export const StudioPanelContent: React.FC<{ panelId: StudioPanelId }> = React.me
   switch (panelId) {
     case 'instruments':
       return <InstrumentsBrowserPanel />;
+    case 'presets':
+      return <PresetLibraryPanel />;
     case 'sfx':
       return <SfxSamplesBrowserPanel />;
     case 'plugins':

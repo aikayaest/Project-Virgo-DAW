@@ -2188,16 +2188,33 @@ impl Session {
     }
 
     pub fn list_saved_projects(&self) -> Vec<Value> {
-        let mut out = Vec::new();
         let Ok(entries) = fs::read_dir(&self.projects_dir) else {
-            return out;
+            return Vec::new();
         };
         let mut dirs: Vec<PathBuf> = entries
             .flatten()
             .map(|e| e.path())
-            .filter(|p| p.is_dir() && p.join("project.json").is_file())
+            .filter(|p| {
+                let is_hidden = p
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|s| s.starts_with('.'));
+                !is_hidden && p.is_dir() && p.join("project.json").is_file()
+            })
             .collect();
         dirs.sort();
+
+        // Collect all valid project entries and deduplicate legacy `<slug>` vs migrated `<slug>.virgo`
+        // AND any folders sharing the exact same `project.id` (preferring split v2 `.virgo` + newest updated_at).
+        struct RawProj {
+            dedupe_key: String,
+            is_split: bool,
+            is_virgo_ext: bool,
+            updated_at: String,
+            val: Value,
+        }
+        let mut by_key: std::collections::HashMap<String, RawProj> = std::collections::HashMap::new();
+
         for dir in dirs {
             let pjson = dir.join("project.json");
             let Ok(raw) = fs::read_to_string(&pjson) else {
@@ -2207,19 +2224,78 @@ impl Session {
             let Ok(v) = serde_json::from_str::<Value>(clean) else {
                 continue;
             };
-            out.push(json!({
+            let id = v.get("id").and_then(Value::as_str).unwrap_or("").trim().to_string();
+            let folder_name = dir
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_lowercase();
+            let base_slug = folder_name.strip_suffix(".virgo").unwrap_or(&folder_name).to_string();
+            let dedupe_key = if !id.is_empty() {
+                format!("id:{id}")
+            } else {
+                format!("slug:{base_slug}")
+            };
+            let is_split = is_split_project_dir(&dir);
+            let is_virgo_ext = folder_name.ends_with(".virgo");
+            let updated_at = v
+                .get("updated_at")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let tracks_count = v
+                .get("track_order")
+                .and_then(Value::as_array)
+                .map(|a| a.len())
+                .or_else(|| v.get("tracks").and_then(Value::as_array).map(|a| a.len()))
+                .unwrap_or(0);
+
+            let item = json!({
+                "id": id,
                 "name": v.get("name").and_then(Value::as_str).unwrap_or("Untitled"),
                 "genre": v.get("genre").and_then(Value::as_str).unwrap_or(""),
                 "bpm": v.pointer("/transport/bpm").and_then(Value::as_f64).unwrap_or(120.0),
                 "key": v.pointer("/transport/key").and_then(Value::as_str).unwrap_or("C"),
                 "scale": v.pointer("/transport/scale").and_then(Value::as_str).unwrap_or("minor"),
-                "updated_at": v.get("updated_at").and_then(Value::as_str).unwrap_or(""),
+                "notes": v.get("notes").and_then(Value::as_str).unwrap_or(""),
+                "cover_art_path": v.get("cover_art_path").and_then(Value::as_str),
+                "tracks_count": tracks_count,
+                "updated_at": updated_at,
                 "schema_version": v.get("schema_version").and_then(Value::as_u64).unwrap_or(1),
-                "is_split_v2": is_split_project_dir(&dir),
+                "is_split_v2": is_split,
                 "file_path": dir.to_string_lossy()
-            }));
+            });
+
+            let replace = match by_key.get(&dedupe_key) {
+                None => true,
+                Some(prev) => {
+                    // Prefer `.virgo` split format, then newer `updated_at`
+                    (is_split, is_virgo_ext, updated_at.as_str())
+                        > (prev.is_split, prev.is_virgo_ext, prev.updated_at.as_str())
+                }
+            };
+            if replace {
+                by_key.insert(
+                    dedupe_key.clone(),
+                    RawProj {
+                        dedupe_key,
+                        is_split,
+                        is_virgo_ext,
+                        updated_at,
+                        val: item,
+                    },
+                );
+            }
         }
-        out
+
+        let mut list: Vec<RawProj> = by_key.into_values().collect();
+        // Sort newest updated_at first, then alphabetical name
+        list.sort_by(|a, b| {
+            b.updated_at
+                .cmp(&a.updated_at)
+                .then_with(|| a.dedupe_key.cmp(&b.dedupe_key))
+        });
+        list.into_iter().map(|r| r.val).collect()
     }
 
     fn make_response(&self, summary: &str, data: Value) -> CommandResponse {

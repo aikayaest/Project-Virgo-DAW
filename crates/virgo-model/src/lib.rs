@@ -1366,6 +1366,8 @@ pub struct ProjectState {
     pub send_reverb_params: Map<String, Value>,
     pub send_delay_params: Map<String, Value>,
     pub notes: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover_art_path: Option<String>,
     pub permissions: AgentPermissions,
 }
 
@@ -1389,6 +1391,7 @@ impl Default for ProjectState {
             send_reverb_params: default_send_reverb_params(),
             send_delay_params: default_send_delay_params(),
             notes: String::new(),
+            cover_art_path: None,
             permissions: AgentPermissions::default(),
         }
     }

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, ChevronUp, KeyRound, Mic, Pause, Play, Plus, Sparkles, Upload, Wand2, Waves } from 'lucide-react';
+import { ChevronDown, ChevronUp, ExternalLink, Mic, Pause, Play, Plus, Sparkles, Upload, Wand2, Waves } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { useDawStore } from '../store/useDawStore';
 import { usePlaybackStore } from '../store/usePlaybackStore';
@@ -63,10 +63,6 @@ export const VocalStudio: React.FC = () => {
     commitProject,
     selectTrack,
     setInspectorTab,
-    getElevenLabsStatus,
-    saveElevenLabsKey,
-    fetchElevenLabsVoices,
-    generateElevenLabsTts,
     busyLabel,
   } = useDawStore(
     useShallow((s) => ({
@@ -89,10 +85,6 @@ export const VocalStudio: React.FC = () => {
       commitProject: s.commitProject,
       selectTrack: s.selectTrack,
       setInspectorTab: s.setInspectorTab,
-      getElevenLabsStatus: s.getElevenLabsStatus,
-      saveElevenLabsKey: s.saveElevenLabsKey,
-      fetchElevenLabsVoices: s.fetchElevenLabsVoices,
-      generateElevenLabsTts: s.generateElevenLabsTts,
       busyLabel: s.busyLabel,
     }))
   );
@@ -101,7 +93,7 @@ export const VocalStudio: React.FC = () => {
   const tr = lang === 'tr';
 
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const [subTab, setSubTab] = useState<'vocaloid' | 'elevenlabs' | 'autotune' | 'chain' | 'voice_changer'>('vocaloid');
+  const [subTab, setSubTab] = useState<'vocaloid' | 'autotune' | 'chain' | 'voice_changer'>('vocaloid');
 
   // Friendly Vocaloid controls (CHiAKi Neural DiffSinger — EN / JA / TR)
   const [selectedPersonaId, setSelectedPersonaId] = useState('mirai');
@@ -171,38 +163,6 @@ export const VocalStudio: React.FC = () => {
   const [vocBrightness, setVocBrightness] = useState(0.74);
   const [vocPitchOffset, setVocPitchOffset] = useState(2);
 
-  // ElevenLabs BYOK API state
-  const [elConfigured, setElConfigured] = useState(false);
-  const [elKeyPreview, setElKeyPreview] = useState('');
-  const [elKeyInput, setElKeyInput] = useState('');
-  const [elVoices, setElVoices] = useState<Array<{ voice_id: string; name: string; category: string; accent: string; gender: string }>>([]);
-  const [elVoiceId, setElVoiceId] = useState('');
-  const [elModelId, setElModelId] = useState('eleven_v3');
-  const [elText, setElText] = useState('Welcome to Virgo Studio. Drop your melody, shape your voice, and create.');
-  const [elStability, setElStability] = useState(0.5);
-  const [elSimilarity, setElSimilarity] = useState(0.75);
-  const [elSpeed, setElSpeed] = useState(0.82);
-  const [elStyle, setElStyle] = useState(0.15);
-  const [elStatusMsg, setElStatusMsg] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (subTab !== 'elevenlabs') return;
-    getElevenLabsStatus()
-      .then((st) => {
-        setElConfigured(st.configured);
-        setElKeyPreview(st.key_preview);
-        if (st.configured && elVoices.length === 0) {
-          fetchElevenLabsVoices()
-            .then((vs) => {
-              setElVoices(vs);
-              if (vs.length > 0 && !elVoiceId) setElVoiceId(vs[0].voice_id);
-            })
-            .catch(() => {});
-        }
-      })
-      .catch(() => {});
-  }, [subTab]);
-
   const vocalTrack = useMemo(
     () =>
       project?.tracks.find((t) => t.id === selectedTrackId && t.type === 'audio') ||
@@ -231,16 +191,24 @@ export const VocalStudio: React.FC = () => {
     return (
       <div className="p-6 flex flex-col items-center justify-center h-full gap-3 text-center text-xs text-slate-300">
         <Sparkles className="w-7 h-7 text-[var(--v-support-pink)]" />
-        <div className="text-sm font-semibold text-white">Ready for Vocaloid, ElevenLabs AI Voices &amp; Recordings</div>
+        <div className="text-sm font-semibold text-white">Ready for DiffSinger Neural Singing &amp; Vocal Recording</div>
         <p className="text-slate-400 max-w-md">
-          Create a Vocal / Audio track to generate synthetic Vocaloid singing lines, connect your ElevenLabs API key for TTS, record your mic, or apply CapCut-style Voice Changers.
+          Create a Vocal / Audio track to record your mic, tune vocals, or launch the standalone Synthesizer V-style Vocal Studio window.
         </p>
-        <button
-          onClick={() => addTrack('Vocal Track', 'audio')}
-          className="studio-btn bg-gradient-to-r from-pink-500 to-violet-500 text-white font-semibold border-transparent px-4 py-2"
-        >
-          <Plus className="w-3.5 h-3.5" /> Create Vocal / AI Voice Track
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={() => addTrack('Vocal Track', 'audio')}
+            className="studio-btn bg-gradient-to-r from-pink-500 to-violet-500 text-white font-semibold border-transparent px-4 py-2"
+          >
+            <Plus className="w-3.5 h-3.5" /> Create Vocal Track
+          </button>
+          <button
+            onClick={() => void virgoBridge.openVocalStudioWindow()}
+            className="studio-btn border-pink-400/50 text-pink-200 hover:bg-pink-500/15 px-3.5 py-2"
+          >
+            <ExternalLink className="w-3.5 h-3.5" /> Open Full Vocal Studio Window
+          </button>
+        </div>
       </div>
     );
   }
@@ -389,31 +357,6 @@ export const VocalStudio: React.FC = () => {
     } finally {
       setHarmonyBusy(false);
     }
-  };
-
-  const handleSaveElevenLabsKey = async () => {
-    setElStatusMsg('Testing ElevenLabs key...');
-    try {
-      const res = await saveElevenLabsKey(elKeyInput.trim(), true);
-      setElConfigured(res.configured);
-      setElKeyPreview(res.key_preview || '');
-      setElKeyInput('');
-      const vs = res.voices || [];
-      setElVoices(vs);
-      if (vs.length > 0) setElVoiceId(vs[0].voice_id);
-      setElStatusMsg(`Connected! Loaded ${vs.length} ElevenLabs voices.`);
-    } catch (err: any) {
-      setElStatusMsg(`Error: ${err?.message || err}`);
-    }
-  };
-
-  const handleClearElevenLabsKey = async () => {
-    await saveElevenLabsKey(null, false);
-    setElConfigured(false);
-    setElKeyPreview('');
-    setElVoices([]);
-    setElVoiceId('');
-    setElStatusMsg('Disconnected ElevenLabs API key.');
   };
 
   // Pitch curve SVG geometry
@@ -576,22 +519,31 @@ export const VocalStudio: React.FC = () => {
       </div>
 
       {/* Sub-module Tabs */}
-      <div className="flex items-center gap-1 px-3 py-1.5 bg-[#111520] border-b border-[#222a3d] shrink-0">
-        {[
-          ['vocaloid', 'Vocaloid Synth Voices'],
-          ['elevenlabs', 'ElevenLabs AI TTS (API)'],
-          ['autotune', 'Auto-Tune / Pitch'],
-          ['chain', 'Vocal Mastering Chain'],
-          ['voice_changer', 'Voice Changer'],
-        ].map(([id, label]) => (
-          <button
-            key={id}
-            onClick={() => setSubTab(id as any)}
-            className={`studio-btn ${subTab === id ? 'studio-btn-active' : ''}`}
-          >
-            {label}
-          </button>
-        ))}
+      <div className="flex items-center justify-between gap-2 px-3 py-1.5 bg-[#111520] border-b border-[#222a3d] shrink-0">
+        <div className="flex items-center gap-1">
+          {[
+            ['vocaloid', 'DiffSinger Synth Voices'],
+            ['autotune', 'Auto-Tune / Pitch'],
+            ['chain', 'Vocal Mastering Chain'],
+            ['voice_changer', 'Voice Changer'],
+          ].map(([id, label]) => (
+            <button
+              key={id}
+              onClick={() => setSubTab(id as any)}
+              className={`studio-btn ${subTab === id ? 'studio-btn-active' : ''}`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <button
+          onClick={() => void virgoBridge.openVocalStudioWindow()}
+          className="studio-btn border-pink-400/50 text-pink-200 hover:bg-pink-500/20 text-[11px]"
+          data-vtip-title="Open Full Vocal Studio Window"
+          data-vtip-desc="Pop out the standalone Synthesizer V-style Vocal Studio with piano-roll syllable canvas."
+        >
+          <ExternalLink className="w-3 h-3 text-pink-300" /> Full Vocal Studio Window
+        </button>
       </div>
 
       {/* Active Vocal Processor Panel */}
@@ -1199,150 +1151,6 @@ export const VocalStudio: React.FC = () => {
           </div>
         )}
 
-        {subTab === 'elevenlabs' && (
-          <div className="grid grid-cols-3 gap-4">
-            {/* API Key Setup */}
-            <div className="bg-[#0e121d] border border-[var(--v-border-soft)] rounded p-3 space-y-2.5">
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-semibold text-cyan-300 flex items-center gap-1.5">
-                  <KeyRound className="w-3.5 h-3.5" /> ElevenLabs API Key
-                </span>
-                <span
-                  className={`text-[9.5px] font-mono px-1.5 py-0.5 rounded ${
-                    elConfigured ? 'bg-emerald-500/20 text-emerald-300' : 'bg-slate-800 text-slate-400'
-                  }`}
-                >
-                  {elConfigured ? `Connected (${elKeyPreview})` : 'Not Connected'}
-                </span>
-              </div>
-              <p className="text-[10.5px] text-slate-400 leading-relaxed">
-                Stored securely in <strong className="text-slate-200">Windows Credential Manager</strong> (OS DPAPI). Never written to plaintext files or included in <code>.virgodaw</code> exports.
-              </p>
-              <input
-                type="password"
-                value={elKeyInput}
-                onChange={(e) => setElKeyInput(e.target.value)}
-                placeholder="Paste sk_... ElevenLabs API key"
-                className="studio-input w-full text-xs font-mono"
-              />
-              <div className="flex gap-1.5">
-                <button
-                  onClick={handleSaveElevenLabsKey}
-                  disabled={!elKeyInput.trim()}
-                  className="studio-btn flex-1 justify-center bg-cyan-500/20 border-cyan-400/60 text-cyan-200 disabled:opacity-40"
-                >
-                  Connect &amp; Load Voices
-                </button>
-                {elConfigured && (
-                  <button onClick={handleClearElevenLabsKey} className="studio-btn text-rose-300 border-rose-500/40">
-                    Clear
-                  </button>
-                )}
-              </div>
-              {elStatusMsg && <div className="text-[10.5px] font-mono text-amber-300">{elStatusMsg}</div>}
-            </div>
-
-            {/* Script & Voice Selection */}
-            <div className="col-span-2 bg-[#0e121d] border border-[var(--v-border-soft)] rounded p-3 space-y-2.5">
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <div className="text-[10px] text-slate-400 mb-1">Voice ({elVoices.length} available)</div>
-                  <select
-                    value={elVoiceId}
-                    onChange={(e) => setElVoiceId(e.target.value)}
-                    disabled={!elConfigured || elVoices.length === 0}
-                    className="studio-input w-full"
-                  >
-                    {elVoices.length === 0 && <option value="">Connect API key to load voices</option>}
-                    {elVoices.map((v) => (
-                      <option key={v.voice_id} value={v.voice_id}>
-                        {v.name} {v.gender ? `(${v.gender})` : ''} {v.accent ? `· ${v.accent}` : ''}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <div className="text-[10px] text-slate-400 mb-1">Model</div>
-                  <select value={elModelId} onChange={(e) => setElModelId(e.target.value)} className="studio-input w-full">
-                    <option value="eleven_v3">Eleven v3 (Expressive [singing] &amp; [emotion] tags)</option>
-                    <option value="eleven_v4">Eleven v4 (Next-Gen Expressive)</option>
-                    <option value="eleven_multilingual_v2">Eleven Multilingual v2 (Classic)</option>
-                    <option value="eleven_turbo_v2_5">Eleven Turbo v2.5 (Fast)</option>
-                    <option value="eleven_flash_v2_5">Eleven Flash v2.5 (Ultra Low Latency)</option>
-                  </select>
-                </div>
-              </div>
-
-              <div>
-                <div className="flex items-center justify-between mb-1">
-                  <span className="text-[10px] text-slate-400">Script / Lyrics (Eleven v3 supports [emotion] &amp; [singing] tags)</span>
-                  <div className="flex items-center gap-1">
-                    {['[sings]', '[whispers]', '[slows down]', '[drawn out]', '[pause]'].map((tag) => (
-                      <button
-                        key={tag}
-                        onClick={() => setElText((prev) => `${tag} ${prev}`)}
-                        className="px-1.5 py-0.5 rounded bg-[#141a28] hover:bg-[#1e273b] text-[9.5px] font-mono text-cyan-300 border border-[#263046]"
-                      >
-                        +{tag}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                <textarea
-                  rows={2}
-                  value={elText}
-                  onChange={(e) => setElText(e.target.value)}
-                  className="studio-input w-full text-xs resize-none"
-                  placeholder="Type lyrics or narration — use [singing softly], [whispers], [melancholic] and ... for slow pacing..."
-                />
-              </div>
-
-              <div className="grid grid-cols-4 gap-2 items-end">
-                <div>
-                  <div className="flex justify-between text-[10px] text-slate-400">
-                    <span>Speed</span>
-                    <span className="font-mono">{elSpeed.toFixed(2)}x</span>
-                  </div>
-                  <input type="range" min={0.7} max={1.2} step={0.02} value={elSpeed} onChange={(e) => setElSpeed(Number(e.target.value))} className="w-full" />
-                </div>
-                <div>
-                  <div className="flex justify-between text-[10px] text-slate-400">
-                    <span>Creativity</span>
-                    <span className="font-mono">{elStability <= 0.25 ? 'Creative' : elStability <= 0.75 ? 'Natural' : 'Stable'}</span>
-                  </div>
-                  <input type="range" min={0} max={1} step={0.5} value={elStability} onChange={(e) => setElStability(Number(e.target.value))} className="w-full" />
-                </div>
-                <div>
-                  <div className="flex justify-between text-[10px] text-slate-400">
-                    <span>Similarity</span>
-                    <span className="font-mono">{Math.round(elSimilarity * 100)}%</span>
-                  </div>
-                  <input type="range" min={0} max={1} step={0.05} value={elSimilarity} onChange={(e) => setElSimilarity(Number(e.target.value))} className="w-full" />
-                </div>
-                <button
-                  onClick={() =>
-                    generateElevenLabsTts({
-                      text: elText,
-                      voice_id: elVoiceId,
-                      track_id: vocalTrack.id,
-                      start_beat: Math.max(0, Math.round(currentBeat * 4) / 4),
-                      model_id: elModelId,
-                      stability: elStability,
-                      similarity_boost: elSimilarity,
-                      style: elStyle,
-                      speed: elSpeed,
-                    })
-                  }
-                  disabled={!elConfigured || !elVoiceId || !elText.trim() || !!busyLabel}
-                  className="studio-btn justify-center py-1.5 bg-gradient-to-r from-cyan-400 to-emerald-400 text-black font-bold border-transparent disabled:opacity-40"
-                >
-                  <Sparkles className="w-3.5 h-3.5" /> Generate Voice
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-
         {subTab === 'voice_changer' && (
           <div className="bg-[#0e121d] border border-cyan-500/40 rounded p-4 flex items-center justify-between gap-4">
             <div className="space-y-1">
@@ -1362,9 +1170,9 @@ export const VocalStudio: React.FC = () => {
           </div>
         )}
 
-        {subTab !== 'vocaloid' && subTab !== 'elevenlabs' && subTab !== 'voice_changer' && !clip && (
+        {subTab !== 'vocaloid' && subTab !== 'voice_changer' && !clip && (
           <div className="text-slate-500 text-center py-6">
-            Record a vocal take, import an external `.wav`/`.mp3`, or generate a Vocaloid clip first to edit Auto-Tune, Vocal Chain, or Voice Changer.
+            Record a vocal take, import an external `.wav`/`.mp3`, or generate a Vocal clip first to edit Auto-Tune, Vocal Chain, or Voice Changer.
           </div>
         )}
       </div>

@@ -11,6 +11,7 @@ use virgo_project::{confine_path, sha256_hex, write_atomic};
 pub const AUDIO_EXTS: &[&str] = &["wav", "mp3", "flac", "ogg", "m4a", "aiff"];
 pub const ALLOWED_ASSET_READ_EXTS: &[&str] = &["wav", "mp3", "flac", "ogg", "m4a", "aiff", "sf2"];
 pub const SFX_CATEGORIES: &[&str] = &[
+    "Vocals",
     "Foley",
     "Impacts",
     "Transitions",

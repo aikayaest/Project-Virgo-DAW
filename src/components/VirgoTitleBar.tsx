@@ -5,6 +5,7 @@ import {
   Copy,
   Gamepad2,
   Home,
+  Mic,
   Minus,
   Search,
   Settings,
@@ -362,7 +363,7 @@ export const VirgoTitleBar: React.FC = () => {
         void virgoBridge.windowMaximizeToggle();
       }}
     >
-      {/* Left: Brand Emblem + Project Hub Home Button + Clean Menu Bar */}
+      {/* Left: Brand Emblem + Always-Visible Version + Home Button + Clean Menu Bar */}
       <div className="flex items-center h-full pl-2.5 gap-2 virgo-no-drag justify-self-start min-w-0" ref={menuRef}>
         <div className="flex items-center gap-1.5 pr-2 border-r border-[var(--v-border)]/70 shrink-0">
           <img
@@ -373,6 +374,13 @@ export const VirgoTitleBar: React.FC = () => {
           <span className="font-bold tracking-wider text-[10.5px] bg-gradient-to-r from-[var(--v-primary-green)] via-[var(--v-primary-yellow)] to-[var(--v-support-pink)] bg-clip-text text-transparent">
             VIRGO STUDIO
           </span>
+          <span
+            className="px-1.5 py-0.5 rounded bg-[var(--v-surface)] border border-[var(--v-border)] text-[9px] font-mono font-semibold text-[var(--v-muted)] leading-none"
+            data-vtip-title={`Virgo Studio v${appVersion}`}
+            data-vtip-desc="Installed Virgo Studio release version."
+          >
+            v{appVersion}
+          </span>
         </div>
 
         <button
@@ -382,8 +390,8 @@ export const VirgoTitleBar: React.FC = () => {
               ? 'bg-[var(--v-elevated)] border-[var(--v-primary-green)]/60 text-[var(--v-primary-yellow)]'
               : 'border-transparent text-[var(--v-muted)] hover:text-[var(--v-text)] hover:bg-[var(--v-surface)]'
           }`}
-          data-vtip-title="Project Hub (Home)"
-          data-vtip-desc="Switch to the Virgo Studio Home Hub to browse projects, templates, and create new sessions."
+          data-vtip-title="Home"
+          data-vtip-desc="Switch to Home to browse sessions, cover art, scratch pad notes, templates, and trash."
         >
           <Home className="w-3.5 h-3.5 text-[var(--v-primary-green)]" />
           <span className="hidden md:inline">Home</span>
@@ -486,6 +494,15 @@ export const VirgoTitleBar: React.FC = () => {
           >
             <Gamepad2 className="w-3 h-3" />
             <span>{t('play_mode')}</span>
+          </button>
+          <button
+            onClick={() => void virgoBridge.openVocalStudioWindow()}
+            className="px-2.5 py-0.5 rounded-md text-[10.5px] font-semibold flex items-center gap-1.5 transition-all virgo-press text-pink-300 hover:bg-pink-500/15 hover:text-pink-200"
+            data-vtip-title="Vocal Studio (Standalone Window)"
+            data-vtip-desc="Open the dedicated Synthesizer V-style Vocal Studio in its own floating window."
+          >
+            <Mic className="w-3 h-3 text-[var(--v-support-pink)]" />
+            <span className="hidden lg:inline">{isTr ? 'Vokal Stüdyo' : 'Vocal Studio'}</span>
           </button>
         </div>
 

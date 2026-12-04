@@ -1,9 +1,10 @@
 import { create } from 'zustand';
 import type { DockZone, StudioPanelId } from './useDragStore';
+import { virgoBridge } from '../ipc/virgoBridge';
 
 export type { DockZone, StudioPanelId };
 
-export type LeftRailTab = 'instruments' | 'plugins' | 'sfx' | 'vault';
+export type LeftRailTab = 'instruments' | 'presets' | 'plugins' | 'sfx' | 'vault';
 
 export type StudioLayoutPresetId =
   | 'default'
@@ -117,7 +118,7 @@ export const LAYOUT_PRESETS: Record<StudioLayoutPresetId, LayoutPresetDef> = {
     desc: 'Balanced layout: Instruments/SFX/Plugins on Left, Inspector/AI/Vault on Right, Editors on Bottom',
     docks: {
       left: {
-        panels: ['instruments', 'sfx', 'plugins'],
+        panels: ['instruments', 'presets', 'sfx', 'plugins'],
         open: true,
         activePrimary: 'instruments',
         activeSecondary: null,
@@ -148,7 +149,7 @@ export const LAYOUT_PRESETS: Record<StudioLayoutPresetId, LayoutPresetDef> = {
     desc: 'Instruments + SFX Samples split-stacked together on Left, Inspector/Vault on Right',
     docks: {
       left: {
-        panels: ['instruments', 'sfx', 'plugins'],
+        panels: ['instruments', 'presets', 'sfx', 'plugins'],
         open: true,
         activePrimary: 'instruments',
         activeSecondary: 'sfx',
@@ -179,7 +180,7 @@ export const LAYOUT_PRESETS: Record<StudioLayoutPresetId, LayoutPresetDef> = {
     desc: 'Wide canvas with Instruments on Left and Step Sequencer open on Bottom',
     docks: {
       left: {
-        panels: ['instruments', 'sfx', 'plugins'],
+        panels: ['instruments', 'presets', 'sfx', 'plugins'],
         open: true,
         activePrimary: 'instruments',
         activeSecondary: null,
@@ -210,7 +211,7 @@ export const LAYOUT_PRESETS: Record<StudioLayoutPresetId, LayoutPresetDef> = {
     desc: 'Vocal Studio below, Inspector + AI Producer stacked on Right',
     docks: {
       left: {
-        panels: ['sfx', 'instruments', 'plugins'],
+        panels: ['sfx', 'presets', 'instruments', 'plugins'],
         open: false,
         activePrimary: 'sfx',
         activeSecondary: null,
@@ -241,7 +242,7 @@ export const LAYOUT_PRESETS: Record<StudioLayoutPresetId, LayoutPresetDef> = {
     desc: 'Tall Console Mixer on Bottom + CLAP/VST3 Plugins & Inspector on Right',
     docks: {
       left: {
-        panels: ['instruments', 'sfx'],
+        panels: ['instruments', 'presets', 'sfx'],
         open: false,
         activePrimary: 'instruments',
         activeSecondary: null,
@@ -272,7 +273,7 @@ export const LAYOUT_PRESETS: Record<StudioLayoutPresetId, LayoutPresetDef> = {
     desc: 'All side & bottom docks collapsed into slim Photoshop icon rails for maximum timeline view',
     docks: {
       left: {
-        panels: ['instruments', 'sfx', 'plugins'],
+        panels: ['instruments', 'presets', 'sfx', 'plugins'],
         open: false,
         activePrimary: 'instruments',
         activeSecondary: null,
@@ -301,6 +302,7 @@ export const LAYOUT_PRESETS: Record<StudioLayoutPresetId, LayoutPresetDef> = {
 
 const ALL_PANEL_IDS: StudioPanelId[] = [
   'instruments',
+  'presets',
   'sfx',
   'plugins',
   'vault',
@@ -312,7 +314,7 @@ const ALL_PANEL_IDS: StudioPanelId[] = [
   'vocal_studio',
 ];
 
-const STORAGE_KEY = 'virgo_studio_docks_v5';
+const STORAGE_KEY = 'virgo_studio_docks_v6';
 
 interface PersistedWorkspaceV4 {
   activeLayoutPreset: StudioLayoutPresetId;
@@ -511,6 +513,7 @@ interface WorkspaceStore extends PersistedWorkspaceV4 {
   showCommandPalette: boolean;
   showChangelogModal: boolean;
   showProjectHub: boolean;
+  hasEnteredSession: boolean;
   showTempoLane: boolean;
   typingPianoOn: boolean;
   settingsInitialTab: SettingsTabId;
@@ -552,6 +555,7 @@ interface WorkspaceStore extends PersistedWorkspaceV4 {
   setShowFeatureInfoCards: (v: boolean) => void;
   setOpenHubOnLaunch: (v: boolean) => void;
   setShowProjectHub: (v: boolean) => void;
+  setHasEnteredSession: (v: boolean) => void;
 
   // Compatibility helpers
   setLeftRailOpen: (open: boolean) => void;
@@ -585,7 +589,11 @@ if (typeof document !== 'undefined') {
 function deriveLegacyFields(docks: Record<DockZone, DockZoneState>) {
   const leftPrimary = docks.left.activePrimary;
   const leftRailTab: LeftRailTab =
-    leftPrimary === 'sfx' || leftPrimary === 'plugins' || leftPrimary === 'vault' || leftPrimary === 'instruments'
+    leftPrimary === 'sfx' ||
+    leftPrimary === 'presets' ||
+    leftPrimary === 'plugins' ||
+    leftPrimary === 'vault' ||
+    leftPrimary === 'instruments'
       ? leftPrimary
       : 'instruments';
   return {
@@ -621,6 +629,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
     showCommandPalette: false,
     showChangelogModal: false,
     showProjectHub: initial.openHubOnLaunch,
+    hasEnteredSession: !initial.openHubOnLaunch,
     showTempoLane: false,
     typingPianoOn: false,
     settingsInitialTab: 'audio',
@@ -932,7 +941,18 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
     setShowIconDescriptions: (showIconDescriptions) => update(() => ({ showIconDescriptions })),
     setShowFeatureInfoCards: (showFeatureInfoCards) => update(() => ({ showFeatureInfoCards })),
     setOpenHubOnLaunch: (openHubOnLaunch) => update(() => ({ openHubOnLaunch })),
-    setShowProjectHub: (showProjectHub) => set({ showProjectHub }),
+    setShowProjectHub: (showProjectHub) => {
+      if (!showProjectHub) {
+        if (virgoBridge.isDesktop()) void virgoBridge.setSessionEntered(true).catch(() => {});
+        set({ showProjectHub: false, hasEnteredSession: true });
+      } else {
+        set({ showProjectHub: true });
+      }
+    },
+    setHasEnteredSession: (hasEnteredSession) => {
+      if (virgoBridge.isDesktop()) void virgoBridge.setSessionEntered(hasEnteredSession).catch(() => {});
+      set({ hasEnteredSession });
+    },
 
     // Legacy compatibility helpers
     setLeftRailOpen: (open) => get().setDockOpen('left', open),
