@@ -1,6 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Columns2, Grid3X3, LayoutList, Layers, Mic, Music2, Sliders, Volume2 } from 'lucide-react';
 import { BottomTab, useDawStore } from './store/useDawStore';
+import { usePlaybackStore } from './store/usePlaybackStore';
+import { virgoBridge } from './ipc/virgoBridge';
+import { McpConsentToast } from './components/McpConsentToast';
 import { TransportBar } from './components/TransportBar';
 import { VirgoTitleBar } from './components/VirgoTitleBar';
 import { ArrangementView } from './components/ArrangementView';
@@ -52,7 +55,6 @@ export default function App() {
     toast,
     busyLabel,
     isPlaying,
-    currentBeat,
     play,
     pause,
     seek,
@@ -105,7 +107,7 @@ export default function App() {
     try {
       const savedZoom = Number(localStorage.getItem('virgo_ui_zoom') || '1');
       if (Number.isFinite(savedZoom) && savedZoom >= 0.8 && savedZoom <= 1.35 && savedZoom !== 1) {
-        (window as any).aetherDesktop?.setZoomFactor?.(savedZoom);
+        void virgoBridge.setZoomFactor(savedZoom);
       }
     } catch {
       // ignore
@@ -169,11 +171,11 @@ export default function App() {
       } else if (matchesKeybind(e, keybinds.nudge_back) && project) {
         e.preventDefault();
         const barBeats = project.transport.time_signature_num || 4;
-        seek(Math.max(0, currentBeat - barBeats));
+        seek(Math.max(0, usePlaybackStore.getState().currentBeat - barBeats));
       } else if (matchesKeybind(e, keybinds.nudge_forward) && project) {
         e.preventDefault();
         const barBeats = project.transport.time_signature_num || 4;
-        seek(currentBeat + barBeats);
+        seek(usePlaybackStore.getState().currentBeat + barBeats);
       } else if (matchesKeybind(e, keybinds.undo)) {
         e.preventDefault();
         void undo();
@@ -244,7 +246,6 @@ export default function App() {
     uiMode,
     setUiMode,
     isPlaying,
-    currentBeat,
     play,
     pause,
     seek,
@@ -292,17 +293,13 @@ export default function App() {
         pause();
         seek(0);
       } else if (action === 'prev') {
-        seek(Math.max(0, currentBeat - barBeats));
+        seek(Math.max(0, usePlaybackStore.getState().currentBeat - barBeats));
       } else if (action === 'next') {
-        seek(currentBeat + barBeats);
+        seek(usePlaybackStore.getState().currentBeat + barBeats);
       }
     };
 
-    // 1. Electron focus-scoped hardware media keys (MediaPlayPause / MediaStop / Prev / Next)
-    const desktop = typeof window !== 'undefined' ? (window as any).aetherDesktop : null;
-    const unsubMedia = desktop?.onMediaCommand?.(handleMediaAction);
-
-    // 2. Navigator MediaSession metadata & OS transport controls
+    // Navigator MediaSession metadata & OS transport controls
     if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
       try {
         if (project) {
@@ -331,11 +328,7 @@ export default function App() {
         // ignore unsupported browser mediaSession handlers
       }
     }
-
-    return () => {
-      if (typeof unsubMedia === 'function') unsubMedia();
-    };
-  }, [isPlaying, play, pause, seek, currentBeat, project]);
+  }, [isPlaying, play, pause, seek, project]);
 
   const workspaceRef = useRef<HTMLDivElement | null>(null);
 
@@ -541,6 +534,7 @@ export default function App() {
       <ThemeSettingsModal />
       <GuidebookModal />
       <SpotlightTour />
+      <McpConsentToast />
 
       {/* Busy Indicator */}
       {busyLabel && (

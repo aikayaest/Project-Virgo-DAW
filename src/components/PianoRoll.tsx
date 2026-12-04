@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Eye, Link2, Sparkles, Trash2, Unlink, Wand2 } from 'lucide-react';
 import { useDawStore } from '../store/useDawStore';
+import { usePlaybackStore } from '../store/usePlaybackStore';
 import { audioEngine } from '../audio/AudioEngine';
 import { isBlackKey, isPitchInScale, isRootPitch, midiToNoteName } from '../audio/musicTheory';
 import { MidiNote, ProjectState } from '../types/daw';
@@ -27,11 +28,11 @@ export const PianoRoll: React.FC = () => {
     project,
     selectedTrackId,
     selectedClipId,
-    currentBeat,
     commitProject,
     generateChords,
     humanizeMidi,
   } = useDawStore();
+  const currentBeat = usePlaybackStore((s) => s.currentBeat);
   const { lang } = useI18n();
   const tr = lang === 'tr';
 

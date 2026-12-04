@@ -4,6 +4,25 @@ All notable additions, improvements, and bug fixes for **Virgo Studio** are docu
 
 ---
 
+## [2.0.0-alpha.1] - 2026-12-04
+
+### Added
+- **Pure-Rust Core Workspace & Native Tauri v2 Shell:** Replaced the `~668 MB` Electron + Node desktop shell with a native Rust + Tauri v2 binary (`virgo-studio.exe`, ~15–20 MB) powered by Windows WebView2 and six layered Cargo crates (`virgo-model`, `virgo-project`, `virgo-session`, `virgo-mcp`, `virgo-cli`, `virgo-desktop`) compiled under `unsafe_code = "forbid"` and zero-panic lints.
+- **Split-Folder Live Projects (`MySong.virgo/`) + SQLite WAL History:** Projects now save atomically into human- and agent-readable per-track/clip/automation JSON files with auto-generated `AGENTS.md`, field-accurate `problems.txt` diagnostics (`serde_path_to_error`), live filesystem hot-reload, content-addressed `assets/blobs/<sha256>.bin` storage, automatic v1 `project.json` migration, portable `.virgodaw` zip export, and persistent compressed SQLite WAL history.
+- **Unified Typed Command Engine (`virgo-session`):** Every UI, CLI, and MCP mutation flows through one validated command system featuring machine-readable `ErrorCode` responses, optimistic concurrency (`expected_revision`), true atomic multi-step transactions (`tx.begin` / `tx.commit` / `tx.rollback`), scoped agent permission modes (`read_only`, `mix_only`, `selected_track`, `full_arrangement`), CI-enforced `ParamType::Path` confinement, and server-side linked-pattern (`pattern_id`) synchronization.
+- **Zero-TCP Named-Pipe MCP Server & Headless CLI (`virgo-cli`):** Replaced the unauthenticated `127.0.0.1:8765` HTTP/WebSocket server with a local Windows named-pipe attach bridge (`virgo-cli mcp --attach`), interactive in-app Allow/Deny agent consent modal, 8 compact MCP meta-tools (including atomic `command_tx_run`), plus read-only `virgo-cli inspect`, `commands`, and `migrate`.
+- **Windows Credential Manager Secrets & React ErrorBoundary:** Moved BYOK API keys (ElevenLabs) out of plaintext `.virgo-secrets.json` into Windows DPAPI Credential Manager (`keyring`) and wrapped the UI in a crash-recovery `ErrorBoundary`.
+
+### Changed
+- **100% MIT License & Clean-Room Architecture (`LICENSE` + `NOTICE`):** Kept Virgo Studio v2 strictly MIT-licensed with 100% original Rust/TypeScript code written from scratch, targeting modern 64-bit CLAP + VST3 plugins and Windows WASAPI Shared/Exclusive audio.
+
+### Fixed
+- **Eliminated 60–100×/s UI Re-Render Storm:** Extracted high-frequency playhead & metering ticks into a dedicated `usePlaybackStore`, stopping playback ticks from re-rendering semantic studio views and modals.
+- **Real Atomic Auto-Save & Count-In Recording:** Wired Settings' `Auto-Save Session Changes` toggle to the authoritative Rust Session engine, honored `count_in_bars` during recording, fixed the recording preload desync race, eliminated cache thrashing on unrelated state syncs, and replaced hard synth voice cuts with smooth release ramps on `allNotesOff`.
+- **Closed All v1 Localhost Security Leaks:** Removed wildcard CORS, unauthenticated port `8765`, `.virgo-secrets.json` file exposure, unconfined path endpoints, and zip-bomb/symlink archive hazards.
+
+---
+
 ## [1.11.2] - 2026-12-04
 
 ### Improved

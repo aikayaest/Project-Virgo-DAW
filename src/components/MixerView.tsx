@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { ArrowDown, ArrowUp, Plus, Power, Trash2 } from 'lucide-react';
 import { useDawStore } from '../store/useDawStore';
+import { usePlaybackStore } from '../store/usePlaybackStore';
 import { FXModule, FXType, Track } from '../types/daw';
 import { linearToDbString } from '../audio/musicTheory';
 import { useI18n } from '../data/i18n';
@@ -37,7 +38,6 @@ const EQCurveSVG: React.FC<{ params: Record<string, any> }> = ({ params }) => {
 export const MixerView: React.FC = () => {
   const {
     project,
-    meters,
     selectedTrackId,
     selectTrack,
     updateTrackMixer,
@@ -45,6 +45,7 @@ export const MixerView: React.FC = () => {
     addOrUpdateFX,
     commitProject,
   } = useDawStore();
+  const meters = usePlaybackStore((s) => s.meters);
   const { lang } = useI18n();
   const tr = lang === 'tr';
 

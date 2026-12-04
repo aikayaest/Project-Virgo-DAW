@@ -18,9 +18,12 @@ assets/soundfonts/*.sf2
 !assets/soundfonts/README.txt
 
 # Build Outputs & Shortcuts
+target/
+apps/virgo-desktop/gen/
 app/
 dist/
 dist-electron/
+*.virgo/.virgo/
 *.lnk
 Virgo DAW.exe
 Virgo Studio.exe

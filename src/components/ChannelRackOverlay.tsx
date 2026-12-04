@@ -10,6 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import { useDawStore } from '../store/useDawStore';
+import { usePlaybackStore } from '../store/usePlaybackStore';
 import { audioEngine } from '../audio/AudioEngine';
 import { NOTE_NAMES } from '../audio/musicTheory';
 import { Track } from '../types/daw';
@@ -35,8 +36,8 @@ export const ChannelRackOverlay: React.FC = () => {
     setWorkspaceLayout,
     setActiveBottomTab,
     isPlaying,
-    currentBeat,
   } = useDawStore();
+  const currentBeat = usePlaybackStore((s) => s.currentBeat);
   const { lang } = useI18n();
   const tr = lang === 'tr';
 

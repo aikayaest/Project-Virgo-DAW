@@ -111,7 +111,14 @@ class AetherSynthProcessor extends AudioWorkletProcessor {
           }
         }
       } else if (msg.type === 'allNotesOff') {
-        this.voices = [];
+        for (const v of this.voices) {
+          if (!v.released) {
+            v.released = true;
+            v.relStartAmp = v.ampEnv;
+            v.relStartFilt = v.filtEnv;
+            v.relAge = 0;
+          }
+        }
       }
     };
   }

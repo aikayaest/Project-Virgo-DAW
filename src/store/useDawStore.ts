@@ -9,7 +9,14 @@ import {
   Track,
   VaultMemoryItem,
 } from '../types/daw';
-import { API_BASE, audioEngine, MeterSnapshot } from '../audio/AudioEngine';
+import { audioEngine } from '../audio/AudioEngine';
+import { usePlaybackStore } from './usePlaybackStore';
+import {
+  fileToBase64,
+  McpConsentRequestEvent,
+  ProjectProblem,
+  virgoBridge,
+} from '../ipc/virgoBridge';
 
 export type BottomTab = 'piano_roll' | 'step_seq' | 'mixer' | 'vocal_studio' | 'sfx_library';
 export type InspectorTab = 'basic' | 'fx' | 'voice_changer' | 'speed' | 'instrument';
@@ -27,7 +34,7 @@ export type VirgoIconId = 'virgo-constellation-medallion';
 
 function readStored<T extends string>(key: string, fallback: T): T {
   try {
-    return ((localStorage.getItem(key) as T) || fallback);
+    return (localStorage.getItem(key) as T) || fallback;
   } catch {
     return fallback;
   }
@@ -67,12 +74,14 @@ interface DawStore {
   backendOnline: boolean;
   canUndo: boolean;
   canRedo: boolean;
+  autosaveEnabled: boolean;
+  projectDir: string;
+  pipeId: string;
+  projectProblems: ProjectProblem[];
+  mcpPendingClient: McpConsentRequestEvent | null;
   isPlaying: boolean;
   isRecording: boolean;
   micNoiseCancel: boolean;
-  currentBeat: number;
-  countInBeats: number;
-  meters: MeterSnapshot;
   toast: AgentToast | null;
   lastAnalysis: MixAnalysis | null;
   lastPreviewPath: string | null;
@@ -81,6 +90,8 @@ interface DawStore {
 
   // Initialization & Live Sync
   init: () => Promise<void>;
+  setAutosaveEnabled: (v: boolean) => Promise<void>;
+  respondMcpConsent: (clientName: string, allow: boolean) => Promise<void>;
   setActiveBottomTab: (tab: BottomTab) => void;
   setWorkspaceLayout: (layout: WorkspaceLayout) => void;
   toggleWorkspaceFocus: (target: Exclude<WorkspaceLayout, 'split'>) => void;
@@ -112,7 +123,7 @@ interface DawStore {
   toggleRecord: () => Promise<void>;
   setMicNoiseCancel: (v: boolean) => void;
 
-  // Project & State Mutations (synced to Python state server)
+  // Unified Rust Command Mutations
   commitProject: (next: ProjectState, summary: string, pushUndo?: boolean) => Promise<void>;
   undo: () => Promise<void>;
   redo: () => Promise<void>;
@@ -163,26 +174,14 @@ interface DawStore {
   exportSong: (opts: { format: string; target_lufs: number | null; export_stems: string; export_name?: string }) => Promise<any>;
   exportDawProject: (opts: { format: 'dawproject' | 'mid' | 'virgodaw' | 'all'; include_stems: boolean; export_name?: string }) => Promise<any>;
 
-  // Parthenos Brain
+  // Vault Memory
   searchBrain: (query?: string) => Promise<void>;
   saveToBrain: (payload: Record<string, any>) => Promise<any>;
   logBrainSession: (summary: string, endSession?: boolean) => Promise<any>;
 }
 
-let wsInstance: WebSocket | null = null;
 let toastCounter = 0;
-
-async function apiFetch<T = any>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${API_BASE}${path}`, {
-    headers: init?.body instanceof FormData ? undefined : { 'Content-Type': 'application/json' },
-    ...init,
-  });
-  if (!res.ok) {
-    const text = await res.text();
-    throw new Error(text || `HTTP ${res.status}`);
-  }
-  return res.json();
-}
+let listenersBound = false;
 
 export const useDawStore = create<DawStore>((set, get) => ({
   project: null,
@@ -212,21 +211,14 @@ export const useDawStore = create<DawStore>((set, get) => ({
   backendOnline: false,
   canUndo: false,
   canRedo: false,
+  autosaveEnabled: readStored<string>('virgo_autosave_enabled', 'on') !== 'off',
+  projectDir: '',
+  pipeId: '',
+  projectProblems: [],
+  mcpPendingClient: null,
   isPlaying: false,
   isRecording: false,
   micNoiseCancel: readStored<string>('virgo_mic_noise_cancel', 'on') !== 'off',
-  currentBeat: 0,
-  countInBeats: 0,
-  meters: {
-    masterPeakL: 0,
-    masterPeakR: 0,
-    masterRmsL: 0,
-    masterRmsR: 0,
-    masterLufs: -70,
-    correlation: 1,
-    trackPeaks: {},
-    cpuLoadPct: 4,
-  },
   toast: null,
   lastAnalysis: null,
   lastPreviewPath: null,
@@ -242,132 +234,133 @@ export const useDawStore = create<DawStore>((set, get) => ({
   },
 
   init: async () => {
+    // Route high-frequency playhead & meters into dedicated usePlaybackStore (ZERO semantic UI re-renders!)
     audioEngine.onPlayhead = (beat, countIn) => {
-      set({ currentBeat: beat, countInBeats: countIn });
+      usePlaybackStore.getState().setPlayhead(beat, countIn);
     };
     audioEngine.onMeter = (meters) => {
-      set({ meters });
+      usePlaybackStore.getState().setMeters(meters);
     };
 
-    const ensureDesktopBackend = async (): Promise<boolean> => {
-      try {
-        const api = (window as unknown as { aetherDesktop?: { ensureBackend?: () => Promise<{ online: boolean }> } }).aetherDesktop;
-        if (api?.ensureBackend) {
-          const res = await api.ensureBackend();
-          return !!res?.online;
-        }
-      } catch {
-        // ignore outside Electron
-      }
-      return false;
-    };
+    try {
+      const [snap, cat] = await Promise.all([virgoBridge.getState(), virgoBridge.getCatalog()]);
+      const prevTrackId = get().selectedTrackId;
+      const keptTrack = prevTrackId ? snap.project.tracks.find((t) => t.id === prevTrackId) : null;
+      const firstTrack = keptTrack || snap.project.tracks[1] || snap.project.tracks[0] || null;
+      const prevClipId = get().selectedClipId;
+      const keptClip =
+        prevClipId && firstTrack?.clips.some((c) => c.id === prevClipId)
+          ? prevClipId
+          : firstTrack?.clips[0]?.id || null;
 
-    const hydrateFromBackend = async (): Promise<boolean> => {
-      try {
-        const [projRes, catRes] = await Promise.all([
-          apiFetch<{ project: ProjectState; can_undo: boolean; can_redo: boolean }>('/api/project'),
-          apiFetch<CatalogData>('/api/catalog'),
-        ]);
-        const prevTrackId = get().selectedTrackId;
-        const keptTrack = prevTrackId ? projRes.project.tracks.find((t) => t.id === prevTrackId) : null;
-        const firstTrack = keptTrack || projRes.project.tracks[1] || projRes.project.tracks[0] || null;
-        const prevClipId = get().selectedClipId;
-        const keptClip = prevClipId && firstTrack?.clips.some((c) => c.id === prevClipId) ? prevClipId : firstTrack?.clips[0]?.id || null;
-        set({
-          project: projRes.project,
-          catalog: catRes,
-          backendOnline: true,
-          canUndo: projRes.can_undo,
-          canRedo: projRes.can_redo,
-          selectedTrackId: firstTrack?.id || null,
-          selectedClipId: keptClip,
-        });
-        audioEngine.syncProject(projRes.project);
-        return true;
-      } catch {
-        return false;
+      // Sync stored Auto-Save preference with the authoritative Rust Session engine
+      const prefAutosave = get().autosaveEnabled;
+      if (prefAutosave !== snap.autosave_enabled) {
+        void virgoBridge.setAutosave(prefAutosave);
       }
-    };
 
-    // Fetch initial project + catalog (with fast non-blocking retry while Electron boots Python backend)
-    for (let attempt = 0; attempt < 60; attempt++) {
-      if (await hydrateFromBackend()) break;
-      if (attempt === 6 || attempt === 20 || attempt === 40) {
-        void ensureDesktopBackend();
-      }
-      await new Promise((r) => setTimeout(r, 300));
+      set({
+        project: snap.project,
+        catalog: cat,
+        backendOnline: true,
+        wsConnected: true,
+        canUndo: snap.can_undo,
+        canRedo: snap.can_redo,
+        autosaveEnabled: prefAutosave,
+        projectDir: snap.project_dir,
+        pipeId: snap.pipe_id,
+        projectProblems: snap.problems || [],
+        selectedTrackId: firstTrack?.id || null,
+        selectedClipId: keptClip,
+      });
+      audioEngine.syncProject(snap.project);
+    } catch (err: any) {
+      get().notify(`Rust session init warning: ${err?.message || err}`, 'error');
     }
 
-    // Open persistent auto-reconnecting WebSocket for real-time MCP <-> UI sync
-    let wsMissCount = 0;
-    const connectWs = () => {
-      if (wsInstance && wsInstance.readyState === WebSocket.OPEN) return;
-      try {
-        const ws = new WebSocket('ws://127.0.0.1:8765/ws');
-        wsInstance = ws;
-        ws.onopen = () => {
-          wsMissCount = 0;
-          set({ wsConnected: true, backendOnline: true });
-          if (!get().project || !get().catalog) {
-            void hydrateFromBackend();
-          }
-        };
-        ws.onclose = () => {
-          wsMissCount++;
-          set({ wsConnected: false, backendOnline: false });
-          if (wsMissCount % 3 === 1) {
-            void ensureDesktopBackend();
-          }
-          window.setTimeout(connectWs, 1500);
-        };
-        ws.onerror = () => ws.close();
-        ws.onmessage = (evt) => {
-          try {
-            const msg = JSON.parse(evt.data);
-            if (msg.type === 'state_sync' && msg.project) {
-              const incoming: ProjectState = msg.project;
-              const prevSel = get().selectedTrackId;
-              const stillExists = incoming.tracks.some((t) => t.id === prevSel);
-              const nextTrackId = stillExists
-                ? prevSel
-                : incoming.tracks[0]?.id || null;
-              const nextTrack = incoming.tracks.find((t) => t.id === nextTrackId);
-              const prevClip = get().selectedClipId;
-              const nextClipId = nextTrack?.clips.some((c) => c.id === prevClip)
-                ? prevClip
-                : nextTrack?.clips[0]?.id || null;
+    if (!listenersBound) {
+      listenersBound = true;
+      virgoBridge.onStateSync((msg) => {
+        if (!msg?.project) return;
+        const incoming = msg.project;
+        const prevProj = get().project;
+        const prevSel = get().selectedTrackId;
+        const stillExists = incoming.tracks.some((t) => t.id === prevSel);
+        const nextTrackId = stillExists ? prevSel : incoming.tracks[0]?.id || null;
+        const nextTrack = incoming.tracks.find((t) => t.id === nextTrackId);
+        const prevClip = get().selectedClipId;
+        const nextClipId = nextTrack?.clips.some((c) => c.id === prevClip)
+          ? prevClip
+          : nextTrack?.clips[0]?.id || null;
 
-              // Invalidate cached processed vocal buffers when updated
-              for (const t of incoming.tracks) {
-                for (const c of t.clips) {
-                  if (c.processed_audio_path) {
-                    audioEngine.invalidateAudioCache(c.processed_audio_path);
-                  }
-                }
-              }
-
-              set({
-                project: incoming,
-                canUndo: !!msg.can_undo,
-                canRedo: !!msg.can_redo,
-                selectedTrackId: nextTrackId,
-                selectedClipId: nextClipId,
-              });
-              audioEngine.syncProject(incoming);
-
-              if (msg.source === 'mcp' && msg.summary) {
-                get().notify(`MCP Agent: ${msg.summary}`, 'mcp');
-              }
+        // Only invalidate processed audio buffers whose path actually changed (fixes v1 cache thrash!)
+        const prevProcPaths = new Set<string>();
+        if (prevProj) {
+          for (const t of prevProj.tracks) {
+            for (const c of t.clips) {
+              if (c.processed_audio_path) prevProcPaths.add(`${c.id}:${c.processed_audio_path}`);
             }
-          } catch {
-            // ignore malformed frame
           }
-        };
-      } catch {
-        window.setTimeout(connectWs, 1500);
-      }
-    };
-    connectWs();
+        }
+        for (const t of incoming.tracks) {
+          for (const c of t.clips) {
+            if (c.processed_audio_path && !prevProcPaths.has(`${c.id}:${c.processed_audio_path}`)) {
+              audioEngine.invalidateAudioCache(c.processed_audio_path);
+            }
+          }
+        }
+
+        set({
+          project: incoming,
+          canUndo: !!msg.can_undo,
+          canRedo: !!msg.can_redo,
+          autosaveEnabled: typeof msg.autosave_enabled === 'boolean' ? msg.autosave_enabled : get().autosaveEnabled,
+          projectDir: msg.project_dir || get().projectDir,
+          projectProblems: msg.problems || [],
+          selectedTrackId: nextTrackId,
+          selectedClipId: nextClipId,
+        });
+        audioEngine.syncProject(incoming);
+
+        if ((msg.source === 'mcp' || msg.source === 'watcher') && msg.summary) {
+          get().notify(`${msg.source === 'mcp' ? 'MCP Agent' : 'Live Sync'}: ${msg.summary}`, msg.source);
+        }
+      });
+
+      virgoBridge.onProblems((problems) => {
+        set({ projectProblems: problems });
+      });
+
+      virgoBridge.onMcpConsentRequest((req) => {
+        set({ mcpPendingClient: req });
+      });
+    }
+  },
+
+  setAutosaveEnabled: async (enabled) => {
+    try {
+      localStorage.setItem('virgo_autosave_enabled', enabled ? 'on' : 'off');
+    } catch {
+      // ignore
+    }
+    set({ autosaveEnabled: enabled });
+    try {
+      await virgoBridge.setAutosave(enabled);
+    } catch {
+      // ignore outside Tauri
+    }
+  },
+
+  respondMcpConsent: async (clientName, allow) => {
+    try {
+      await virgoBridge.mcpRespondConsent(clientName, allow);
+      get().notify(
+        allow ? `Approved MCP client '${clientName}' for this session` : `Denied MCP client '${clientName}'`,
+        'ui'
+      );
+    } finally {
+      set({ mcpPendingClient: null });
+    }
   },
 
   setActiveBottomTab: (tab) => {
@@ -378,7 +371,7 @@ export const useDawStore = create<DawStore>((set, get) => ({
     }
     set({ activeBottomTab: tab });
     if (tab === 'sfx_library') {
-      get().fetchSfxLibrary();
+      void get().fetchSfxLibrary();
     }
   },
   setWorkspaceLayout: (layout) => {
@@ -450,7 +443,7 @@ export const useDawStore = create<DawStore>((set, get) => ({
       // ignore
     }
     set({ showBrainDrawer: v });
-    if (v) get().searchBrain();
+    if (v) void get().searchBrain();
   },
   setShowAnalyzerModal: (v, tab) =>
     set((state) => ({
@@ -470,43 +463,26 @@ export const useDawStore = create<DawStore>((set, get) => ({
     }
     set({ helpTipsEnabled: v });
   },
-  startTour: (tour) => set({ showGuideModal: false, uiMode: tour, activeTour: tour }),
+  startTour: (tour) => set({ activeTour: tour, uiMode: tour === 'play' ? 'play' : 'pro' }),
   stopTour: () => set({ activeTour: null }),
-
   selectTrack: (trackId, clipId) => {
     const proj = get().project;
     const trk = proj?.tracks.find((t) => t.id === trackId);
-    const chosenClip = clipId !== undefined ? clipId : trk?.clips[0]?.id || null;
-    let tab = get().activeBottomTab;
-    if (trk) {
-      if (trk.type === 'drums' && tab === 'piano_roll') tab = 'step_seq';
-      else if (trk.type === 'audio' && (tab === 'piano_roll' || tab === 'step_seq')) tab = 'vocal_studio';
-      else if ((trk.type === 'midi' || trk.type === 'sf2') && (tab === 'step_seq' || tab === 'vocal_studio')) tab = 'piano_roll';
-    }
-    set({ selectedTrackId: trackId, selectedClipId: chosenClip, activeBottomTab: tab });
+    const resolvedClip = clipId !== undefined ? clipId : trk?.clips[0]?.id || null;
+    set({ selectedTrackId: trackId, selectedClipId: resolvedClip });
   },
 
-  // --- Transport ---
+  // --- Transport Audio ---
 
   play: async () => {
     const proj = get().project;
     if (!proj) return;
-    if (!get().backendOnline || !get().wsConnected) {
-      try {
-        const api = (window as unknown as { aetherDesktop?: { ensureBackend?: () => Promise<{ online: boolean }> } }).aetherDesktop;
-        if (api?.ensureBackend) {
-          const res = await api.ensureBackend();
-          if (res?.online) set({ backendOnline: true });
-        }
-      } catch {
-        // ignore outside Electron
-      }
-    }
     audioEngine.syncProject(proj);
-    const res = await audioEngine.play(get().currentBeat);
+    const curBeat = usePlaybackStore.getState().currentBeat;
+    const res = await audioEngine.play(curBeat);
     set({ isPlaying: true });
     if (res.missingAssets > 0) {
-      get().notify('Audio backend was offline — waking it up, press Play again in 1s if silent', 'ui');
+      get().notify(`${res.missingAssets} audio asset(s) missing or still loading`, 'ui');
     } else if (res.audioState !== 'running') {
       get().notify('Windows audio device suspended — click Play again or check output device', 'ui');
     }
@@ -521,12 +497,13 @@ export const useDawStore = create<DawStore>((set, get) => ({
     audioEngine.stop();
     const proj = get().project;
     const startB = proj?.transport.loop_enabled ? proj.transport.loop_start_beat : 0;
-    set({ isPlaying: false, currentBeat: startB, countInBeats: 0 });
+    usePlaybackStore.getState().setPlayhead(startB, 0);
+    set({ isPlaying: false });
   },
 
   seek: (beat) => {
     audioEngine.setPlayhead(beat);
-    set({ currentBeat: Math.max(0, beat) });
+    usePlaybackStore.getState().setPlayhead(Math.max(0, beat), 0);
   },
 
   setMicNoiseCancel: (v) => {
@@ -541,11 +518,20 @@ export const useDawStore = create<DawStore>((set, get) => ({
   toggleRecord: async () => {
     const st = get();
     if (st.isRecording) {
-      set({ isRecording: false, isPlaying: false, busyLabel: st.micNoiseCancel ? 'Saving & cleaning background noise...' : 'Saving vocal take...' });
+      set({
+        isRecording: false,
+        isPlaying: false,
+        busyLabel: st.micNoiseCancel ? 'Saving & cleaning background noise...' : 'Saving vocal take...',
+      });
       try {
         const rec = await audioEngine.stopRecording();
         if (rec) {
-          const clip = await st.uploadAudioFile(rec.trackId, rec.blob, `Vocal Take ${new Date().toLocaleTimeString()}`, rec.startBeat);
+          const clip = await st.uploadAudioFile(
+            rec.trackId,
+            rec.blob,
+            `Vocal Take ${new Date().toLocaleTimeString()}`,
+            rec.startBeat
+          );
           if (clip && st.micNoiseCancel) {
             await get().processVocalClip(rec.trackId, clip.id, {
               vocal_chain: { ...clip.vocal_chain, denoise_amount: 0.65 },
@@ -554,12 +540,12 @@ export const useDawStore = create<DawStore>((set, get) => ({
           set({ showInspector: true, inspectorTab: 'basic' });
           st.notify(
             st.micNoiseCancel
-              ? 'Vocal recorded & denoised (raw take preserved — adjust Denoise & Auto-Tune in Properties)'
-              : 'Recorded vocal take saved (use Properties for Denoise & Auto-Tune)',
+              ? 'Vocal recorded & denoised (raw take preserved)'
+              : 'Recorded vocal take saved',
             'ui'
           );
         } else {
-          st.notify('No microphone audio was captured — check Windows mic permissions/input device', 'error');
+          st.notify('No microphone audio captured — check Windows mic permissions/input device', 'error');
         }
       } finally {
         set({ busyLabel: null });
@@ -569,7 +555,6 @@ export const useDawStore = create<DawStore>((set, get) => ({
 
     const proj = st.project;
     if (!proj) return;
-    // Always prioritize the currently selected audio track first, then any armed audio track!
     let target =
       proj.tracks.find((t) => t.id === st.selectedTrackId && t.type === 'audio') ||
       [...proj.tracks].reverse().find((t) => t.type === 'audio' && t.armed) ||
@@ -582,60 +567,46 @@ export const useDawStore = create<DawStore>((set, get) => ({
     try {
       set({ selectedTrackId: target.id, activeBottomTab: 'vocal_studio', isRecording: true, isPlaying: true });
       await audioEngine.startRecording(target.id);
-      st.notify(
-        `Recording onto '${target.name}'${st.micNoiseCancel ? ' (Auto-Denoise ON)' : ''}`,
-        'ui'
-      );
+      st.notify(`Recording onto '${target.name}'${st.micNoiseCancel ? ' (Auto-Denoise ON)' : ''}`, 'ui');
     } catch (err: any) {
       set({ isRecording: false, isPlaying: false });
       st.notify(`Microphone unavailable: ${err?.message || err}`, 'error');
     }
   },
 
-  // --- State Mutations ---
+  // --- Unified Rust Command Mutations ---
 
   commitProject: async (next, summary, pushUndo = true) => {
     set({ project: next });
     audioEngine.syncProject(next);
     try {
-      await apiFetch('/api/project/replace', {
-        method: 'POST',
-        body: JSON.stringify({ project: next, push_undo: pushUndo, source: 'ui', summary }),
+      await virgoBridge.execute('project.replace', {
+        project: next,
+        push_undo: pushUndo,
+        summary,
       });
     } catch (err: any) {
-      get().notify(`Sync error: ${err?.message}`, 'error');
+      get().notify(`Sync error: ${err?.message || err}`, 'error');
     }
   },
 
   createTrackGroup: async (name, color, initialTrackIds = []) => {
-    const proj = get().project;
-    if (!proj) return null;
-    const clean = (name || '').trim() || `Group ${(proj.track_groups?.length || 0) + 1}`;
+    const clean = (name || '').trim() || `Group ${(get().project?.track_groups?.length || 0) + 1}`;
     const palette = ['#f472b6', '#38bdf8', '#4ade80', '#facc15', '#a78bfa', '#fb923c'];
-    const grpColor = color || palette[(proj.track_groups?.length || 0) % palette.length];
-    const gid = `grp_${Math.random().toString(16).slice(2, 10)}`;
-    const next = structuredClone(proj);
-    if (!next.track_groups) next.track_groups = [];
-    next.track_groups.push({ id: gid, name: clean, color: grpColor, collapsed: false });
-    if (initialTrackIds.length > 0) {
-      const idSet = new Set(initialTrackIds);
-      for (const t of next.tracks) {
-        if (idSet.has(t.id)) t.group_id = gid;
-      }
-    }
-    await get().commitProject(next, `Created track group '${clean}'`);
-    return gid;
+    const grpColor = color || palette[(get().project?.track_groups?.length || 0) % palette.length];
+    const res = await virgoBridge.execute('group.create', {
+      name: clean,
+      color: grpColor,
+      track_ids: initialTrackIds,
+    });
+    return res.data?.group?.id || null;
   },
 
   assignTrackToGroup: async (trackId, groupId) => {
-    const proj = get().project;
-    if (!proj) return;
-    const next = structuredClone(proj);
-    const trk = next.tracks.find((t) => t.id === trackId);
-    if (!trk) return;
-    trk.group_id = groupId || null;
-    const grpName = groupId ? next.track_groups?.find((g) => g.id === groupId)?.name || 'group' : 'Ungrouped';
-    await get().commitProject(next, `Assigned '${trk.name}' -> ${grpName}`);
+    await virgoBridge.execute('track.mixer', {
+      track_id: trackId,
+      updates: { group_id: groupId || null },
+    });
   },
 
   toggleGroupMute: async (groupId) => {
@@ -644,11 +615,8 @@ export const useDawStore = create<DawStore>((set, get) => ({
     const next = structuredClone(proj);
     const members = next.tracks.filter((t) => t.group_id === groupId);
     if (members.length === 0) return;
-    const allMuted = members.every((t) => t.mute);
-    const targetMute = !allMuted;
-    for (const t of members) {
-      t.mute = targetMute;
-    }
+    const targetMute = !members.every((t) => t.mute);
+    for (const t of members) t.mute = targetMute;
     const grpName = next.track_groups?.find((g) => g.id === groupId)?.name || 'Group';
     await get().commitProject(next, `${targetMute ? 'Muted' : 'Unmuted'} group '${grpName}' (${members.length} tracks)`);
   },
@@ -659,16 +627,11 @@ export const useDawStore = create<DawStore>((set, get) => ({
     const next = structuredClone(proj);
     const members = next.tracks.filter((t) => t.group_id === groupId);
     if (members.length === 0) return;
-    const allSoloed = members.every((t) => t.solo);
-    const targetSolo = !allSoloed;
+    const targetSolo = !members.every((t) => t.solo);
     if (exclusive && targetSolo) {
-      for (const t of next.tracks) {
-        t.solo = t.group_id === groupId;
-      }
+      for (const t of next.tracks) t.solo = t.group_id === groupId;
     } else {
-      for (const t of members) {
-        t.solo = targetSolo;
-      }
+      for (const t of members) t.solo = targetSolo;
     }
     const grpName = next.track_groups?.find((g) => g.id === groupId)?.name || 'Group';
     await get().commitProject(next, `${targetSolo ? 'Soloed' : 'Unsoloed'} group '${grpName}' (${members.length} tracks)`);
@@ -697,13 +660,13 @@ export const useDawStore = create<DawStore>((set, get) => ({
   },
 
   undo: async () => {
-    const res = await apiFetch('/api/project/undo', { method: 'POST' });
-    if (res.ok) get().notify('Undo', 'ui');
+    const res = await virgoBridge.execute('history.undo');
+    if (res.data?.ok) get().notify('Undo', 'ui');
   },
 
   redo: async () => {
-    const res = await apiFetch('/api/project/redo', { method: 'POST' });
-    if (res.ok) get().notify('Redo', 'ui');
+    const res = await virgoBridge.execute('history.redo');
+    if (res.data?.ok) get().notify('Redo', 'ui');
   },
 
   createProject: async (name, genre, bpm, key, scale, withStarterTracks = true) => {
@@ -713,30 +676,28 @@ export const useDawStore = create<DawStore>((set, get) => ({
     set({ busyLabel: `Creating '${cleanName}'...` });
     try {
       audioEngine.pause();
-      const res = await apiFetch<{ project: ProjectState }>('/api/project/new', {
-        method: 'POST',
-        body: JSON.stringify({
-          name: cleanName,
-          genre: cleanGenre,
-          bpm: cleanBpm,
-          key,
-          scale,
-          with_starter_tracks: withStarterTracks,
-          source: 'ui',
-        }),
-      });
-      if (res?.project) {
-        const firstTrack = res.project.tracks[0] || null;
-        const firstClip = firstTrack?.clips[0] || null;
+      audioEngine.clearProjectAudioCache();
+      const params: Record<string, any> = {
+        name: cleanName,
+        genre: cleanGenre,
+        bpm: cleanBpm,
+        with_starter_tracks: withStarterTracks,
+      };
+      if (key) params.key = key;
+      if (scale) params.scale = scale;
+      const res = await virgoBridge.execute('project.create', params);
+      const created: ProjectState | undefined = res.data?.project;
+      if (created) {
+        const firstTrack = created.tracks[0] || null;
+        usePlaybackStore.getState().setPlayhead(0, 0);
         set({
-          project: res.project,
+          project: created,
           isPlaying: false,
-          currentBeat: 0,
           selectedTrackId: firstTrack?.id || null,
-          selectedClipId: firstClip?.id || null,
+          selectedClipId: firstTrack?.clips[0]?.id || null,
         });
         audioEngine.setPlayhead(0);
-        audioEngine.syncProject(res.project);
+        audioEngine.syncProject(created);
       }
       get().notify(`Created session '${cleanName}'`, 'ui');
     } catch (err: any) {
@@ -748,34 +709,32 @@ export const useDawStore = create<DawStore>((set, get) => ({
   },
 
   saveProject: async (path) => {
-    const res = await apiFetch('/api/project/save', {
-      method: 'POST',
-      body: JSON.stringify({ path: path || null, source: 'ui' }),
-    });
-    get().notify(`Saved ${res.file_path}`, 'ui');
-    return res.file_path || null;
+    const params: Record<string, any> = {};
+    if (path) params.project_path = path;
+    const res = await virgoBridge.execute('project.save', params);
+    const saved = res.data?.file_path || null;
+    get().notify(`Saved ${saved || 'project'}`, 'ui');
+    return saved;
   },
 
   loadProject: async (path) => {
     set({ busyLabel: 'Loading session...' });
     try {
       audioEngine.pause();
-      const res = await apiFetch<{ project: ProjectState }>('/api/project/load', {
-        method: 'POST',
-        body: JSON.stringify({ path, source: 'ui' }),
-      });
-      if (res?.project) {
-        const firstTrack = res.project.tracks[0] || null;
-        const firstClip = firstTrack?.clips[0] || null;
+      audioEngine.clearProjectAudioCache();
+      const res = await virgoBridge.execute('project.load', { project_path: path });
+      const loaded: ProjectState | undefined = res.data?.project;
+      if (loaded) {
+        const firstTrack = loaded.tracks[0] || null;
+        usePlaybackStore.getState().setPlayhead(0, 0);
         set({
-          project: res.project,
+          project: loaded,
           isPlaying: false,
-          currentBeat: 0,
           selectedTrackId: firstTrack?.id || null,
-          selectedClipId: firstClip?.id || null,
+          selectedClipId: firstTrack?.clips[0]?.id || null,
         });
         audioEngine.setPlayhead(0);
-        audioEngine.syncProject(res.project);
+        audioEngine.syncProject(loaded);
       }
       get().notify('Project loaded', 'ui');
     } catch (err: any) {
@@ -787,8 +746,8 @@ export const useDawStore = create<DawStore>((set, get) => ({
   },
 
   listSavedProjects: async () => {
-    const res = await apiFetch<{ projects: any[] }>('/api/projects');
-    return res.projects || [];
+    const res = await virgoBridge.execute('project.list');
+    return res.data?.projects || [];
   },
 
   updateTransport: async (updates) => {
@@ -798,28 +757,26 @@ export const useDawStore = create<DawStore>((set, get) => ({
       set({ project: next });
       audioEngine.syncProject(next);
     }
-    await apiFetch('/api/transport', {
-      method: 'POST',
-      body: JSON.stringify({ updates, source: 'ui' }),
-    });
+    await virgoBridge.execute('transport.update', { updates });
   },
 
   addTrack: async (name, trackType, presetName) => {
-    const res = await apiFetch<{ track: Track }>('/api/tracks', {
-      method: 'POST',
-      body: JSON.stringify({ name, track_type: trackType, preset_name: presetName, source: 'ui' }),
-    });
-    get().selectTrack(res.track.id, null);
+    const params: Record<string, any> = { name, track_type: trackType };
+    if (presetName) params.preset_name = presetName;
+    const res = await virgoBridge.execute('track.add', params);
+    if (res.data?.track?.id) get().selectTrack(res.data.track.id, null);
   },
 
   deleteTrack: async (trackId) => {
     const prevProj = get().project;
     if (prevProj) {
       const remaining = prevProj.tracks.filter((t) => t.id !== trackId);
-      if (remaining.length === prevProj.tracks.length) return; // already removed
+      if (remaining.length === prevProj.tracks.length) return;
       const nextProj: ProjectState = { ...prevProj, tracks: remaining };
       const wasSelected = get().selectedTrackId === trackId;
-      const nextTrack = wasSelected ? remaining[0] || null : remaining.find((t) => t.id === get().selectedTrackId) || null;
+      const nextTrack = wasSelected
+        ? remaining[0] || null
+        : remaining.find((t) => t.id === get().selectedTrackId) || null;
       const nextClip = wasSelected
         ? nextTrack?.clips[0]?.id || null
         : nextTrack?.clips.some((c) => c.id === get().selectedClipId)
@@ -833,20 +790,10 @@ export const useDawStore = create<DawStore>((set, get) => ({
       audioEngine.syncProject(nextProj);
     }
     try {
-      await apiFetch(`/api/tracks/${encodeURIComponent(trackId)}?source=ui`, { method: 'DELETE' });
+      await virgoBridge.execute('track.delete', { track_id: trackId });
     } catch (err: any) {
-      // Ignore 404 from rapid double-click on already-deleted track; otherwise resync from server
-      if (!String(err?.message || '').includes('404')) {
+      if (err?.code !== 'NOT_FOUND') {
         get().notify(`Delete track error: ${err?.message || err}`, 'error');
-        try {
-          const fresh = await apiFetch<{ project: ProjectState }>('/api/state');
-          if (fresh?.project) {
-            set({ project: fresh.project });
-            audioEngine.syncProject(fresh.project);
-          }
-        } catch {
-          // ignore
-        }
       }
     }
   },
@@ -861,17 +808,11 @@ export const useDawStore = create<DawStore>((set, get) => ({
       set({ project: next });
       audioEngine.syncProject(next);
     }
-    await apiFetch(`/api/tracks/${encodeURIComponent(trackId)}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ updates, source: 'ui' }),
-    });
+    await virgoBridge.execute('track.mixer', { track_id: trackId, updates });
   },
 
   setTrackInstrument: async (trackId, body) => {
-    await apiFetch(`/api/tracks/${encodeURIComponent(trackId)}/instrument`, {
-      method: 'POST',
-      body: JSON.stringify({ ...body, source: 'ui' }),
-    });
+    await virgoBridge.execute('track.instrument', { track_id: trackId, ...body });
   },
 
   setSynthParams: async (trackId, updates) => {
@@ -888,49 +829,55 @@ export const useDawStore = create<DawStore>((set, get) => ({
       set({ project: next });
       audioEngine.syncProject(next);
     }
-    await apiFetch(`/api/tracks/${encodeURIComponent(trackId)}/synth`, {
-      method: 'POST',
-      body: JSON.stringify({ updates, source: 'ui' }),
-    });
+    await virgoBridge.execute('track.synth', { track_id: trackId, updates });
   },
 
   addOrUpdateFX: async (trackId, fxType, params, enabled = true, fxId, remove = false) => {
-    await apiFetch(`/api/tracks/${encodeURIComponent(trackId)}/fx`, {
-      method: 'POST',
-      body: JSON.stringify({ fx_type: fxType, params, enabled, fx_id: fxId, remove, source: 'ui' }),
-    });
+    const req: Record<string, any> = {
+      track_id: trackId,
+      fx_type: fxType,
+      enabled,
+      remove,
+    };
+    if (params) req.params = params;
+    if (fxId) req.fx_id = fxId;
+    await virgoBridge.execute('track.fx', req);
   },
 
   generateChords: async (trackId, opts) => {
-    await apiFetch(`/api/tracks/${encodeURIComponent(trackId)}/midi/chords`, {
-      method: 'POST',
-      body: JSON.stringify({ ...opts, source: 'ui' }),
-    });
+    await virgoBridge.execute('midi.chords', { track_id: trackId, ...opts });
   },
 
   humanizeMidi: async (trackId, clipId) => {
-    await apiFetch(`/api/tracks/${encodeURIComponent(trackId)}/midi/humanize`, {
-      method: 'POST',
-      body: JSON.stringify({ clip_id: clipId || null, timing_jitter_beats: 0.03, velocity_jitter: 10, source: 'ui' }),
-    });
+    const params: Record<string, any> = {
+      track_id: trackId,
+      timing_jitter_beats: 0.03,
+      velocity_jitter: 10,
+    };
+    if (clipId) params.clip_id = clipId;
+    await virgoBridge.execute('midi.humanize', params);
     get().notify('Humanized timing & velocity', 'ui');
   },
 
+  // --- Transitional Phase 1 Scoped DSP Bridge (replaced in pure Rust in Phases 2 & 3) ---
+
   uploadAudioFile: async (trackId, file, clipName, startBeat = 0) => {
-    const form = new FormData();
-    form.append('file', file, file instanceof File ? file.name : 'recording.wav');
-    form.append('start_beat', String(startBeat));
-    form.append('clip_name', clipName);
-    form.append('source', 'ui');
-    const res = await apiFetch<{ clip: Clip }>(`/api/tracks/${encodeURIComponent(trackId)}/audio/upload`, {
-      method: 'POST',
-      body: form,
+    const bytes_b64 = await fileToBase64(file);
+    const res = await virgoBridge.dspBridge('upload_audio', {
+      track_id: trackId,
+      bytes_b64,
+      filename: file instanceof File ? file.name : 'recording.wav',
+      start_beat: startBeat,
+      clip_name: clipName,
     });
-    set({ selectedTrackId: trackId, selectedClipId: res.clip.id });
-    if (res.clip.raw_audio_path) {
-      await audioEngine.loadAudioBuffer(res.clip.raw_audio_path, true);
+    const clip: Clip | null = res.clip || null;
+    if (clip) {
+      set({ selectedTrackId: trackId, selectedClipId: clip.id });
+      if (clip.raw_audio_path) {
+        await audioEngine.loadAudioBuffer(clip.raw_audio_path, true);
+      }
     }
-    return res.clip;
+    return clip;
   },
 
   importExternalAudioFile: async (file, targetTrackId, startBeat) => {
@@ -945,14 +892,12 @@ export const useDawStore = create<DawStore>((set, get) => ({
           tid = existingAudio.id;
         } else {
           const baseName = file.name.replace(/\.[^.]+$/, '').slice(0, 24) || 'Imported Audio';
-          const created = await apiFetch<{ track: Track }>('/api/tracks', {
-            method: 'POST',
-            body: JSON.stringify({ name: baseName, track_type: 'audio', source: 'ui' }),
-          });
-          tid = created.track.id;
+          const created = await virgoBridge.execute('track.add', { name: baseName, track_type: 'audio' });
+          tid = created.data?.track?.id;
         }
       }
-      const beat = startBeat !== undefined ? startBeat : Math.max(0, Math.round(get().currentBeat * 4) / 4);
+      const curBeat = usePlaybackStore.getState().currentBeat;
+      const beat = startBeat !== undefined ? startBeat : Math.max(0, Math.round(curBeat * 4) / 4);
       const clipName = file.name.replace(/\.[^.]+$/, '');
       const clip = await get().uploadAudioFile(tid!, file, clipName, beat);
       if (clip) {
@@ -969,15 +914,21 @@ export const useDawStore = create<DawStore>((set, get) => ({
   },
 
   processVocalClip: async (trackId, clipId, payload) => {
-    set({ busyLabel: payload.apply_to_all ? 'Applying Voice Changer to all audio clips...' : 'Applying Voice Changer & Vocal DSP...' });
+    set({
+      busyLabel: payload.apply_to_all
+        ? 'Applying Voice Changer to all audio clips...'
+        : 'Applying Voice Changer & Vocal DSP...',
+    });
     try {
-      const res = await apiFetch<{ clip: Clip }>(`/api/tracks/${encodeURIComponent(trackId)}/vocal/process`, {
-        method: 'POST',
-        body: JSON.stringify({ clip_id: clipId, ...payload, source: 'ui' }),
+      const res = await virgoBridge.dspBridge('process_vocal', {
+        track_id: trackId,
+        clip_id: clipId,
+        ...payload,
       });
-      if (res.clip.processed_audio_path) {
-        audioEngine.invalidateAudioCache(res.clip.processed_audio_path);
-        await audioEngine.loadAudioBuffer(res.clip.processed_audio_path, true);
+      const clip: Clip | null = res.clip || null;
+      if (clip?.processed_audio_path) {
+        audioEngine.invalidateAudioCache(clip.processed_audio_path);
+        await audioEngine.loadAudioBuffer(clip.processed_audio_path, true);
       }
       get().notify(
         payload.apply_to_all
@@ -985,7 +936,7 @@ export const useDawStore = create<DawStore>((set, get) => ({
           : 'Voice Changer / Vocal FX applied (Ctrl+Z to undo)',
         'ui'
       );
-      return res.clip;
+      return clip;
     } catch (err: any) {
       get().notify(`Voice processing error: ${err?.message || err}`, 'error');
       return null;
@@ -997,16 +948,19 @@ export const useDawStore = create<DawStore>((set, get) => ({
   generateVocaloid: async (trackId, payload) => {
     set({ busyLabel: 'Synthesizing Vocaloid singing track...' });
     try {
-      const res = await apiFetch<{ clip: Clip }>(`/api/tracks/${encodeURIComponent(trackId)}/vocaloid`, {
-        method: 'POST',
-        body: JSON.stringify({ ...payload, source: 'ui' }),
+      const res = await virgoBridge.dspBridge('generate_vocaloid', {
+        track_id: trackId,
+        ...payload,
       });
-      set({ selectedTrackId: trackId, selectedClipId: res.clip.id, showInspector: true });
-      if (res.clip.raw_audio_path) {
-        await audioEngine.loadAudioBuffer(res.clip.raw_audio_path, true);
+      const clip: Clip | null = res.clip || null;
+      if (clip) {
+        set({ selectedTrackId: trackId, selectedClipId: clip.id, showInspector: true });
+        if (clip.raw_audio_path) {
+          await audioEngine.loadAudioBuffer(clip.raw_audio_path, true);
+        }
+        get().notify(`Generated Vocaloid clip '${clip.name}'`, 'ui');
       }
-      get().notify(`Generated Vocaloid clip '${res.clip.name}'`, 'ui');
-      return res.clip;
+      return clip;
     } finally {
       set({ busyLabel: null });
     }
@@ -1015,16 +969,16 @@ export const useDawStore = create<DawStore>((set, get) => ({
   bounceMidiClip: async (trackId, clipId) => {
     set({ busyLabel: 'Rendering MIDI clip to editable waveform...' });
     try {
-      const res = await apiFetch<{ track: Track; clip: Clip }>(
-        `/api/tracks/${encodeURIComponent(trackId)}/clips/${encodeURIComponent(clipId)}/bounce?source=ui`,
-        { method: 'POST' }
-      );
-      if (res.clip.raw_audio_path) {
+      const res = await virgoBridge.dspBridge('bounce_midi', { track_id: trackId, clip_id: clipId });
+      if (res.clip?.raw_audio_path) {
         await audioEngine.loadAudioBuffer(res.clip.raw_audio_path, true);
       }
-      set({ selectedTrackId: res.track.id, selectedClipId: res.clip.id, showInspector: true });
-      get().notify(`Bounced '${res.clip.name}' to audio waveform`, 'ui');
-      return res;
+      if (res.track && res.clip) {
+        set({ selectedTrackId: res.track.id, selectedClipId: res.clip.id, showInspector: true });
+        get().notify(`Bounced '${res.clip.name}' to audio waveform`, 'ui');
+        return { track: res.track, clip: res.clip };
+      }
+      return null;
     } catch (err: any) {
       get().notify(`Bounce failed: ${err?.message || err}`, 'error');
       return null;
@@ -1034,12 +988,12 @@ export const useDawStore = create<DawStore>((set, get) => ({
   },
 
   splitSelectedClipAtPlayhead: async () => {
-    const { project, selectedTrackId, selectedClipId, currentBeat, commitProject } = get();
+    const { project, selectedTrackId, selectedClipId, commitProject } = get();
     if (!project || !selectedTrackId || !selectedClipId) return;
     const trk = project.tracks.find((t) => t.id === selectedTrackId);
     const clip = trk?.clips.find((c) => c.id === selectedClipId);
     if (!trk || !clip) return;
-    const cut = currentBeat;
+    const cut = usePlaybackStore.getState().currentBeat;
     if (cut <= clip.start_beat + 0.12 || cut >= clip.start_beat + clip.duration_beats - 0.12) {
       get().notify('Move the playhead inside the selected clip to split it', 'ui');
       return;
@@ -1063,14 +1017,18 @@ export const useDawStore = create<DawStore>((set, get) => ({
         .filter((n) => n.start_beat < leftDur)
         .map((n) => ({ ...n, duration_beat: Math.min(n.duration_beat, leftDur - n.start_beat) }));
     } else {
-      const rate = c.playback_rate ?? 1.0;
       rightClip.offset_beats = (c.offset_beats || 0) + leftDur;
       if (c.waveform_peaks?.length > 4) {
-        const splitIdx = Math.max(1, Math.min(c.waveform_peaks.length - 1, Math.round((leftDur / Math.max(0.01, c.duration_beats)) * c.waveform_peaks.length)));
+        const splitIdx = Math.max(
+          1,
+          Math.min(
+            c.waveform_peaks.length - 1,
+            Math.round((leftDur / Math.max(0.01, c.duration_beats)) * c.waveform_peaks.length)
+          )
+        );
         rightClip.waveform_peaks = c.waveform_peaks.slice(splitIdx);
         c.waveform_peaks = c.waveform_peaks.slice(0, splitIdx);
       }
-      void rate;
     }
     c.duration_beats = leftDur;
     t.clips.push(rightClip);
@@ -1110,7 +1068,7 @@ export const useDawStore = create<DawStore>((set, get) => ({
 
   fetchSfxLibrary: async () => {
     try {
-      const lib = await apiFetch<{ sfx_dir: string; categories: string[]; items: SfxItem[] }>('/api/sfx/list');
+      const lib = await virgoBridge.sfxList();
       set({ sfxLibrary: lib });
     } catch {
       // ignore if offline
@@ -1120,13 +1078,7 @@ export const useDawStore = create<DawStore>((set, get) => ({
   uploadSfxFile: async (file, category) => {
     set({ busyLabel: `Adding SFX '${file.name}'...` });
     try {
-      const form = new FormData();
-      form.append('file', file, file.name);
-      form.append('category', category);
-      const res = await apiFetch<{ item: SfxItem; library: { sfx_dir: string; categories: string[]; items: SfxItem[] } }>(
-        '/api/sfx/upload',
-        { method: 'POST', body: form }
-      );
+      const res = await virgoBridge.sfxUpload(file, category);
       set({ sfxLibrary: res.library });
       get().notify(`Added '${res.item.name}' to SFX/${category}`, 'ui');
       return res.item;
@@ -1141,23 +1093,32 @@ export const useDawStore = create<DawStore>((set, get) => ({
   addSfxToTimeline: async (sfxPath, startBeat, trackId, clipName) => {
     set({ busyLabel: 'Placing SFX on timeline...' });
     try {
-      const beat = startBeat !== undefined ? startBeat : Math.max(0, Math.round(get().currentBeat * 4) / 4);
-      const res = await apiFetch<{ track_id: string; clip: Clip }>('/api/sfx/add-to-timeline', {
-        method: 'POST',
-        body: JSON.stringify({
-          sfx_path: sfxPath,
-          start_beat: beat,
-          track_id: trackId || null,
-          clip_name: clipName || null,
-          source: 'ui',
-        }),
-      });
-      if (res.clip.raw_audio_path) {
-        await audioEngine.loadAudioBuffer(res.clip.raw_audio_path, true);
+      const curBeat = usePlaybackStore.getState().currentBeat;
+      const beat = startBeat !== undefined ? startBeat : Math.max(0, Math.round(curBeat * 4) / 4);
+      const bytes = await virgoBridge.readAudioAsset(sfxPath);
+      const blob = new Blob([bytes], { type: 'audio/wav' });
+      let tid = trackId || null;
+      const proj = get().project;
+      if (!tid && proj) {
+        const sfxTrk = proj.tracks.find((t) => t.type === 'audio' && t.name.toLowerCase().includes('sfx'));
+        if (sfxTrk) {
+          tid = sfxTrk.id;
+        } else {
+          const added = await virgoBridge.execute('track.add', {
+            name: 'SFX',
+            track_type: 'audio',
+            bus: 'instruments',
+            color: '#f59e0b',
+          });
+          tid = added.data?.track?.id;
+        }
       }
-      set({ selectedTrackId: res.track_id, selectedClipId: res.clip.id, showInspector: true });
-      get().notify(`Placed SFX '${res.clip.name}' at beat ${beat.toFixed(1)}`, 'ui');
-      return res.clip;
+      const clip = await get().uploadAudioFile(tid!, blob, clipName || 'SFX', beat);
+      if (clip) {
+        set({ selectedTrackId: tid, selectedClipId: clip.id, showInspector: true });
+        get().notify(`Placed SFX '${clip.name}' at beat ${beat.toFixed(1)}`, 'ui');
+      }
+      return clip;
     } catch (err: any) {
       get().notify(`SFX add failed: ${err?.message || err}`, 'error');
       return null;
@@ -1166,35 +1127,34 @@ export const useDawStore = create<DawStore>((set, get) => ({
     }
   },
 
-  getElevenLabsStatus: async () => {
-    return apiFetch('/api/integrations/elevenlabs/status');
-  },
+  getElevenLabsStatus: async () => virgoBridge.secretsStatus(),
 
   saveElevenLabsKey: async (apiKey, testConnection = false) => {
-    return apiFetch('/api/integrations/elevenlabs/config', {
-      method: 'POST',
-      body: JSON.stringify({ api_key: apiKey, test_connection: testConnection }),
-    });
+    const status = await virgoBridge.secretsSetElevenLabs(apiKey);
+    let voices: any[] = [];
+    if (testConnection && status.configured) {
+      voices = await get().fetchElevenLabsVoices();
+    }
+    return { ...status, voices };
   },
 
   fetchElevenLabsVoices: async () => {
-    const res = await apiFetch<{ voices: any[] }>('/api/integrations/elevenlabs/voices');
+    const res = await virgoBridge.dspBridge('elevenlabs_voices');
     return res.voices || [];
   },
 
   generateElevenLabsTts: async (payload) => {
     set({ busyLabel: 'Generating ElevenLabs voice...' });
     try {
-      const res = await apiFetch<{ track_id: string; clip: Clip }>('/api/integrations/elevenlabs/tts', {
-        method: 'POST',
-        body: JSON.stringify({ ...payload, source: 'ui' }),
-      });
-      if (res.clip.raw_audio_path) {
+      const res = await virgoBridge.dspBridge('elevenlabs_tts', payload);
+      if (res.clip?.raw_audio_path) {
         await audioEngine.loadAudioBuffer(res.clip.raw_audio_path, true);
       }
-      set({ selectedTrackId: res.track_id, selectedClipId: res.clip.id, showInspector: true, inspectorTab: 'basic' });
-      get().notify(`Generated ElevenLabs clip '${res.clip.name}'`, 'ui');
-      return res.clip;
+      if (res.clip) {
+        set({ selectedTrackId: res.track_id, selectedClipId: res.clip.id, showInspector: true, inspectorTab: 'basic' });
+        get().notify(`Generated ElevenLabs clip '${res.clip.name}'`, 'ui');
+      }
+      return res.clip || null;
     } catch (err: any) {
       get().notify(`ElevenLabs error: ${err?.message || err}`, 'error');
       return null;
@@ -1206,10 +1166,7 @@ export const useDawStore = create<DawStore>((set, get) => ({
   runMixAnalysis: async () => {
     set({ busyLabel: 'Rendering mix & computing LUFS/spectrum...' });
     try {
-      const res = await apiFetch<{ preview_path: string; analysis: MixAnalysis }>('/api/render/preview', {
-        method: 'POST',
-        body: JSON.stringify({}),
-      });
+      const res = await virgoBridge.dspBridge('render_preview');
       set({ lastAnalysis: res.analysis, lastPreviewPath: res.preview_path });
       return res.analysis;
     } finally {
@@ -1220,27 +1177,9 @@ export const useDawStore = create<DawStore>((set, get) => ({
   applyMixFixes: async () => {
     set({ busyLabel: 'Mix Doctor analyzing & applying surgical fixes...' });
     try {
-      const res = await apiFetch<{
-        applied_fixes: Array<{ id: string; title: string; detail: string }>;
-        before_analysis: MixAnalysis;
-        after_analysis: MixAnalysis;
-        project: ProjectState;
-        can_undo: boolean;
-        can_redo: boolean;
-      }>('/api/mix/auto-fix', {
-        method: 'POST',
-        body: JSON.stringify({ source: 'ui' }),
-      });
-      if (res.project) {
-        set({
-          project: res.project,
-          canUndo: !!res.can_undo,
-          canRedo: !!res.can_redo,
-          lastAnalysis: res.after_analysis,
-        });
-        audioEngine.syncProject(res.project);
-      }
-      if (res.applied_fixes.length > 0) {
+      const res = await virgoBridge.dspBridge('auto_fix_mix');
+      if (res.after_analysis) set({ lastAnalysis: res.after_analysis });
+      if (res.applied_fixes?.length > 0) {
         get().notify(
           `Mix Doctor applied ${res.applied_fixes.length} fix(es) — press Ctrl+Z anytime to revert`,
           'ui'
@@ -1257,10 +1196,7 @@ export const useDawStore = create<DawStore>((set, get) => ({
   exportSong: async (opts) => {
     set({ busyLabel: `Exporting ${opts.format.toUpperCase()} master${opts.export_stems !== 'none' ? ' + stems' : ''}...` });
     try {
-      const res = await apiFetch('/api/export', {
-        method: 'POST',
-        body: JSON.stringify(opts),
-      });
+      const res = await virgoBridge.dspBridge('export_song', opts);
       set({ lastAnalysis: res.analysis });
       get().notify(`Exported ${res.master_path}`, 'ui');
       return res;
@@ -1273,10 +1209,14 @@ export const useDawStore = create<DawStore>((set, get) => ({
     const label = opts.format === 'all' ? 'DAW files (.dawproject, .mid, .virgodaw)' : `.${opts.format}`;
     set({ busyLabel: `Exporting raw ${label}...` });
     try {
-      const res = await apiFetch('/api/export/daw', {
-        method: 'POST',
-        body: JSON.stringify(opts),
-      });
+      if (opts.format === 'virgodaw') {
+        const res = await virgoBridge.execute('project.export_virgodaw', {
+          export_name: opts.export_name || '',
+        });
+        get().notify(`Exported ${res.data?.virgodaw_path}`, 'ui');
+        return res.data;
+      }
+      const res = await virgoBridge.dspBridge('export_daw', opts);
       get().notify(`Exported raw ${label} to ${res.output_dir}`, 'ui');
       return res;
     } finally {
@@ -1286,36 +1226,34 @@ export const useDawStore = create<DawStore>((set, get) => ({
 
   searchBrain: async (query = 'virgo-studio') => {
     try {
-      const res = await apiFetch<{ results: VaultMemoryItem[] }>(
-        `/api/vault/search?q=${encodeURIComponent(query)}&limit=12`
-      );
-      set({ vaultItems: res.results || [] });
+      const res = await virgoBridge.execute('vault.search', { query, limit: 12 });
+      set({ vaultItems: res.data?.results || [] });
     } catch {
       set({ vaultItems: [] });
     }
   },
 
   saveToBrain: async (payload) => {
-    const res = await apiFetch('/api/vault/save-recipe', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
-    if (res.ok !== false) {
+    const res = await virgoBridge.execute('vault.save_recipe', payload);
+    const data = res.data || {};
+    if (data.ok !== false) {
       get().notify('Saved musical recipe to Vault', 'ui');
       await get().searchBrain();
-    } else if (res.error) {
-      get().notify(res.error, 'error');
+    } else if (data.error) {
+      get().notify(data.error, 'error');
     }
-    return res;
+    return data;
   },
 
   logBrainSession: async (summary, endSession = false) => {
-    const res = await apiFetch('/api/vault/log-session', {
-      method: 'POST',
-      body: JSON.stringify({ summary, domain: 'music', client: 'virgo-studio', end_session: endSession }),
+    const res = await virgoBridge.execute('vault.log_session', {
+      summary,
+      domain: 'music',
+      end_session: endSession,
     });
-    if (res.ok) get().notify('Logged session note to Vault', 'ui');
-    else if (res.error) get().notify(res.error, 'error');
-    return res;
+    const data = res.data || {};
+    if (data.ok) get().notify('Logged session note to Vault', 'ui');
+    else if (data.error) get().notify(data.error, 'error');
+    return data;
   },
 }));

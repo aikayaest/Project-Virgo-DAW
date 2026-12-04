@@ -9,6 +9,7 @@ import {
   X,
 } from 'lucide-react';
 import { useDawStore } from '../store/useDawStore';
+import { virgoBridge } from '../ipc/virgoBridge';
 import { useI18n } from '../data/i18n';
 import {
   UpdateAvailableModal,
@@ -48,7 +49,7 @@ export const VirgoTitleBar: React.FC = () => {
 
   const [openMenu, setOpenMenu] = useState<MenuKey>(null);
   const [isMaximized, setIsMaximized] = useState(false);
-  const [appVersion, setAppVersion] = useState<string>('1.11.2');
+  const [appVersion, setAppVersion] = useState<string>('2.0.0-alpha.1');
   const { lang, t } = useI18n();
   const isTr = lang === 'tr';
   const [updateInfo, setUpdateInfo] = useState<VirgoUpdateInfo | null>(null);
@@ -61,8 +62,7 @@ export const VirgoTitleBar: React.FC = () => {
   const [updateError, setUpdateError] = useState<string | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
 
-  const desktop = typeof window !== 'undefined' ? (window as any).aetherDesktop : null;
-  const hasNativeControls = Boolean(desktop?.windowClose);
+  const hasNativeControls = virgoBridge.isDesktop();
 
   const openChangelog = async () => {
     setShowChangelogModal(true);
@@ -71,7 +71,7 @@ export const VirgoTitleBar: React.FC = () => {
     }
     setChangelogLoading(true);
     try {
-      const res = await desktop?.getChangelog?.();
+      const res = await virgoBridge.getChangelog();
       if (res?.changelog) setChangelogText(res.changelog);
     } catch {
       // keep existing
@@ -81,11 +81,11 @@ export const VirgoTitleBar: React.FC = () => {
   };
 
   const runManualUpdateCheck = async (openPopupIfAvailable = false) => {
-    if (!desktop?.checkForUpdates) return;
+    if (!virgoBridge.isDesktop()) return;
     setCheckingUpdate(true);
     setUpdateError(null);
     try {
-      const info = await desktop.checkForUpdates();
+      const info = await virgoBridge.checkForUpdates();
       if (info && typeof info.updateAvailable === 'boolean') {
         setUpdateInfo(info);
         if (info.changelog) setChangelogText(info.changelog);
@@ -107,13 +107,13 @@ export const VirgoTitleBar: React.FC = () => {
   }, [updateInfo]);
 
   useEffect(() => {
-    if (!desktop) return;
-    desktop.getAppVersion?.().then((v: string) => {
+    if (!virgoBridge.isDesktop()) return;
+    virgoBridge.getAppVersion().then((v: string) => {
       if (v) setAppVersion(v);
     }).catch(() => {});
 
     const timer = window.setTimeout(() => {
-      desktop.checkForUpdates?.().then((info: any) => {
+      virgoBridge.checkForUpdates().then((info: any) => {
         if (info && typeof info.updateAvailable === 'boolean') {
           setUpdateInfo(info);
           if (info.changelog) setChangelogText(info.changelog);
@@ -133,34 +133,22 @@ export const VirgoTitleBar: React.FC = () => {
     }, 1800);
 
     return () => window.clearTimeout(timer);
-  }, [desktop]);
+  }, []);
 
   const handleRunUpdate = async () => {
-    if (!desktop?.runUpdate || !updateInfo) return;
-    setUpdating(true);
-    setUpdateError(null);
-    try {
-      const res = await desktop.runUpdate();
-      if (res && res.ok === false) {
-        setUpdateError(res.error || 'Updater failed to launch.');
-        setUpdating(false);
-        return;
-      }
-      setShowUpdatePopup(false);
-    } catch (err: any) {
-      setUpdateError(err?.message || 'Updater failed to launch.');
-      setUpdating(false);
-    }
+    if (!updateInfo?.releaseUrl) return;
+    window.open(updateInfo.releaseUrl, '_blank', 'noopener,noreferrer');
+    setShowUpdatePopup(false);
   };
 
   useEffect(() => {
-    if (!desktop?.windowIsMaximized) return;
-    desktop.windowIsMaximized().then((m: boolean) => setIsMaximized(Boolean(m))).catch(() => {});
-    const unsub = desktop.onWindowMaximizedChange?.((m: boolean) => setIsMaximized(Boolean(m)));
+    if (!virgoBridge.isDesktop()) return;
+    virgoBridge.windowIsMaximized().then((m: boolean) => setIsMaximized(Boolean(m))).catch(() => {});
+    const unsub = virgoBridge.onWindowMaximizedChange((m: boolean) => setIsMaximized(Boolean(m)));
     return () => {
-      if (typeof unsub === 'function') unsub();
+      unsub();
     };
-  }, [desktop]);
+  }, []);
 
   useEffect(() => {
     if (!openMenu) return;
@@ -185,7 +173,7 @@ export const VirgoTitleBar: React.FC = () => {
       const cur = Number(localStorage.getItem('virgo_ui_zoom') || '1') || 1;
       const next = delta === 'reset' ? 1 : Math.max(0.8, Math.min(1.35, Number((cur + delta).toFixed(2))));
       localStorage.setItem('virgo_ui_zoom', String(next));
-      desktop?.setZoomFactor?.(next);
+      void virgoBridge.setZoomFactor(next);
     } catch {
       // ignore
     }
@@ -196,10 +184,10 @@ export const VirgoTitleBar: React.FC = () => {
       { label: t('menu_sessions'), shortcut: 'Ctrl+O', action: () => setShowProjectModal(true) },
       { label: t('menu_save'), shortcut: 'Ctrl+S', action: () => void saveProject() },
       { label: t('menu_export'), action: () => setShowAnalyzerModal(true), dividerBefore: true },
-      { label: t('menu_open_folder'), action: () => desktop?.openExportsFolder?.() },
+      { label: t('menu_open_folder'), action: () => void virgoBridge.openExportsFolder() },
       { label: t('menu_settings'), shortcut: 'Ctrl+,', action: () => setShowSettingsModal(true), dividerBefore: true },
       ...(hasNativeControls
-        ? [{ label: t('menu_exit'), shortcut: 'Alt+F4', action: () => desktop?.windowClose?.(), dividerBefore: true, danger: true }]
+        ? [{ label: t('menu_exit'), shortcut: 'Alt+F4', action: () => void virgoBridge.windowClose(), dividerBefore: true, danger: true }]
         : []),
     ],
     edit: [
@@ -215,15 +203,12 @@ export const VirgoTitleBar: React.FC = () => {
       { label: t('menu_zoom_in'), shortcut: '+10%', action: () => adjustZoom(0.1), dividerBefore: true },
       { label: t('menu_zoom_out'), shortcut: '-10%', action: () => adjustZoom(-0.1) },
       { label: t('menu_zoom_reset'), shortcut: '100%', action: () => adjustZoom('reset') },
-      ...(desktop?.openDevTools
-        ? [{ label: t('menu_devtools'), action: () => desktop.openDevTools(), dividerBefore: true }]
-        : []),
     ],
     help: [
       { label: t('menu_tour'), action: () => startTour(uiMode === 'play' ? 'play' : 'pro') },
       { label: t('menu_guidebook'), shortcut: 'F1', action: () => setShowGuideModal(true) },
       { label: isTr ? 'Güncelleme Günlüğü' : 'Update Log', action: () => void openChangelog(), dividerBefore: true },
-      ...(desktop?.checkForUpdates
+      ...(hasNativeControls
         ? [{ label: isTr ? 'Güncellemeleri Denetle' : 'Check for Updates', action: () => void runManualUpdateCheck(true) }]
         : []),
       { label: t('menu_audio_settings'), shortcut: 'Ctrl+,', action: () => setShowSettingsModal(true), dividerBefore: true },
@@ -239,8 +224,9 @@ export const VirgoTitleBar: React.FC = () => {
 
   return (
     <div
+      data-tauri-drag-region
       className="h-9 shrink-0 select-none flex items-center justify-between bg-[#08060f] border-b border-[var(--v-border)]/80 text-[11px] relative z-40 virgo-drag"
-      onDoubleClick={() => desktop?.windowMaximizeToggle?.()}
+      onDoubleClick={() => void virgoBridge.windowMaximizeToggle()}
     >
       {/* Left: Virgo Brand Emblem + Custom Menu Bar */}
       <div className="flex items-center h-full pl-2.5 gap-2 virgo-no-drag" ref={menuRef}>
@@ -367,7 +353,7 @@ export const VirgoTitleBar: React.FC = () => {
         {hasNativeControls && (
           <div className="flex items-center h-full ml-1 border-l border-[var(--v-border)]/60">
             <button
-              onClick={() => desktop.windowMinimize()}
+              onClick={() => void virgoBridge.windowMinimize()}
               className="h-full w-11 flex items-center justify-center text-slate-400 hover:text-white hover:bg-white/10 transition-colors"
               title={isTr ? 'Küçült' : 'Minimize'}
               aria-label="Minimize"
@@ -375,7 +361,7 @@ export const VirgoTitleBar: React.FC = () => {
               <Minus className="w-3.5 h-3.5" />
             </button>
             <button
-              onClick={() => desktop.windowMaximizeToggle()}
+              onClick={() => void virgoBridge.windowMaximizeToggle()}
               className="h-full w-11 flex items-center justify-center text-slate-400 hover:text-white hover:bg-white/10 transition-colors"
               title={isMaximized ? (isTr ? 'Önceki Boyut' : 'Restore Down') : (isTr ? 'Ekranı Kapla' : 'Maximize')}
               aria-label={isMaximized ? 'Restore Down' : 'Maximize'}
@@ -383,7 +369,7 @@ export const VirgoTitleBar: React.FC = () => {
               {isMaximized ? <Copy className="w-3 h-3" /> : <Square className="w-3 h-3" />}
             </button>
             <button
-              onClick={() => desktop.windowClose()}
+              onClick={() => void virgoBridge.windowClose()}
               className="h-full w-11 flex items-center justify-center text-slate-400 hover:text-white hover:bg-rose-600 transition-colors"
               title={isTr ? 'Kapat' : 'Close'}
               aria-label="Close"

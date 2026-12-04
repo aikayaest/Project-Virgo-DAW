@@ -35,6 +35,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { useDawStore } from '../store/useDawStore';
+import { usePlaybackStore } from '../store/usePlaybackStore';
 import { Clip, Track } from '../types/daw';
 import { useI18n } from '../data/i18n';
 
@@ -167,9 +168,7 @@ export const ArrangementView: React.FC = () => {
     project,
     selectedTrackId,
     selectedClipId,
-    currentBeat,
     isPlaying,
-    meters,
     selectTrack,
     seek,
     addTrack,
@@ -195,6 +194,8 @@ export const ArrangementView: React.FC = () => {
     duplicateSelectedClip: duplicateSelectedClipAction,
     deleteSelectedClip: deleteSelectedClipAction,
   } = useDawStore();
+  const currentBeat = usePlaybackStore((s) => s.currentBeat);
+  const meters = usePlaybackStore((s) => s.meters);
   const { lang } = useI18n();
   const tr = lang === 'tr';
 

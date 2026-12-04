@@ -37,7 +37,7 @@ if (-not $Force) {
 
 $OldHead = (& git rev-parse HEAD).Trim()
 Write-Host "[1/5] Closing running Virgo Studio (if open)..." -ForegroundColor Cyan
-Get-Process "Virgo Studio" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Get-Process "Virgo Studio","virgo-studio" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 Start-Sleep -Milliseconds 400
 
 Write-Host "[2/5] Pulling latest updates from GitHub..." -ForegroundColor Cyan
@@ -81,13 +81,14 @@ if ($ChangedFiles -contains "python/requirements.txt" -or $ChangedFiles -contain
   Write-Host "  Python dependencies unchanged (skipped)." -ForegroundColor Gray
 }
 
-Write-Host "[4/5] Rebuilding Virgo Studio frontend & Electron..." -ForegroundColor Cyan
-& npm.cmd run build
-if ($LASTEXITCODE -ne 0) { throw "npm run build failed." }
-
-Write-Host "[5/5] Updating native Virgo Studio.exe..." -ForegroundColor Cyan
+Write-Host "[4/5] Building Virgo Studio frontend & Rust/Tauri v2 binaries..." -ForegroundColor Cyan
 & powershell -ExecutionPolicy Bypass -File (Join-Path $Root "scripts\build-exe.ps1")
 if ($LASTEXITCODE -ne 0) { throw "build-exe.ps1 failed." }
+
+Write-Host "[5/5] Verifying release binaries..." -ForegroundColor Cyan
+if (-not (Test-Path (Join-Path $Root "app\Virgo Studio.exe"))) {
+  throw "Expected app\Virgo Studio.exe after build-exe.ps1"
+}
 
 $PkgVer = (Get-Content (Join-Path $Root "package.json") -Raw | ConvertFrom-Json).version
 Write-Host "`n============================================================" -ForegroundColor Green

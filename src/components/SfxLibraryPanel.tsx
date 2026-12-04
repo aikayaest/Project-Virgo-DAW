@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { FolderOpen, Play, Plus, RefreshCw, Search, Sparkles, Upload, Volume2 } from 'lucide-react';
 import { useDawStore } from '../store/useDawStore';
+import { usePlaybackStore } from '../store/usePlaybackStore';
 import { audioEngine } from '../audio/AudioEngine';
 import { useI18n } from '../data/i18n';
 
@@ -10,9 +11,9 @@ export const SfxLibraryPanel: React.FC = () => {
     fetchSfxLibrary,
     uploadSfxFile,
     addSfxToTimeline,
-    currentBeat,
     busyLabel,
   } = useDawStore();
+  const currentBeat = usePlaybackStore((s) => s.currentBeat);
   const { lang } = useI18n();
   const tr = lang === 'tr';
 

@@ -1,8 +1,7 @@
 import { ProjectState, Track } from '../types/daw';
 import { buildFXChain, BuiltFXChain, createReverbIR } from './FXChain';
 import { WebSF2Font } from './SF2Parser';
-
-export const API_BASE = 'http://127.0.0.1:8765';
+import { virgoBridge } from '../ipc/virgoBridge';
 
 export interface MeterSnapshot {
   masterPeakL: number;
@@ -433,16 +432,18 @@ class AetherAudioEngine {
     }
     const ctx = await this.ensureContext();
     try {
-      const url = `${API_BASE}/api/audio-file?path=${encodeURIComponent(relOrAbsPath)}&t=${forceReload ? Date.now() : 1}`;
-      const resp = await fetch(url);
-      if (!resp.ok) return null;
-      const arr = await resp.arrayBuffer();
-      const decoded = await ctx.decodeAudioData(arr);
+      const arr = await virgoBridge.readAudioAsset(relOrAbsPath);
+      const decoded = await ctx.decodeAudioData(arr.slice(0));
       this.audioBufferCache.set(relOrAbsPath, decoded);
       return decoded;
     } catch {
       return null;
     }
+  }
+
+  public clearProjectAudioCache() {
+    this.audioBufferCache.clear();
+    this.reversedBufferCache.clear();
   }
 
   public invalidateAudioCache(path?: string | null) {
@@ -507,9 +508,7 @@ class AetherAudioEngine {
   public async loadSF2(sf2Path: string): Promise<WebSF2Font | null> {
     if (this.sf2Cache.has(sf2Path)) return this.sf2Cache.get(sf2Path)!;
     try {
-      const resp = await fetch(`${API_BASE}/api/audio-file?path=${encodeURIComponent(sf2Path)}`);
-      if (!resp.ok) return null;
-      const ab = await resp.arrayBuffer();
+      const ab = await virgoBridge.readAudioAsset(sf2Path);
       const font = new WebSF2Font(ab);
       this.sf2Cache.set(sf2Path, font);
       return font;
@@ -1018,10 +1017,14 @@ class AetherAudioEngine {
     silent.connect(ctx.destination);
 
     this.isRecording = true;
-    // Start recording IMMEDIATELY (no silent 4-second count-in swallow!)
-    this.countInRemainingBeats = 0;
-    this.recWorklet.port.postMessage({ recording: true });
+    const countInBars = Math.max(0, Math.min(4, this.project.transport.count_in_bars || 0));
+    const countInBeats = countInBars * (this.project.transport.time_signature_num || 4);
+    this.countInRemainingBeats = countInBeats;
     await this.play(this.playheadBeat);
+    // Start capturing ONLY after asset preloading completes (or once count-in finishes in schedulerTick).
+    if (countInBeats <= 0 && this.recWorklet) {
+      this.recWorklet.port.postMessage({ recording: true });
+    }
   }
 
   public async stopRecording(): Promise<{ blob: Blob; trackId: string; startBeat: number } | null> {

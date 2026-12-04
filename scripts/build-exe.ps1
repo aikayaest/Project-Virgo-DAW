@@ -1,98 +1,44 @@
 ﻿param(
-  [string]$IconName = "virgo-constellation-medallion",
-  [switch]$Force
+  [switch]$DebugBuild
 )
 
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
-$IconsDir = Join-Path $Root "assets\icons"
-$SelectedIco = Join-Path $IconsDir "$IconName.ico"
-$ActiveIco = Join-Path $IconsDir "virgo-daw.ico"
+Set-Location $Root
 
-if (-not (Test-Path $SelectedIco)) {
-  throw "Icon not found: $SelectedIco"
-}
-Copy-Item $SelectedIco $ActiveIco -Force
-
-$ElectronDist = Join-Path $Root "node_modules\electron\dist"
-if (-not (Test-Path (Join-Path $ElectronDist "electron.exe"))) {
-  throw "Electron binary not found at $ElectronDist"
+Write-Host "[1/3] Building Virgo Studio React renderer (Vite)..." -ForegroundColor Cyan
+& npm.cmd run build:renderer
+if ($LASTEXITCODE -ne 0) {
+  throw "Vite renderer build failed with exit code $LASTEXITCODE"
 }
 
-$AppDir = Join-Path $Root "app"
-$AppExe = Join-Path $AppDir "Virgo Studio.exe"
+$ProfileFlag = if ($DebugBuild) { @() } else { @("--release") }
+$TargetSub = if ($DebugBuild) { "debug" } else { "release" }
 
-# Stop running Virgo Studio / legacy Virgo DAW before updating binary
-Get-Process "Virgo Studio","Virgo DAW" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Write-Host "[2/3] Building native Rust + Tauri v2 binaries (virgo-studio & virgo-cli)..." -ForegroundColor Cyan
+& cargo build @ProfileFlag -p virgo-desktop -p virgo-cli
+if ($LASTEXITCODE -ne 0) {
+  throw "Cargo build failed with exit code $LASTEXITCODE"
+}
+
+$SrcStudio = Join-Path $Root "target\$TargetSub\virgo-studio.exe"
+$SrcCli = Join-Path $Root "target\$TargetSub\virgo-cli.exe"
+if (-not (Test-Path $SrcStudio)) { throw "Built binary not found: $SrcStudio" }
+if (-not (Test-Path $SrcCli)) { throw "Built CLI not found: $SrcCli" }
+
+Write-Host "[3/3] Deploying native binaries & shortcuts into app/..." -ForegroundColor Cyan
+Get-Process "Virgo Studio","Virgo DAW","virgo-studio" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 Start-Sleep -Milliseconds 300
 
-if ($Force -or -not (Test-Path $AppDir)) {
-  if (Test-Path $AppDir) { Remove-Item -Recurse -Force $AppDir }
-  Copy-Item -Recurse -Force $ElectronDist $AppDir
-}
+$AppDir = Join-Path $Root "app"
+if (Test-Path $AppDir) { Remove-Item -Recurse -Force $AppDir }
+New-Item -ItemType Directory -Force $AppDir | Out-Null
 
-# Replace electron.exe or legacy Virgo DAW.exe with Virgo Studio.exe so Windows Taskbar pins Virgo Studio natively!
-$OrigElectron = Join-Path $AppDir "electron.exe"
-$LegacyExe = Join-Path $AppDir "Virgo DAW.exe"
-if (Test-Path $OrigElectron) {
-  if (Test-Path $AppExe) { Remove-Item -Force $AppExe }
-  Rename-Item $OrigElectron "Virgo Studio.exe"
-}
-if (Test-Path $LegacyExe) {
-  if (Test-Path $AppExe) { Remove-Item -Force $LegacyExe } else { Rename-Item $LegacyExe "Virgo Studio.exe" }
-}
+$AppExe = Join-Path $AppDir "Virgo Studio.exe"
+$AppCli = Join-Path $AppDir "virgo-cli.exe"
+Copy-Item $SrcStudio $AppExe -Force
+Copy-Item $SrcCli $AppCli -Force
 
-# Remove Electron's default welcome app and wire resources/app directly to workspace dist-electron/main.js
-$DefaultAsar = Join-Path $AppDir "resources\default_app.asar"
-if (Test-Path $DefaultAsar) { Remove-Item -Force $DefaultAsar }
-
-$ResApp = Join-Path $AppDir "resources\app"
-New-Item -ItemType Directory -Force $ResApp | Out-Null
-@'
-{
-  "name": "virgo-daw",
-  "productName": "Virgo Studio",
-  "version": "1.0.0",
-  "main": "main.js"
-}
-'@ | Set-Content -Encoding UTF8 (Join-Path $ResApp "package.json")
-
-@'
-const path = require('path');
-const workspaceMain = path.resolve(__dirname, '..', '..', '..', 'dist-electron', 'main.js');
-require(workspaceMain);
-'@ | Set-Content -Encoding UTF8 (Join-Path $ResApp "main.js")
-
-# Stamp custom Virgo Constellation icon & Windows ProductName/Description directly into Virgo Studio.exe
-$Rcedit = Join-Path $Root "node_modules\rcedit\bin\rcedit-x64.exe"
-if (-not (Test-Path $Rcedit)) {
-  throw "rcedit-x64.exe not found at $Rcedit"
-}
-
-& $Rcedit $AppExe `
-  --set-icon $ActiveIco `
-  --set-version-string "ProductName" "Virgo Studio" `
-  --set-version-string "FileDescription" "Virgo Studio - Agent-Native Desktop DAW" `
-  --set-version-string "InternalName" "Virgo Studio" `
-  --set-version-string "OriginalFilename" "Virgo Studio.exe" `
-  --set-version-string "CompanyName" "Virgo Studio" `
-  --set-file-version "1.0.0.0" `
-  --set-product-version "1.0.0.0"
-if ($LASTEXITCODE -ne 0) {
-  throw "rcedit failed with exit code $LASTEXITCODE"
-}
-
-# Remove old C# wrapper exe & legacy Virgo DAW shortcuts if present
-foreach ($OldPath in @(
-  (Join-Path $Root "Virgo Studio.exe"),
-  (Join-Path $Root "Virgo DAW.exe"),
-  (Join-Path $Root "Virgo DAW.lnk"),
-  (Join-Path ([Environment]::GetFolderPath('Desktop')) "Virgo DAW.lnk")
-)) {
-  if (Test-Path $OldPath) { Remove-Item -Force $OldPath -ErrorAction SilentlyContinue }
-}
-
-# Create clean shortcuts (Desktop + Workspace Root) pointing directly to app\Virgo Studio.exe
 $WshShell = New-Object -ComObject WScript.Shell
 $Desktop = [Environment]::GetFolderPath('Desktop')
 foreach ($ShortcutPath in @(
@@ -103,10 +49,10 @@ foreach ($ShortcutPath in @(
   $Shortcut.TargetPath = $AppExe
   $Shortcut.WorkingDirectory = $Root
   $Shortcut.IconLocation = "$AppExe,0"
-  $Shortcut.Description = "Virgo Studio - Agent-Native Desktop DAW"
+  $Shortcut.Description = "Virgo Studio v2 - Pure-Rust & Tauri v2 Agent-Native Desktop DAW"
   $Shortcut.Save()
 }
 
-Write-Output "Built Taskbar-Pinnable App: $AppExe (icon: $IconName)"
-Write-Output "Desktop shortcut: $(Join-Path $Desktop 'Virgo Studio.lnk')"
-Write-Output "Workspace shortcut: $(Join-Path $Root 'Virgo Studio.lnk')"
+$SizeMb = [math]::Round(((Get-Item $AppExe).Length / 1MB), 2)
+Write-Output "Built Native Tauri v2 App: $AppExe ($SizeMb MB)"
+Write-Output "Built Headless CLI & Named-Pipe MCP: $AppCli"

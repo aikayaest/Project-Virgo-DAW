@@ -1,13 +1,15 @@
 import React, { useMemo, useState } from 'react';
 import { Dices, RotateCcw } from 'lucide-react';
 import { useDawStore } from '../store/useDawStore';
+import { usePlaybackStore } from '../store/usePlaybackStore';
 import { audioEngine } from '../audio/AudioEngine';
 import { HelpTip } from './HelpTip';
 import { useI18n } from '../data/i18n';
 
 export const StepSequencer: React.FC = () => {
-  const { project, catalog, selectedTrackId, currentBeat, isPlaying, commitProject, setTrackInstrument } =
+  const { project, catalog, selectedTrackId, isPlaying, commitProject, setTrackInstrument } =
     useDawStore();
+  const currentBeat = usePlaybackStore((s) => s.currentBeat);
   const { lang } = useI18n();
   const tr = lang === 'tr';
   const [editMode, setEditMode] = useState<'toggle' | 'velocity' | 'probability'>('toggle');

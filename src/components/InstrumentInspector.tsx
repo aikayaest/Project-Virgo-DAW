@@ -1,7 +1,8 @@
 import React, { useMemo, useRef } from 'react';
 import { BookmarkPlus, Play, Upload } from 'lucide-react';
 import { useDawStore } from '../store/useDawStore';
-import { API_BASE, audioEngine } from '../audio/AudioEngine';
+import { audioEngine } from '../audio/AudioEngine';
+import { virgoBridge } from '../ipc/virgoBridge';
 import { HelpTip } from './HelpTip';
 
 const WAVES = ['sine', 'triangle', 'sawtooth', 'square', 'warm_saw', 'glass', 'organ', 'choir'];
@@ -25,7 +26,7 @@ export const InstrumentInspector: React.FC<{ embedded?: boolean }> = ({ embedded
 
   const refreshCatalog = async () => {
     try {
-      const cat = await fetch(`${API_BASE}/api/catalog`).then((r) => r.json());
+      const cat = await virgoBridge.getCatalog();
       useDawStore.setState({ catalog: cat });
     } catch {
       // ignore
@@ -35,10 +36,8 @@ export const InstrumentInspector: React.FC<{ embedded?: boolean }> = ({ embedded
   const handleImportSf2 = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const fd = new FormData();
-    fd.append('file', file);
     try {
-      const res = await fetch(`${API_BASE}/api/assets/import-soundfont`, { method: 'POST', body: fd }).then((r) => r.json());
+      const res = await virgoBridge.importSoundfont(file);
       if (res.ok) {
         await refreshCatalog();
         if (track) {
@@ -63,11 +62,8 @@ export const InstrumentInspector: React.FC<{ embedded?: boolean }> = ({ embedded
       e.target.value = '';
       return;
     }
-    const fd = new FormData();
-    fd.append('kit_name', kitName);
-    for (const f of files) fd.append('files', f);
     try {
-      const res = await fetch(`${API_BASE}/api/assets/import-drum-kit`, { method: 'POST', body: fd }).then((r) => r.json());
+      const res = await virgoBridge.importDrumKit(kitName, files);
       if (res.ok) {
         await refreshCatalog();
         if (track) {

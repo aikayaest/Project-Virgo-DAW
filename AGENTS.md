@@ -1,6 +1,6 @@
 # AGENTS.md — AI Agent Handbook for Virgo Studio
 
-**Virgo Studio** is an open-source, **agent-native desktop Digital Audio Workstation (DAW)** for Windows (React + Electron + Web Audio + Python DSP/ONNX + live MCP server + Markdown Vault integration).
+**Virgo Studio v2 (`2.0.0-alpha.1`)** is an MIT-licensed, **agent-native desktop Digital Audio Workstation (DAW)** for Windows powered by a **pure-Rust core + Tauri v2 native shell**, split-folder live projects (`MySong.virgo/`), SQLite WAL history, and a local Windows **named-pipe MCP server** (`virgo-cli mcp --attach`).
 
 This handbook is written so any AI agent (**Antigravity, Claude Code, Codex, Cursor**, etc.) can accurately **explain**, **install**, **test**, **extend**, and **co-produce music in** Virgo Studio with minimal back-and-forth.
 
@@ -14,7 +14,7 @@ When a user sends you this repository URL and asks what Virgo Studio is:
   - Unlike complex traditional DAWs, it includes **Play Mode** (instant pads, chords, scales, drum kits) plus a searchable **Beginner's Guide & interactive Spotlight Walkthrough tutorials** right inside the app, while still giving producers a fast **Pro Studio** (`F5`/`F6`/`F7`/`F9` full-screen focus toggles, FL-inspired Piano Roll with Ghost Notes, Clip Paint Brush + Linked Patterns, floating Channel Rack, Track Grouping for 1-click Group Mute/Solo/Exclusive A/B, and Console Mixer).
   - Unlike prompt-only AI music generators that output flat, uneditable audio, everything in Virgo Studio is real multi-track MIDI, SoundFont instruments, drum patterns, local neural vocals, mixer channels, and FX chains — 100% editable by the user or AI with single-step `Ctrl+Z` undo.
 - **Inspirations:** FL Studio, Ableton Live, CapCut, and OpenUtau / DiffSinger.
-- **Honest limitation to mention upfront:** External **VST / AU / CLAP plugins are not supported yet**. Instead, Virgo Studio ships with 23 built-in synth archetypes, native SoundFont 2 (`.sf2`) instruments, WAV/MP3/FLAC drum kits, local DiffSinger neural singing, and built-in DSP FX — and users can easily import their own `.sf2` files, drum kits, and DiffSinger/OpenUtau voicebanks.
+- **Honest limitation to mention upfront:** External **64-bit CLAP and VST3 plugins** are planned for v2.0 Phase 4 (isolated out-of-process hosts; 100% MIT; legacy VST2 and proprietary ASIO SDK are intentionally skipped). Today Virgo Studio ships with 23 built-in synth archetypes, native SoundFont 2 (`.sf2`) instruments, WAV/MP3/FLAC drum kits, local DiffSinger neural singing, and built-in DSP FX — and users can easily import their own `.sf2` files, drum kits, and DiffSinger/OpenUtau voicebanks.
 
 ---
 
@@ -23,9 +23,10 @@ When a user sends you this repository URL and asks what Virgo Studio is:
 When a user asks you to download, set up, and test Virgo Studio:
 
 ### Step A — Check Prerequisites
-Verify `git`, `node` (v18+), and `python` (3.11+) are on `PATH`. If any are missing, install via `winget`:
+Verify `git`, `cargo` (stable MSVC Rust toolchain), `node` (v18+), and `python` (3.11+, transitional until Phase 3) are on `PATH`. If any are missing, install via `winget`:
 ```powershell
 winget install Git.Git
+winget install Rustlang.Rustup
 winget install OpenJS.NodeJS.LTS
 winget install Python.Python.3.12
 ```
@@ -43,37 +44,39 @@ Optional flags (ask or use when user wants a smaller/faster install):
 
 ### Step C — Verify Installation & Run Tests
 Before telling the user setup is complete, confirm all of the following:
-1. `app\Virgo Studio.exe` exists.
-2. `.venv\Scripts\python.exe` exists.
-3. Run the automated Python DSP, Vocal, Export & Live Sync test suite:
+1. `app\Virgo Studio.exe` and `app\virgo-cli.exe` exist.
+2. Run the automated Rust + TypeScript verification suite:
    ```powershell
-   npm.cmd run test:python
+   cargo clippy --workspace --all-targets -- -D warnings
+   cargo test --workspace
+   npm.cmd run typecheck
    ```
+3. Run `.\app\virgo-cli.exe --version` and confirm it reports `2.0.0-alpha.1` (or newer).
 4. Tell the user how to launch Virgo Studio (Desktop shortcut **Virgo Studio** or `.\app\Virgo Studio.exe`).
 
 ---
 
 ## 3. Connecting MCP & Optional Markdown Vault
 
-### Connect the MCP Server
-Virgo Studio ships a built-in **Model Context Protocol (MCP)** stdio server at `python/mcp_server.py`. Add this to the user's MCP client configuration (replace `<PATH_TO_REPO>` with the cloned absolute path using forward slashes):
+### Connect the v2 Native Named-Pipe MCP Server (`virgo-cli`)
+Virgo Studio v2 ships a pure-Rust **Model Context Protocol (MCP)** stdio server (`app/virgo-cli.exe`) with **zero open TCP ports** and 8 compact meta-tools (`project_inspect`, `command_list`, `command_run`, `command_tx_run`, `tx_begin`, `tx_commit`, `tx_rollback`, `history_list`). Add this to your MCP config (replace `<PATH_TO_REPO>` using forward slashes):
 
 ```json
 {
   "mcpServers": {
     "virgo-studio": {
-      "command": "<PATH_TO_REPO>/.venv/Scripts/python.exe",
-      "args": ["<PATH_TO_REPO>/python/mcp_server.py"],
-      "cwd": "<PATH_TO_REPO>"
+      "command": "<PATH_TO_REPO>/app/virgo-cli.exe",
+      "args": ["--workspace", "<PATH_TO_REPO>", "mcp", "--attach", "--client-name", "my-agent"]
     }
   }
 }
 ```
 
-### Live UI Sync Architecture
-- Launching `app\Virgo Studio.exe` (or `npm.cmd run dev`) automatically starts the FastAPI + WebSocket state server at `http://127.0.0.1:8765`.
-- Every MCP tool call routes through `_call_live_or_local`, pushing tracks, MIDI notes, vocals, FX, and mixer changes **live into the open Virgo Studio window** (green **MCP LIVE** badge).
-- When the desktop window is closed, MCP tools still operate headlessly against local project state.
+### Live Named-Pipe Sync & Split-Folder Architecture
+- Launching `app\Virgo Studio.exe` opens a workspace-scoped **local Windows named pipe** (`virgo-studio-v2-<hash>`). First-time agents trigger an in-app **Allow / Deny** consent prompt.
+- Every UI, CLI, and MCP edit flows through the single Rust **Unified Command Engine** (`virgo-session`) with typed `ErrorCode` errors, `expected_revision` conflict detection, and true atomic multi-step transactions (`command_tx_run` = 1 `Ctrl+Z` undo step).
+- Projects live as split-folder `MySong.virgo/` workspaces (`project.json`, `tracks/`, `clips/`, `automation/`, `assets/blobs/<sha256>.bin`, `problems.txt`). Direct edits to JSON files hot-reload live; invalid edits are reported in `problems.txt` while Virgo keeps the last valid state running.
+- Use `virgo-cli inspect <path>` for read-only inspection without taking a write lock, and `virgo-cli migrate <v1> <dest.virgo>` to convert v1 projects.
 
 ### Connect Any Local Markdown / Obsidian Vault (Optional)
 Virgo Studio works with **any** local Markdown or Obsidian folder — no external CLI required:
@@ -84,47 +87,26 @@ Virgo Studio works with **any** local Markdown or Obsidian folder — no externa
 
 ---
 
-## 4. Available MCP Tools (`python/mcp_server.py`)
+## 4. Available v2 MCP Meta-Tools & Unified Command Engine (`virgo-cli`)
 
-### Project & Transport
-- `create_project`, `load_project`, `save_project`, `get_project_state`
-- `set_transport` (BPM, time signature, key, scale, loop range)
+Instead of registering 35+ separate tool schemas, `virgo-cli mcp --attach` exposes **8 compact JSON-RPC 2.0 meta-tools** backed by the single Rust Unified Command Engine (`virgo-session`):
 
-### Tracks, Instruments & Custom Assets
-- `add_track`, `delete_track`, `set_track_instrument`, `list_presets`
-- `set_synth_params` (oscillator, filter, ADSR envelope, LFO, FM/wavetable parameters)
-- `load_sample_or_sf2` (load `.sf2` SoundFonts, drum kits, or WAV samples)
-- `list_custom_assets` (list installed `.sf2` instruments, drum kits, voicebanks & exact workspace paths)
-- `import_custom_instrument(source_path)` (import any `.sf2` file into `assets/soundfonts/`)
-- `import_custom_drum_kit(kit_name, source_dir)` (import a folder of WAV/MP3/FLAC drum hits into `assets/samples/kits/`)
-- `import_custom_voicebank(source_path, name)` (import any DiffSinger/OpenUtau folder or `.zip` into `assets/voicebanks/`)
+| Meta-Tool | Purpose |
+| --- | --- |
+| `project_inspect` | Read-only compact project snapshot (revision, tracks, clips, buses, `problems.txt`, permissions) without taking a write lock. |
+| `command_list` | Discover all typed commands, parameter schemas, and required permission levels (also available via `virgo-cli commands --markdown`). |
+| `command_run` | Execute a single typed command with optional `expected_revision` optimistic concurrency check and structured `ErrorCode` reporting. |
+| `command_tx_run` | Execute an array of commands as one **atomic transaction** — either all commit as a single `Ctrl+Z` undo entry (`request_id`) or all roll back cleanly on failure. |
+| `tx_begin` / `tx_commit` / `tx_rollback` | Explicit multi-step transaction boundaries with automatic rollback if any step fails. |
+| `history_list` | Inspect the SQLite WAL project revision timeline (`.virgo/history.sqlite`) with human-readable summaries and timestamps. |
 
-### Composition, MIDI & Drums
-- `write_midi_notes`, `edit_midi_notes`, `clear_midi_region`
-- `generate_chord_progression`, `humanize_midi`
-- `set_step_pattern` (16/32/64-step drum sequencer)
-- `bounce_midi_clip_to_audio`
-
-### Mixing, FX & Automation
-- `set_mixer_channel` (volume, pan, mute, solo, bus routing)
-- `add_or_update_fx` (EQ, compressor, reverb, delay, saturation, chorus, limiter)
-- `set_automation_curve`
-- `auto_fix_mix` (automatic mix doctor with single-step undo)
-
-### Vocals, DiffSinger & Audio/SFX
-- `create_vocaloid_line` (local DiffSinger ONNX singing synthesis + fallback engines)
-- `create_vocaloid_batch` (warm in-server batch synthesis for multiple clips/choirs with automatic silence/clipping sanity checks, SHA-256 phrase caching, and optional preview render in one round-trip)
-- `apply_autotune`, `apply_voice_changer`, `set_vocal_fx_chain`
-- `import_audio`, `list_sfx_library`, `add_sfx_to_timeline`
-
-### Rendering & Export
-- `render_preview` (renders mix preview + calibrated LUFS & 6-band spectral analysis)
-- `export_song` (master WAV/FLAC/MP3 + bus stems with loudness targeting)
-- `export_daw_project` (`.virgodaw`, `.dawproject`, `.mid` export)
-
-### Markdown Vault Memory (Optional)
-- `connect_vault` (connect or disconnect any local Markdown / Obsidian folder)
-- `vault_search_music_memory`, `vault_save_preset_or_recipe`, `vault_log_song_session`
+### Command Families (Run `virgo-cli commands --markdown` for Full Live Schema)
+- **Project & Transport:** `project.new`, `project.save`, `project.undo`, `project.redo`, `project.restore_revision`, `transport.set`
+- **Tracks, Instruments & Presets:** `track.add`, `track.update`, `track.delete`, `track.set_synth_params`, `track.load_preset`, `track.set_group`
+- **Clips, Linked Patterns & MIDI:** `clip.add`, `clip.update`, `clip.delete`, `clip.make_unique`, `midi.write_notes`, `midi.clear_region`, `midi.generate_chords`, `midi.humanize`, `drums.set_pattern`
+- **Mixing, FX & Automation:** `mixer.set_channel`, `fx.upsert`, `fx.remove`, `automation.set_curve`
+- **Permissions & Markdown Vault:** `permissions.set_mode`, `vault.connect`, `vault.search`, `vault.save_recipe`
+- **Custom Assets & Vocals:** Safe confined asset loading (`virgo-session::assets`) plus transitional Phase 1 DSP/DiffSinger synthesis (`python/dsp_worker.py` stdin/stdout — retired into pure-Rust `virgo-audio` & `virgo-vocals` in Phases 2–3).
 
 ---
 
@@ -136,32 +118,31 @@ Long multi-turn music sessions can slow down dramatically if raw WAV files pile 
 - **Delegate listening to a disposable subagent:** When your agent runtime supports subagents, do **not** read raw `.wav`/`.mp3` files repeatedly in the main conversation. Spawn a short-lived listener subagent to audition short targeted slices (10–20 seconds around the edited bars, rather than 60–90 second full mixes) and return a concise structured critique (pronunciation, pitch, timing, mix balance, exact bar timestamps).
 - **Preserve full listening quality:** For nuanced vocal diction, emotional phrasing, or final mix checks, run the listener subagent on your primary/full-capability model (starting from an empty context keeps it fast while retaining full discernment).
 - **Use A/B pairs for targeted fixes:** When verifying whether a lyric or mix tweak fixed an issue, pass both the short before/after slices to the same listener call so it compares them directly instead of relying on memory.
-- **Compact long sessions:** If a single session accumulates many raw media files or large JSON dumps, compact or start a fresh thread linked to the saved `.virgodaw` / `project.json` state.
+- **Compact long sessions:** If a single session accumulates many raw media files or large JSON dumps, compact or start a fresh thread linked to the saved `MySong.virgo/` split-folder project.
 
 ### Minimize Round-Trip Turns (Tiered Iteration)
-- **Tier 1 — Mechanical Mix / FX / MIDI / Timing Edits (1–2 turns):** Apply changes directly and verify numerically via `render_preview` (LUFS, True Peak, 6-band spectral balance, stereo correlation). Skip WAV ear-auditioning unless the user asks or a metric flags an issue.
-- **Tier 2 — Vocal / Lyric / Arrangement Edits (2–3 turns):** Use `create_vocaloid_batch` (or `POST /api/vocaloid/batch`) so multiple clips synthesize inside the **warm live server** with a single WebSocket sync, single Undo snapshot, automatic silence/clipping sanity checks, and optional `render_preview=true` in one call. Audition only the modified section.
+- **Tier 1 — Atomic Multi-Step Edits (`command_tx_run`):** Bundle related MIDI, synth, mixer, and FX edits into a single `command_tx_run` call with `expected_revision` so they execute over the local named pipe in one round-trip and collapse into one `Ctrl+Z` undo step.
+- **Tier 2 — Direct Split-Folder Inspection & Validation:** Use `virgo-cli inspect <path>` (zero write lock) or inspect individual `tracks/*.json` / `clips/*.json` files directly. Always check `problems.txt` after editing files on disk.
 - **Tier 3 — Full Master / Multilingual Polish:** For bilingual or multi-voice songs (e.g., EN + JA leads or 4-part choirs), lock in the arrangement and primary language first before synthesizing secondary languages or full choir stacks.
 
 ### GPU Acceleration & Automatic Phrase Caching
-- **NVIDIA CUDA (5×–15× faster DiffSinger):** On Windows machines with an NVIDIA GPU, `setup.ps1` automatically installs `onnxruntime-gpu` + self-contained CUDA 12/cuDNN wheels (`python/requirements-cuda.txt`). Existing installs can upgrade anytime with:
-  ```powershell
-  powershell -ExecutionPolicy Bypass -File .\scripts\upgrade_gpu_runtime.ps1
-  ```
-  Control device selection with `VIRGO_DIFFSINGER_DEVICE=auto|cuda|dml|cpu` and check `GET /api/health` to confirm `active_provider`.
+- **NVIDIA CUDA (5×–15× faster DiffSinger):** On Windows machines with an NVIDIA GPU, `setup.ps1` automatically configures CUDA 12 GPU acceleration for DiffSinger (`VIRGO_DIFFSINGER_DEVICE=auto|cuda|dml|cpu`).
 - **SHA-256 Phrase Disk Cache (Zero Quality Loss):** DiffSinger automatically caches synthesized phrases (keyed on relative note offsets, lyrics, language, BPM, voicebank signature, and all synthesis parameters) in `assets/voicebanks/.phrase_cache/`. Unchanged lines, repeated choruses, and shifted clips return bit-for-bit identical audio in milliseconds. Configure via `VIRGO_DIFFSINGER_CACHE=1|0` and `VIRGO_DIFFSINGER_CACHE_MAX_MB=512`.
 
 ---
 
 ## 6. Development & Contribution Guardrails
 
-- **Branding:** Always use **Virgo Studio** (`VIRGO STUDIO`) in all user-facing UI, docs, and executables. Keep internal storage keys (`virgo_daw_*`), `.virgodaw` file extensions, and npm package name (`virgo-daw`) backward-compatible.
-- **Encoding & PowerShell:** Write UTF-8 **without BOM** for JSON/TS/Python files, keep `.ps1` scripts pure ASCII, and prefer `npm.cmd` / `npx.cmd` in PowerShell.
-- **Never commit personal data or secrets:** `.virgo-secrets.json`, `.virgo-vault.json`, `.env`, `projects/`, `exports/`, and runtime assets (`assets/voicebanks/`, `assets/samples/`, `assets/sfx/`, `assets/soundfonts/*.sf2`) are gitignored and must stay untracked.
+- **License & Clean-Room Policy:** Virgo Studio is **100% MIT**. Never copy third-party GPL/LGPL/AGPL code or proprietary SDKs (no VST2, no Steinberg ASIO SDK).
+- **Branding:** Always use **Virgo Studio** (`VIRGO STUDIO`) in all user-facing UI, docs, and executables. Keep internal storage keys (`virgo_daw_*`), `.virgodaw` archive extension, and npm package name (`virgo-daw`) backward-compatible.
+- **Encoding & PowerShell:** Write UTF-8 **without BOM** for Rust/JSON/TS/Python files, keep `.ps1` scripts pure ASCII, and prefer `npm.cmd` / `npx.cmd` in PowerShell.
+- **Zero-Unsafe & Security Invariants:** Keep `unsafe_code = "forbid"` and strict clippy lints in `Cargo.toml`; never reintroduce open localhost TCP servers or plaintext secret files (use Windows Credential Manager via `keyring`).
+- **Never commit personal data or secrets:** `.virgo-secrets.json`, `.virgo-vault.json`, `.env`, `projects/`, `exports/`, `target/`, `dist/`, and runtime assets (`assets/voicebanks/`, `assets/samples/`, `assets/sfx/`, `assets/soundfonts/*.sf2`) are gitignored and must stay untracked.
 - **Verify before pushing:**
   ```powershell
+  cargo clippy --workspace --all-targets -- -D warnings
+  cargo test --workspace
   npm.cmd run typecheck
-  npm.cmd run build
-  npm.cmd run test:python
+  npm.cmd run build:renderer
   ```
-- **Update Log:** Document user-facing additions, changes, and fixes in `CHANGELOG.md` whenever bumping `package.json`.
+- **Update Log:** Document user-facing additions, changes, and fixes in `CHANGELOG.md` whenever bumping `Cargo.toml` / `package.json`.

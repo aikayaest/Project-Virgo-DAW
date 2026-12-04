@@ -2,10 +2,10 @@
 .SYNOPSIS
   One-command Windows installer for Virgo Studio.
 .DESCRIPTION
-  Sets up Python .venv, installs Python & Node.js dependencies, automatically
+  Sets up transitional Python .venv, installs frontend dependencies, automatically
   downloads/builds all extras (8 WAV drum kits, CHiAKi Neural DiffSinger voicebank,
-  CC0 orchestral SoundFonts), compiles the frontend & Electron backend, and builds
-  the native taskbar-pinnable Virgo Studio.exe + Desktop shortcut.
+  CC0 orchestral SoundFonts), compiles the Vite frontend & pure-Rust Tauri v2 binaries,
+  and creates app\Virgo Studio.exe + app\virgo-cli.exe + Desktop shortcut.
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File .\setup.ps1
 .EXAMPLE
@@ -41,8 +41,8 @@ Write-Host @"
                 |___/        Open-Source One-Command Setup
 "@ -ForegroundColor Green
 
-# 1. Check Node.js & Python
-Write-Step "1/6 Checking Prerequisites (Node.js & Python)"
+# 1. Check Node.js, Rust (cargo) & Python
+Write-Step "1/6 Checking Prerequisites (Node.js, Rust & Python)"
 
 $NodeCmd = Get-Command node -ErrorAction SilentlyContinue
 if (-not $NodeCmd) {
@@ -52,6 +52,15 @@ if (-not $NodeCmd) {
 }
 $NodeVer = (& node -v).Trim()
 Write-Host "  Found Node.js: $NodeVer" -ForegroundColor Green
+
+$CargoCmd = Get-Command cargo -ErrorAction SilentlyContinue
+if (-not $CargoCmd) {
+  Write-Host "ERROR: Rust toolchain (cargo) is required to build Virgo Studio v2." -ForegroundColor Red
+  Write-Host "Install it with:  winget install Rustlang.Rustup" -ForegroundColor Yellow
+  exit 1
+}
+$CargoVer = (& cargo --version).Trim()
+Write-Host "  Found Rust:    $CargoVer" -ForegroundColor Green
 
 $PyExe = $null
 $PyArgs = @()
@@ -126,8 +135,8 @@ if (-not $DepsInstalled) {
   }
 }
 
-# 3. Install Node.js dependencies
-Write-Step "3/6 Installing Node.js / Electron Dependencies"
+# 3. Install Node.js frontend dependencies
+Write-Step "3/6 Installing Frontend Dependencies (React + Tauri API)"
 & npm.cmd install
 if ($LASTEXITCODE -ne 0) { throw "npm install failed." }
 
@@ -146,14 +155,14 @@ if (-not $SkipExtras) {
   Write-Step "4/6 Skipping Extras (-SkipExtras)"
 }
 
-# 5. Build Vite renderer & Electron TypeScript
-Write-Step "5/6 Building Virgo Studio Renderer & Electron Main"
-& npm.cmd run build
-if ($LASTEXITCODE -ne 0) { throw "npm run build failed." }
+# 5. Build Vite renderer
+Write-Step "5/6 Building Virgo Studio Frontend (Vite)"
+& npm.cmd run build:renderer
+if ($LASTEXITCODE -ne 0) { throw "npm run build:renderer failed." }
 
-# 6. Build native Virgo Studio.exe + Desktop Shortcut
+# 6. Build native Rust/Tauri v2 Virgo Studio.exe + virgo-cli.exe + Desktop Shortcut
 if (-not $NoExe) {
-  Write-Step "6/6 Building Native Virgo Studio.exe & Desktop Shortcut"
+  Write-Step "6/6 Building Native Rust/Tauri v2 Virgo Studio.exe & virgo-cli.exe"
   & powershell -ExecutionPolicy Bypass -File (Join-Path $Root "scripts\build-exe.ps1")
   if ($LASTEXITCODE -ne 0) { throw "build-exe.ps1 failed." }
 } else {

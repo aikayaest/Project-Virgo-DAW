@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, KeyRound, Mic, Pause, Play, Plus, Sparkles, Upload, Wand2, Waves } from 'lucide-react';
 import { useDawStore } from '../store/useDawStore';
-import { API_BASE } from '../audio/AudioEngine';
+import { usePlaybackStore } from '../store/usePlaybackStore';
+import { virgoBridge } from '../ipc/virgoBridge';
 import { NOTE_NAMES, SCALE_LABELS } from '../audio/musicTheory';
 import { VocaloidPersonaMeta } from '../types/daw';
 import { BUILTIN_VOCALOID_PERSONAS } from '../data/presetsFallback';
@@ -45,7 +46,6 @@ export const VocalStudio: React.FC = () => {
     catalog,
     selectedTrackId,
     selectedClipId,
-    currentBeat,
     isPlaying,
     play,
     pause,
@@ -67,6 +67,7 @@ export const VocalStudio: React.FC = () => {
     generateElevenLabsTts,
     busyLabel,
   } = useDawStore();
+  const currentBeat = usePlaybackStore((s) => s.currentBeat);
   const { lang } = useI18n();
   const tr = lang === 'tr';
 
@@ -88,10 +89,8 @@ export const VocalStudio: React.FC = () => {
   const handleImportVoicebankZip = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const fd = new FormData();
-    fd.append('file', file);
     try {
-      const res = await fetch(`${API_BASE}/api/assets/import-voicebank`, { method: 'POST', body: fd }).then((r) => r.json());
+      const res = await virgoBridge.importVoicebank(file);
       if (res.ok) {
         useDawStore.getState().notify(
           `Imported voicebank '${res.name}' into assets/voicebanks/${res.name}${res.diffsinger_detected ? ' (DiffSinger ready!)' : ''}`,

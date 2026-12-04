@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { useDawStore } from '../store/useDawStore';
+import { virgoBridge } from '../ipc/virgoBridge';
 import { MixAnalysis } from '../types/daw';
 import { useI18n } from '../data/i18n';
 
@@ -109,25 +110,10 @@ export const MixAnalyzerModal: React.FC = () => {
   };
 
   const handleOpenExportFolder = async (targetPath?: string) => {
-    const desktopApi = (window as any).aetherDesktop;
-    if (desktopApi?.openExportsFolder && targetPath) {
-      try {
-        await desktopApi.openExportsFolder(targetPath);
-        return;
-      } catch {
-        // fallback to backend API below
-      }
-    }
     try {
-      await fetch('http://127.0.0.1:8765/api/project/open-exports', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ path: targetPath || null }),
-      });
-    } catch {
-      if (desktopApi?.openExportsFolder) {
-        await desktopApi.openExportsFolder(targetPath);
-      }
+      await virgoBridge.openExportsFolder(targetPath);
+    } catch (err: any) {
+      useDawStore.getState().notify(`Could not open folder: ${err?.message || err}`, 'error');
     }
   };
 

@@ -1,0 +1,60 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/virgo-model",
+    "crates/virgo-project",
+    "crates/virgo-session",
+    "crates/virgo-mcp",
+    "apps/virgo-cli",
+    "apps/virgo-desktop",
+]
+
+[workspace.package]
+version = "2.0.0-alpha.1"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT"
+authors = ["Aika"]
+repository = "https://github.com/aikayaest/Project-Virgo-Studio"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+serde_path_to_error = "0.1"
+uuid = { version = "1", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+sha2 = "0.10"
+hex = "0.4"
+flate2 = "1.1"
+rusqlite = { version = "0.43", features = ["bundled"] }
+notify = "8"
+interprocess = "2.4"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "io-util", "time"] }
+clap = { version = "4", features = ["derive"] }
+keyring = { version = "3.6", features = ["windows-native"] }
+ureq = { version = "3", features = ["json"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+tempfile = "3"
+thiserror = "2"
+tauri = { version = "2.13" }
+tauri-build = "2.8"
+
+virgo-model = { path = "crates/virgo-model" }
+virgo-project = { path = "crates/virgo-project" }
+virgo-session = { path = "crates/virgo-session" }
+virgo-mcp = { path = "crates/virgo-mcp" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

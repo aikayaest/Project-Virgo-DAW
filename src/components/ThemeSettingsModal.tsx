@@ -16,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { useDawStore, VirgoThemeId } from '../store/useDawStore';
+import { virgoBridge } from '../ipc/virgoBridge';
 import { audioEngine } from '../audio/AudioEngine';
 import { NOTE_NAMES, SCALE_LABELS } from '../audio/musicTheory';
 import { AppLanguage, useI18n } from '../data/i18n';
@@ -180,13 +181,7 @@ export const ThemeSettingsModal: React.FC = () => {
       return 1;
     }
   });
-  const [autoSave, setAutoSave] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem('virgo_autosave_enabled') !== 'off';
-    } catch {
-      return true;
-    }
-  });
+  const [autoSave, setAutoSave] = useState<boolean>(() => useDawStore.getState().autosaveEnabled);
 
   const refreshDevices = async (requestPermission = false) => {
     if (!navigator.mediaDevices?.enumerateDevices) {
@@ -212,14 +207,13 @@ export const ThemeSettingsModal: React.FC = () => {
   };
 
   const runUpdateCheck = async () => {
-    const desk = typeof window !== 'undefined' ? (window as any).aetherDesktop : null;
-    if (!desk?.checkForUpdates) {
+    if (!virgoBridge.isDesktop()) {
       setUpdateCheck({ checking: false, error: 'Update checker is available in the desktop app.' });
       return;
     }
     setUpdateCheck({ checking: true });
     try {
-      const res = await desk.checkForUpdates();
+      const res = await virgoBridge.checkForUpdates();
       if (res?.currentVersion) setAppVersion(res.currentVersion);
       setUpdateCheck({
         checking: false,
@@ -238,9 +232,9 @@ export const ThemeSettingsModal: React.FC = () => {
       return;
     }
     setKeybinds(loadKeybinds());
+    setAutoSave(useDawStore.getState().autosaveEnabled);
     void refreshDevices(false);
-    const desk = typeof window !== 'undefined' ? (window as any).aetherDesktop : null;
-    desk?.getAppVersion?.().then((v: string) => {
+    virgoBridge.getAppVersion().then((v: string) => {
       if (v) setAppVersion(v);
     }).catch(() => {});
     const onChange = () => void refreshDevices(false);
@@ -275,7 +269,6 @@ export const ThemeSettingsModal: React.FC = () => {
   if (!showSettingsModal) return null;
 
   const diag = audioEngine.getAudioDiagnostics();
-  const desktop = typeof window !== 'undefined' ? (window as any).aetherDesktop : null;
 
   const handleOutputChange = async (id: string) => {
     setOutputId(id);
@@ -314,7 +307,7 @@ export const ThemeSettingsModal: React.FC = () => {
     } catch {
       // ignore
     }
-    desktop?.setZoomFactor?.(clamped);
+    void virgoBridge.setZoomFactor(clamped);
   };
 
   const savePref = (key: string, val: string) => {
@@ -332,7 +325,7 @@ export const ThemeSettingsModal: React.FC = () => {
 
   const toggleAutoSave = (next: boolean) => {
     setAutoSave(next);
-    savePref('virgo_autosave_enabled', next ? 'on' : 'off');
+    void useDawStore.getState().setAutosaveEnabled(next);
   };
 
   const tabs: Array<{ id: SettingsTab; label: string; icon: React.ReactNode }> = [
@@ -985,13 +978,15 @@ export const ThemeSettingsModal: React.FC = () => {
                       <RefreshCw className={`w-3.5 h-3.5 ${updateCheck.checking ? 'animate-spin' : ''}`} />
                       Check for Updates
                     </button>
-                    {updateCheck.updateAvailable && desktop?.runUpdate && (
-                      <button
-                        onClick={() => void desktop.runUpdate()}
+                    {updateCheck.updateAvailable && (
+                      <a
+                        href="https://github.com/aikayaest/Project-Virgo-Studio/releases"
+                        target="_blank"
+                        rel="noreferrer"
                         className="virgo-cta-btn px-2.5 py-1 rounded text-xs font-bold flex items-center gap-1"
                       >
-                        <ArrowUpCircle className="w-3.5 h-3.5" /> Install v{updateCheck.latestVersion}
-                      </button>
+                        <ArrowUpCircle className="w-3.5 h-3.5" /> Release v{updateCheck.latestVersion}
+                      </a>
                     )}
                   </div>
                 </div>

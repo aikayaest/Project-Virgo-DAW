@@ -10,7 +10,8 @@ interface HelpTipProps {
 }
 
 export const HelpTip: React.FC<HelpTipProps> = ({ topicId, align = 'left' }) => {
-  const { helpTipsEnabled, openGuideTopic } = useDawStore();
+  const helpTipsEnabled = useDawStore((s) => s.helpTipsEnabled);
+  const openGuideTopic = useDawStore((s) => s.openGuideTopic);
   const [open, setOpen] = useState(false);
   const [coords, setCoords] = useState<{ left: number; top: number; flipUp: boolean } | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);

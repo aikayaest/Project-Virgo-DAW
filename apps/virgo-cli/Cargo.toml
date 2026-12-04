@@ -1,0 +1,22 @@
+[package]
+name = "virgo-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "virgo-cli"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+virgo-model.workspace = true
+virgo-project.workspace = true
+virgo-session.workspace = true
+virgo-mcp.workspace = true
+clap.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

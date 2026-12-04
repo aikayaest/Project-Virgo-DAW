@@ -8,11 +8,11 @@
 </p>
 
 <p align="center">
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-1.11.0-4ade80?style=flat-square&logo=github" alt="Version 1.11.0" /></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-2.0.0--alpha.1-4ade80?style=flat-square&logo=github" alt="Version 2.0.0-alpha.1" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-facc15?style=flat-square" alt="MIT License" /></a>
   <img src="https://img.shields.io/badge/platform-Windows%2010%2F11-38bdf8?style=flat-square&logo=windows" alt="Windows 10/11" />
-  <img src="https://img.shields.io/badge/MCP-35%2B%20Live%20Tools-a78bfa?style=flat-square" alt="MCP Native" />
-  <img src="https://img.shields.io/badge/Vocals-DiffSinger%20Local%20AI-f472b6?style=flat-square" alt="DiffSinger Local AI" />
+  <img src="https://img.shields.io/badge/MCP-Named%20Pipe%20%2B%20Atomic%20Tx-a78bfa?style=flat-square" alt="MCP Native" />
+  <img src="https://img.shields.io/badge/shell-Rust%20%2B%20Tauri%20v2-fb923c?style=flat-square&logo=rust" alt="Rust + Tauri v2" />
 </p>
 
 <p align="center">
@@ -31,9 +31,9 @@
 
 - **Unlike traditional desktop DAWs** that bury beginners under complex routing and lock automation behind closed binaries, Virgo Studio starts you with **Play Mode** (instant pads, chords, scales, drum kits, and a built-in **Beginner's Guide & interactive Spotlight Walkthrough tutorials**) and lets you switch into a full multi-track **Pro Studio** with one keypress (`Tab`).
 - **Unlike prompt-only AI music generators** that spit out a flat, uneditable audio file where you cannot fix a single note or instrument, Virgo Studio is a **real multi-track DAW**. Every drum hit, MIDI note, synth knob, vocal line, volume fader, and FX chain stays 100% editable by *you* or your AI agent — live in real time, with full `Ctrl+Z` undo.
-- **Built for Human + AI Co-Production:** Connect your favorite AI coding or creative agent through the built-in **Model Context Protocol (MCP)** server (`python/mcp_server.py`), and optionally connect any local **Markdown / Obsidian Vault** so your agent remembers your favorite synth recipes, vocal chains, and song notes across sessions.
+- **Built for Human + AI Co-Production:** Connect any MCP-capable agent via `virgo-cli mcp --attach` over a **local Windows named pipe** (zero open TCP ports, interactive in-app Allow/Deny consent, atomic transactions with 1-click `Ctrl+Z` undo), edit split-folder `MySong.virgo/` JSON files live with `problems.txt` validation, and optionally connect any local **Markdown / Obsidian Vault** so your agent remembers your favorite synth recipes and song notes across sessions.
 
-> **Honest Scope Note (Plugins / VSTs):** Virgo Studio **does not support external VST / AU / CLAP plugins yet**. Instead, it ships with 23 built-in synth archetypes, a native SoundFont 2 (`.sf2`) instrument engine, custom WAV/MP3/FLAC drum kits, local DiffSinger neural singing synthesis, and a built-in DSP FX rack (EQ, Compressor, Reverb, Delay, Saturation, Chorus, Auto-Tune, Voice Changer, Limiter) — and you can easily import your own `.sf2` instruments, drum kits, and voicebanks.
+> **Virgo Studio v2.0 Alpha Roadmap:** `v2.0.0-alpha.1` ships the 100% MIT pure-Rust core workspace, native Tauri v2 shell (replacing Electron), split-folder live projects with SQLite WAL history, and named-pipe MCP. Upcoming v2 milestones add the pure-Rust WASAPI Shared/Exclusive audio core (Phase 2), pure-Rust DiffSinger ONNX vocal engine retiring Python completely (Phase 3), and isolated 64-bit CLAP/VST3 plugin hosting (Phase 4).
 
 ### Inspirations
 
@@ -57,11 +57,11 @@ Using **Claude Code, Antigravity, Codex, Cursor**, or another MCP-capable AI age
 Inspect https://github.com/aikayaest/Project-Virgo-Studio (start with README.md and AGENTS.md).
 1. Briefly explain what Virgo Studio is and what it can do.
 2. Clone and install it for me on Windows using setup.ps1 -NoLaunch.
-3. Connect its built-in MCP server (python/mcp_server.py) to my MCP config, and ask me if I want to connect a local Markdown/Obsidian Vault folder too.
-4. Run `npm.cmd run test:python` to verify everything works, and tell me how to launch Virgo Studio.
+3. Connect its built-in Rust named-pipe MCP server (`app/virgo-cli.exe mcp --attach`) to my MCP config, and ask me if I want to connect a local Markdown/Obsidian Vault folder too.
+4. Run `cargo test --workspace` and `npm.cmd run typecheck` to verify everything works, and tell me how to launch Virgo Studio.
 ```
 
-See [AGENTS.md](AGENTS.md) for the complete automated agent playbook, MCP JSON snippet, and 35+ tool reference.
+See [AGENTS.md](AGENTS.md) for the complete automated agent playbook, named-pipe MCP JSON snippet, and Unified Command Engine reference.
 
 ---
 
@@ -77,7 +77,7 @@ See [AGENTS.md](AGENTS.md) for the complete automated agent playbook, MCP JSON s
 | **Bring Your Own Sounds** | Easily import your own **`.sf2` SoundFont instruments**, **WAV/MP3/FLAC drum kits**, and **DiffSinger/OpenUtau `.zip` voicebanks** — either manually in the UI or by asking your AI agent. |
 | **6 Studio Themes** | 3 signature Virgo themes (*Cosmic Temple*, *Botanical Sanctuary*, *Neon Mythwave*) + 3 clean monochrome themes (*Alabaster Light*, *Carbon Gray*, *Pitch Black*), keeping track & clip colors customizable. |
 | **Mix Analyzer & Mastering Export** | Real-time metering, calibrated LUFS / True Peak / 6-band spectral diagnostics, 1-click Auto-Fix Mix, and 24-bit WAV / FLAC / 320 kbps MP3 / bus stems / `.virgodaw` export. |
-| **Live MCP + Markdown Vault** | FastAPI + WebSocket state server (`127.0.0.1:8765`), 35+ MCP tools with live UI sync, and optional **Vault** integration for any local Markdown / Obsidian folder (`VIRGO_VAULT`). |
+| **Live Named-Pipe MCP + Markdown Vault** | Pure-Rust **Unified Command Engine** (`virgo-session`), zero-TCP local Windows named-pipe MCP (`virgo-cli mcp --attach`) with interactive Allow/Deny consent & atomic transactions, split-folder `MySong.virgo/` live reload, and optional **Vault** integration for any local Markdown / Obsidian folder (`VIRGO_VAULT`). |
 | **Built-In Update Alerts & Log** | Displays an `UPDATE READY` badge beside Settings and a startup summary popup when a new release drops, plus an in-app **Update Log** ([CHANGELOG.md](CHANGELOG.md)). |
 
 ---
@@ -106,10 +106,11 @@ Want Virgo Studio and your AI agent to remember your favorite synth patches, voc
 ## Quick Install (Windows)
 
 ### Prerequisites
-- **Windows 10 / 11 (64-bit)**
+- **Windows 10 / 11 (64-bit)** (with built-in Edge WebView2)
 - **Git** (`winget install Git.Git`)
+- **Rust (stable MSVC)** (`winget install Rustlang.Rustup` + VS Build Tools C++ workload)
 - **Node.js 18+ LTS** (`winget install OpenJS.NodeJS.LTS`)
-- **Python 3.11+** (`winget install Python.Python.3.12`)
+- **Python 3.11+** (`winget install Python.Python.3.12`) — *transitional during v2.0-alpha.1 for DiffSinger/DSP; Phase 3 retires Python completely in pure Rust*
 
 ### One-Command Setup
 
@@ -119,7 +120,7 @@ cd Project-Virgo-Studio
 powershell -ExecutionPolicy Bypass -File .\setup.ps1
 ```
 
-`setup.ps1` creates `.venv`, installs Python + Node/Electron dependencies, generates the 8 starter WAV drum kits & GM SoundFont, downloads the optional **CHiAKi DiffSinger** voicebank (~490 MB) and CC0 orchestral SoundFonts, builds the app, and creates `app\Virgo Studio.exe` + a **Virgo Studio** Desktop shortcut.
+`setup.ps1` creates `.venv`, installs frontend & transitional DSP dependencies, generates the 8 starter WAV drum kits & GM SoundFont, downloads the optional **CHiAKi DiffSinger** voicebank (~490 MB) and CC0 orchestral SoundFonts, compiles the pure-Rust + Tauri v2 binaries (`app\Virgo Studio.exe` & `app\virgo-cli.exe`), and creates a **Virgo Studio** Desktop shortcut.
 
 <details>
 <summary><strong>Setup flags & fast incremental updater</strong></summary>
@@ -164,14 +165,20 @@ powershell -ExecutionPolicy Bypass -File .\update.ps1
 
 ```text
 Project-Virgo-Studio/
-├── src/                  # React + TypeScript UI, Web Audio engine, Zustand store
-├── electron/             # Electron main process, native window & updater lifecycle
-├── python/               # FastAPI live-sync server, DSP/Synth/Vocal lab, Vault & MCP server
-│   └── dsp/              # Audio renderer, SF2, FX chain, Auto-Tune, DiffSinger, Mix Analyzer
-├── scripts/              # Native .exe packager, extras downloader, file-type registration
-├── tests/                # Pytest suite (DSP, vocals, export, mix analyzer, live MCP sync)
+├── crates/               # Pure-Rust workspace crates (0 unsafe, MIT)
+│   ├── virgo-model/      # Schema v2 ProjectState, presets, music theory, starter songs
+│   ├── virgo-project/    # Split-folder MySong.virgo/, atomic I/O, SHA-256 blobs, SQLite WAL history, watcher
+│   ├── virgo-session/    # Unified typed command engine, atomic tx, permissions, Markdown Vault & safe assets
+│   └── virgo-mcp/        # Zero-TCP local Windows named-pipe bridge & JSON-RPC 2.0 stdio MCP server
+├── apps/
+│   ├── virgo-desktop/    # Native Tauri v2 shell (Virgo Studio.exe), OS Credential Manager, consent UI
+│   └── virgo-cli/        # Headless CLI & MCP attach client (inspect, commands, migrate, mcp)
+├── src/                  # React 19 + TypeScript UI, decoupled playback store, Web Audio preview
+├── python/               # Transitional Phase 1 one-shot dsp_worker.py (retired in Phases 2-3)
+├── scripts/              # Native release packager (build-exe.ps1), extras downloader, file-type registration
 ├── assets/               # App icon, runtime SoundFonts, drum kits & voicebanks (gitignored)
 ├── docs/assets/          # README hero banner & demo screenshot
+├── LICENSE & NOTICE      # 100% MIT License + optional starter asset attributions
 ├── CHANGELOG.md          # Full version update log (also viewable in-app)
 ├── setup.ps1             # One-command Windows installer
 ├── update.ps1            # Fast incremental updater
@@ -183,7 +190,7 @@ Project-Virgo-Studio/
 
 ## Credits & Licenses
 
-- **Virgo Studio:** [MIT License](LICENSE).
+- **Virgo Studio:** [MIT License](LICENSE) (see [NOTICE](NOTICE) for optional starter voicebank and CC0 SoundFont attributions).
 - **Starter CHiAKi DiffSinger Voicebank (Optional):** Downloaded from [chiakic/chiaki-diffsinger](https://huggingface.co/chiakic/chiaki-diffsinger) ([chiaki.ch](https://chiaki.ch)). Please credit `"Vocal: Chiaki"` in released works and follow the included `terms.txt` (`chiaki_vocoder` is Apache 2.0).
 - **Starter Orchestral SoundFonts (Optional):** Built from CC0 1.0 Public Domain recordings by Versilian Studios ([VSCO-2-CE](https://github.com/sgossner/VSCO-2-CE) & [VCSL](https://github.com/sgossner/VCSL)).
 - **Arianna's Violin (Optional):** CC0 Public Domain by Arianna Cunningham ([Musical Artifacts](https://musical-artifacts.com/artifacts/1253)).

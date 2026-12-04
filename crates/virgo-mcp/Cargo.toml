@@ -1,0 +1,21 @@
+[package]
+name = "virgo-mcp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+virgo-model.workspace = true
+virgo-project.workspace = true
+virgo-session.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+interprocess.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

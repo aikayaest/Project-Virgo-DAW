@@ -23,6 +23,7 @@ import {
   Wand2,
 } from 'lucide-react';
 import { useDawStore } from '../store/useDawStore';
+import { usePlaybackStore } from '../store/usePlaybackStore';
 import { audioEngine } from '../audio/AudioEngine';
 import { NOTE_NAMES, SCALE_LABELS } from '../audio/musicTheory';
 import { HelpTip } from './HelpTip';
@@ -48,9 +49,6 @@ export const TransportBar: React.FC = () => {
     setUiMode,
     isPlaying,
     isRecording,
-    currentBeat,
-    countInBeats,
-    meters,
     wsConnected,
     canUndo,
     canRedo,
@@ -73,6 +71,9 @@ export const TransportBar: React.FC = () => {
     selectedTrackId,
     notify,
   } = useDawStore();
+  const currentBeat = usePlaybackStore((s) => s.currentBeat);
+  const countInBeats = usePlaybackStore((s) => s.countInBeats);
+  const meters = usePlaybackStore((s) => s.meters);
   const { lang, t } = useI18n();
   const isTr = lang === 'tr';
 

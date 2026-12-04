@@ -1,0 +1,1881 @@
+//! Unified Authoritative Session Engine:
+//! - Single execution path for UI, CLI, and MCP (`execute`)
+//! - Optimistic concurrency (`expected_revision`)
+//! - Atomic multi-step transactions (`tx.begin` / `tx.commit` / `tx.rollback`)
+//! - Request-level undo squashing (`begin_request` / `end_request`)
+//! - Server-side linked-pattern (`pattern_id`) synchronization
+//! - Real debounced/atomic autosave + persistent SQLite WAL history
+
+use crate::assets;
+use crate::commands::{CommandCategory, CommandSource, ParamType, PathScope, find_spec};
+use crate::error::{CommandError, ErrorCode};
+use crate::vault;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+use std::collections::VecDeque;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use virgo_model::{
+    AgentPermissionMode, AutomationLane, AutomationPoint, Clip, FXModule, InstrumentConfig,
+    MidiNote, ProjectState, StepSequencerLane, SynthParams, Track, TrackGroup, new_id, presets,
+    starter, theory, utc_now,
+};
+use virgo_project::{
+    HistoryStore, ProjectLock, ProjectProblem, confine_path, export_virgodaw_archive,
+    is_split_project_dir, load_any_project, load_split_project, migrate_v1_to_v2,
+    slugify_project_name, write_atomic, write_split_project,
+};
+
+const MAX_UNDO: usize = 256;
+
+const TRACK_COLORS: &[&str] = &[
+    "#4ade80", "#facc15", "#c084fc", "#f472b6", "#38bdf8", "#f43f5e", "#a3e635", "#e879f9",
+];
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CommandRequest {
+    pub id: String,
+    #[serde(default)]
+    pub params: Map<String, Value>,
+    #[serde(default)]
+    pub expected_revision: Option<u64>,
+    #[serde(default)]
+    pub request_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CommandResponse {
+    pub ok: bool,
+    pub revision: u64,
+    pub can_undo: bool,
+    pub can_redo: bool,
+    pub in_transaction: bool,
+    pub summary: String,
+    pub data: Value,
+}
+
+struct ActiveTransaction {
+    label: String,
+    base_revision: u64,
+    draft: ProjectState,
+    staged_steps: usize,
+}
+
+struct ActiveRequest {
+    id: String,
+    label: String,
+    pushed_undo: bool,
+}
+
+pub struct Session {
+    workspace_root: PathBuf,
+    projects_dir: PathBuf,
+    project: Arc<ProjectState>,
+    project_dir: PathBuf,
+    _lock: Option<ProjectLock>,
+    history: Option<HistoryStore>,
+    undo_stack: VecDeque<Arc<ProjectState>>,
+    redo_stack: VecDeque<Arc<ProjectState>>,
+    active_tx: Option<ActiveTransaction>,
+    active_request: Option<ActiveRequest>,
+    autosave_enabled: bool,
+    last_problems: Vec<ProjectProblem>,
+}
+
+impl Session {
+    pub fn open(workspace_root: PathBuf) -> Result<Self, CommandError> {
+        let projects_dir = std::env::var("VIRGO_PROJECTS_DIR")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| workspace_root.join("projects"));
+        fs::create_dir_all(&projects_dir)
+            .map_err(|e| CommandError::new(ErrorCode::IoError, e.to_string()))?;
+
+        let (project, project_dir) = Self::load_latest_or_starter(&projects_dir);
+        let lock = ProjectLock::acquire(&project_dir).ok();
+        let mut history = HistoryStore::open(&project_dir).ok();
+        if let Some(ref mut h) = history
+            && h.list(1).map(|v| v.is_empty()).unwrap_or(true) {
+                let _ = h.record(&project, "system", "Session opened", None);
+            }
+
+        Ok(Self {
+            workspace_root,
+            projects_dir,
+            project: Arc::new(project),
+            project_dir,
+            _lock: lock,
+            history,
+            undo_stack: VecDeque::new(),
+            redo_stack: VecDeque::new(),
+            active_tx: None,
+            active_request: None,
+            autosave_enabled: true,
+            last_problems: Vec::new(),
+        })
+    }
+
+    fn last_session_meta_path(projects_dir: &Path) -> PathBuf {
+        projects_dir.join(".last_session.json")
+    }
+
+    fn remember_last_session(&self) {
+        let meta = json!({
+            "last_project": self.project_dir.to_string_lossy(),
+            "schema_version": 2,
+            "updated_at": utc_now()
+        });
+        if let Ok(bytes) = serde_json::to_vec_pretty(&meta) {
+            let _ = write_atomic(&Self::last_session_meta_path(&self.projects_dir), &bytes);
+        }
+    }
+
+    fn load_latest_or_starter(projects_dir: &Path) -> (ProjectState, PathBuf) {
+        if let Ok(raw) = fs::read_to_string(Self::last_session_meta_path(projects_dir)) {
+            let clean = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+            if let Ok(v) = serde_json::from_str::<Value>(clean)
+                && let Some(lp) = v.get("last_project").and_then(Value::as_str) {
+                    let p = PathBuf::from(lp);
+                    if let Ok(proj) = Self::open_or_migrate_path(&p, projects_dir) {
+                        return proj;
+                    }
+                }
+        }
+
+        // Look for most recently modified `.virgo` folder or legacy `*/project.json`.
+        let mut candidates: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+        if let Ok(entries) = fs::read_dir(projects_dir) {
+            for e in entries.flatten() {
+                let p = e.path();
+                if p.is_dir() && p.join("project.json").is_file()
+                    && let Ok(mtime) = fs::metadata(p.join("project.json")).and_then(|m| m.modified()) {
+                        candidates.push((mtime, p));
+                    }
+            }
+        }
+        candidates.sort_by_key(|a| std::cmp::Reverse(a.0));
+        for (_, cand) in candidates {
+            if let Ok(res) = Self::open_or_migrate_path(&cand, projects_dir) {
+                return res;
+            }
+        }
+
+        let mut starter_proj = starter::build_starter_project(
+            "Neon Horizon Session",
+            "Synthpop",
+            None,
+            None,
+            None,
+            true,
+        );
+        let dir = projects_dir.join("neon-horizon-session.virgo");
+        starter_proj.file_path = Some(dir.to_string_lossy().to_string());
+        let _ = write_split_project(&dir, &starter_proj);
+        (starter_proj, dir)
+    }
+
+    fn open_or_migrate_path(
+        path: &Path,
+        projects_dir: &Path,
+    ) -> Result<(ProjectState, PathBuf), String> {
+        if is_split_project_dir(path) {
+            let proj = load_any_project(path).map_err(|e| e.to_string())?;
+            return Ok((proj, path.to_path_buf()));
+        }
+        if path.is_file() && path.file_name().and_then(|n| n.to_str()) == Some("project.json") {
+            let parent = path.parent().unwrap_or(projects_dir);
+            if is_split_project_dir(parent) {
+                let proj = load_any_project(parent).map_err(|e| e.to_string())?;
+                return Ok((proj, parent.to_path_buf()));
+            }
+            let slug = parent
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(slugify_project_name)
+                .unwrap_or_else(|| "migrated-session".into());
+            let v2_dir = projects_dir.join(format!("{slug}.virgo"));
+            if is_split_project_dir(&v2_dir) {
+                let proj = load_any_project(&v2_dir).map_err(|e| e.to_string())?;
+                return Ok((proj, v2_dir));
+            }
+            let proj = migrate_v1_to_v2(path, &v2_dir).map_err(|e| e.to_string())?;
+            return Ok((proj, v2_dir));
+        }
+        if path.is_dir() && path.join("project.json").is_file() {
+            let slug = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(slugify_project_name)
+                .unwrap_or_else(|| "migrated-session".into());
+            let v2_dir = projects_dir.join(format!("{slug}.virgo"));
+            let proj = migrate_v1_to_v2(path, &v2_dir).map_err(|e| e.to_string())?;
+            return Ok((proj, v2_dir));
+        }
+        if path.is_file() {
+            let proj = load_any_project(path).map_err(|e| e.to_string())?;
+            let slug = slugify_project_name(&proj.name);
+            let v2_dir = projects_dir.join(format!("{slug}.virgo"));
+            write_split_project(&v2_dir, &proj).map_err(|e| e.to_string())?;
+            return Ok((proj, v2_dir));
+        }
+        Err(format!("Unsupported project path: {}", path.display()))
+    }
+
+    pub fn workspace_root(&self) -> &Path {
+        &self.workspace_root
+    }
+
+    pub fn projects_dir(&self) -> &Path {
+        &self.projects_dir
+    }
+
+    pub fn project_dir(&self) -> &Path {
+        &self.project_dir
+    }
+
+    pub fn project(&self) -> &ProjectState {
+        &self.project
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo_stack.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo_stack.is_empty()
+    }
+
+    pub fn in_transaction(&self) -> bool {
+        self.active_tx.is_some()
+    }
+
+    pub fn set_autosave_enabled(&mut self, enabled: bool) {
+        self.autosave_enabled = enabled;
+    }
+
+    pub fn autosave_enabled(&self) -> bool {
+        self.autosave_enabled
+    }
+
+    pub fn last_problems(&self) -> &[ProjectProblem] {
+        &self.last_problems
+    }
+
+    pub fn begin_request(&mut self, request_id: String, label: String) {
+        self.active_request = Some(ActiveRequest {
+            id: request_id,
+            label,
+            pushed_undo: false,
+        });
+    }
+
+    pub fn end_request(&mut self) {
+        self.active_request = None;
+    }
+
+    /// Hot-reload external edits from disk (`MySong.virgo/`), writing `problems.txt`
+    /// while keeping the last valid live state active if any JSON file has errors.
+    pub fn reload_from_disk_if_valid(&mut self) -> Result<bool, CommandError> {
+        if !is_split_project_dir(&self.project_dir) {
+            return Ok(false);
+        }
+        let (maybe_proj, problems) = load_split_project(&self.project_dir, true)
+            .map_err(|e| CommandError::new(ErrorCode::IoError, e.to_string()))?;
+        self.last_problems = problems;
+        let Some(mut loaded) = maybe_proj else {
+            return Ok(false);
+        };
+        if loaded == *self.project {
+            return Ok(false);
+        }
+        loaded.version = self.project.version + 1;
+        loaded.updated_at = utc_now();
+        self.commit_next_state(
+            loaded,
+            CommandSource::Watcher,
+            "Reloaded external file edit(s)",
+            true,
+            None,
+            false, // already on disk
+        )?;
+        Ok(true)
+    }
+
+    fn enforce_permissions(
+        &self,
+        spec_id: &str,
+        category: CommandCategory,
+        mutates: bool,
+        agent_allowed: bool,
+        params: &Map<String, Value>,
+        source: CommandSource,
+    ) -> Result<(), CommandError> {
+        if source != CommandSource::Mcp {
+            return Ok(());
+        }
+        if !agent_allowed {
+            return Err(CommandError::new(
+                ErrorCode::PermissionDenied,
+                format!("Command '{spec_id}' is not permitted for MCP agents"),
+            ));
+        }
+        if !mutates {
+            return Ok(());
+        }
+        match self.project.permissions.mode {
+            AgentPermissionMode::ReadOnly => Err(CommandError::new(
+                ErrorCode::PermissionDenied,
+                "Project agent permission mode is 'read_only'",
+            )),
+            AgentPermissionMode::MixOnly => {
+                if matches!(
+                    category,
+                    CommandCategory::Mix
+                        | CommandCategory::Transport
+                        | CommandCategory::History
+                        | CommandCategory::Transaction
+                ) {
+                    Ok(())
+                } else {
+                    Err(CommandError::new(
+                        ErrorCode::PermissionDenied,
+                        format!(
+                            "Command '{spec_id}' blocked: project agent permission mode is 'mix_only'"
+                        ),
+                    ))
+                }
+            }
+            AgentPermissionMode::SelectedTrack => {
+                if matches!(
+                    category,
+                    CommandCategory::History | CommandCategory::Transaction | CommandCategory::Transport
+                ) {
+                    return Ok(());
+                }
+                let tid = params.get("track_id").and_then(Value::as_str);
+                match tid {
+                    Some(id)
+                        if self
+                            .project
+                            .permissions
+                            .allowed_track_ids
+                            .iter()
+                            .any(|a| a == id) =>
+                    {
+                        Ok(())
+                    }
+                    _ => Err(CommandError::new(
+                        ErrorCode::PermissionDenied,
+                        "Command blocked: project agent permission mode is 'selected_track' and target track is not allowlisted",
+                    )),
+                }
+            }
+            AgentPermissionMode::FullArrangement => Ok(()),
+        }
+    }
+
+    fn check_path_params(
+        &self,
+        spec: &crate::commands::CommandSpec,
+        params: &Map<String, Value>,
+    ) -> Result<(), CommandError> {
+        for ps in spec.params {
+            if let ParamType::Path(scope) = ps.param_type
+                && let Some(raw) = params.get(ps.name).and_then(Value::as_str) {
+                    if raw.trim().is_empty() {
+                        continue;
+                    }
+                    let root = match scope {
+                        PathScope::Projects => &self.projects_dir,
+                        PathScope::Workspace => &self.workspace_root,
+                        PathScope::Exports => &self.project_dir,
+                        PathScope::ExternalImport => continue,
+                    };
+                    confine_path(root, Path::new(raw)).map_err(|e| {
+                        CommandError::new(ErrorCode::PathOutOfBounds, e.to_string())
+                    })?;
+                }
+        }
+        Ok(())
+    }
+
+    fn commit_next_state(
+        &mut self,
+        mut next: ProjectState,
+        source: CommandSource,
+        summary: &str,
+        push_undo: bool,
+        request_id: Option<&str>,
+        write_to_disk: bool,
+    ) -> Result<(), CommandError> {
+        if let Err(issues) = next.validate() {
+            return Err(CommandError::with_details(
+                ErrorCode::ValidationFailed,
+                format!("Project validation failed ({} issue(s))", issues.len()),
+                serde_json::to_value(issues).unwrap_or(Value::Null),
+            ));
+        }
+        next.version = self.project.version + 1;
+        next.updated_at = utc_now();
+        next.file_path = Some(self.project_dir.to_string_lossy().to_string());
+
+        let effective_req = request_id
+            .map(String::from)
+            .or_else(|| self.active_request.as_ref().map(|r| r.id.clone()));
+
+        if push_undo {
+            let should_push = match (&mut self.active_request, &effective_req) {
+                (Some(req), Some(eid)) if req.id == *eid => {
+                    if req.pushed_undo {
+                        false
+                    } else {
+                        req.pushed_undo = true;
+                        true
+                    }
+                }
+                _ => true,
+            };
+            if should_push {
+                self.undo_stack.push_back(Arc::clone(&self.project));
+                while self.undo_stack.len() > MAX_UNDO {
+                    self.undo_stack.pop_front();
+                }
+                self.redo_stack.clear();
+            }
+        }
+
+        self.project = Arc::new(next);
+
+        if let Some(ref mut hist) = self.history {
+            let hist_summary = self
+                .active_request
+                .as_ref()
+                .map(|r| r.label.as_str())
+                .unwrap_or(summary);
+            let _ = hist.record(
+                &self.project,
+                source.as_str(),
+                hist_summary,
+                effective_req.as_deref(),
+            );
+        }
+
+        if write_to_disk && self.autosave_enabled {
+            write_split_project(&self.project_dir, &self.project)
+                .map_err(|e| CommandError::new(ErrorCode::IoError, e.to_string()))?;
+            self.remember_last_session();
+        }
+        Ok(())
+    }
+
+    /// Unified execution entry point for UI, CLI, and MCP.
+    pub fn execute(
+        &mut self,
+        req: CommandRequest,
+        source: CommandSource,
+    ) -> Result<CommandResponse, CommandError> {
+        let Some(spec) = find_spec(&req.id) else {
+            return Err(CommandError::new(
+                ErrorCode::UnknownCommand,
+                format!("Unknown command '{}'", req.id),
+            ));
+        };
+
+        // Check required params & reject unexpected unknown params.
+        for ps in spec.params {
+            if ps.required && !req.params.contains_key(ps.name) {
+                return Err(CommandError::new(
+                    ErrorCode::InvalidParams,
+                    format!("Missing required parameter '{}' for '{}'", ps.name, req.id),
+                ));
+            }
+        }
+        for key in req.params.keys() {
+            if !spec.params.iter().any(|p| p.name == key) {
+                return Err(CommandError::new(
+                    ErrorCode::InvalidParams,
+                    format!("Unknown parameter '{key}' for '{}'", req.id),
+                ));
+            }
+        }
+
+        // Optimistic concurrency check.
+        if let Some(exp) = req.expected_revision {
+            let cur = self
+                .active_tx
+                .as_ref()
+                .map(|tx| tx.draft.version)
+                .unwrap_or(self.project.version);
+            if exp != cur {
+                return Err(CommandError::with_details(
+                    ErrorCode::RevisionConflict,
+                    format!("Expected revision {exp}, but current revision is {cur}"),
+                    json!({ "expected_revision": exp, "current_revision": cur }),
+                ));
+            }
+        }
+
+        self.enforce_permissions(
+            spec.id,
+            spec.category,
+            spec.mutates,
+            spec.agent_allowed,
+            &req.params,
+            source,
+        )?;
+        self.check_path_params(spec, &req.params)?;
+
+        match req.id.as_str() {
+            "project.inspect" => {
+                let compact = req
+                    .params
+                    .get("compact")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                let target = self
+                    .active_tx
+                    .as_ref()
+                    .map(|tx| &tx.draft)
+                    .unwrap_or(&self.project);
+                let val = if compact {
+                    target.to_compact_value()
+                } else {
+                    serde_json::to_value(target)
+                }
+                .map_err(|e| CommandError::new(ErrorCode::InternalError, e.to_string()))?;
+                Ok(self.make_response(
+                    "Inspected project",
+                    json!({
+                        "project": val,
+                        "project_dir": self.project_dir.to_string_lossy(),
+                        "problems": self.last_problems,
+                        "autosave_enabled": self.autosave_enabled
+                    }),
+                ))
+            }
+            "project.list" => {
+                let projects = self.list_saved_projects();
+                Ok(self.make_response("Listed saved projects", json!({ "projects": projects })))
+            }
+            "project.create" => {
+                if self.active_tx.is_some() {
+                    return Err(CommandError::new(
+                        ErrorCode::TransactionActive,
+                        "Cannot create project while a transaction is open",
+                    ));
+                }
+                let name = req
+                    .params
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("New Session");
+                let genre = req
+                    .params
+                    .get("genre")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Synthpop");
+                let bpm = req.params.get("bpm").and_then(Value::as_f64);
+                let key = req.params.get("key").and_then(Value::as_str);
+                let scale = req.params.get("scale").and_then(Value::as_str);
+                let with_starter = req
+                    .params
+                    .get("with_starter_tracks")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+
+                let mut proj = starter::build_starter_project(name, genre, bpm, key, scale, with_starter);
+                let base_slug = slugify_project_name(&proj.name);
+                let mut candidate = self.projects_dir.join(format!("{base_slug}.virgo"));
+                let mut idx = 2u32;
+                while candidate.exists() {
+                    candidate = self.projects_dir.join(format!("{base_slug}_{idx}.virgo"));
+                    idx += 1;
+                }
+                proj.file_path = Some(candidate.to_string_lossy().to_string());
+                write_split_project(&candidate, &proj)
+                    .map_err(|e| CommandError::new(ErrorCode::IoError, e.to_string()))?;
+                self.switch_project_context(proj, candidate, source, &format!("Created {genre} project '{name}'"))?;
+                Ok(self.make_response(
+                    &format!("Created {genre} project '{name}'"),
+                    json!({ "project": *self.project }),
+                ))
+            }
+            "project.save" => {
+                if let Some(p_str) = req.params.get("project_path").and_then(Value::as_str)
+                    && !p_str.trim().is_empty() {
+                        let target = confine_path(&self.projects_dir, Path::new(p_str))
+                            .map_err(|e| CommandError::new(ErrorCode::PathOutOfBounds, e.to_string()))?;
+                        let dir = if target.extension().and_then(|e| e.to_str()) == Some("json") {
+                            target.parent().unwrap_or(&self.projects_dir).to_path_buf()
+                        } else {
+                            target
+                        };
+                        self.project_dir = dir;
+                    }
+                write_split_project(&self.project_dir, &self.project)
+                    .map_err(|e| CommandError::new(ErrorCode::IoError, e.to_string()))?;
+                self.remember_last_session();
+                Ok(self.make_response(
+                    &format!("Saved project to {}", self.project_dir.display()),
+                    json!({ "file_path": self.project_dir.to_string_lossy(), "project": *self.project }),
+                ))
+            }
+            "project.load" => {
+                if self.active_tx.is_some() {
+                    return Err(CommandError::new(
+                        ErrorCode::TransactionActive,
+                        "Commit or rollback active transaction before loading another project",
+                    ));
+                }
+                let raw_path = req
+                    .params
+                    .get("project_path")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let resolved = confine_path(&self.projects_dir, Path::new(raw_path))
+                    .map_err(|e| CommandError::new(ErrorCode::PathOutOfBounds, e.to_string()))?;
+                let (proj, dir) = Self::open_or_migrate_path(&resolved, &self.projects_dir)
+                    .map_err(|e| CommandError::new(ErrorCode::NotFound, e))?;
+                let title = proj.name.clone();
+                self.switch_project_context(proj, dir, source, &format!("Loaded project '{title}'"))?;
+                Ok(self.make_response(
+                    &format!("Loaded project '{title}'"),
+                    json!({ "project": *self.project }),
+                ))
+            }
+            "project.export_virgodaw" => {
+                let stem = req
+                    .params
+                    .get("export_name")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .map(slugify_project_name)
+                    .unwrap_or_else(|| slugify_project_name(&self.project.name));
+                let dest = self
+                    .project_dir
+                    .join("exports")
+                    .join(format!("{stem}.virgodaw"));
+                let written = export_virgodaw_archive(&self.project_dir, &self.project, &dest)
+                    .map_err(|e| CommandError::new(ErrorCode::IoError, e.to_string()))?;
+                Ok(self.make_response(
+                    &format!("Exported {stem}.virgodaw"),
+                    json!({ "virgodaw_path": written.to_string_lossy() }),
+                ))
+            }
+            "project.set_permissions" => {
+                let mode_str = req
+                    .params
+                    .get("mode")
+                    .and_then(Value::as_str)
+                    .unwrap_or("full_arrangement");
+                let mode = match mode_str {
+                    "read_only" => AgentPermissionMode::ReadOnly,
+                    "mix_only" => AgentPermissionMode::MixOnly,
+                    "selected_track" => AgentPermissionMode::SelectedTrack,
+                    "full_arrangement" => AgentPermissionMode::FullArrangement,
+                    other => {
+                        return Err(CommandError::new(
+                            ErrorCode::InvalidParams,
+                            format!("Unknown permission mode '{other}'"),
+                        ));
+                    }
+                };
+                let allowed: Vec<String> = req
+                    .params
+                    .get("allowed_track_ids")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(String::from)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let mut next = (*self.project).clone();
+                next.permissions.mode = mode;
+                next.permissions.allowed_track_ids = allowed;
+                self.commit_next_state(
+                    next,
+                    source,
+                    &format!("Set agent permissions to {mode_str}"),
+                    false,
+                    req.request_id.as_deref(),
+                    true,
+                )?;
+                Ok(self.make_response(
+                    &format!("Agent permission mode set to {mode_str}"),
+                    json!({ "permissions": self.project.permissions }),
+                ))
+            }
+            "tx.begin" => {
+                if self.active_tx.is_some() {
+                    return Err(CommandError::new(
+                        ErrorCode::TransactionActive,
+                        "A transaction is already active; commit or rollback first",
+                    ));
+                }
+                let label = req
+                    .params
+                    .get("label")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Atomic transaction")
+                    .to_string();
+                self.active_tx = Some(ActiveTransaction {
+                    label: label.clone(),
+                    base_revision: self.project.version,
+                    draft: (*self.project).clone(),
+                    staged_steps: 0,
+                });
+                Ok(self.make_response(
+                    &format!("Transaction started: {label}"),
+                    json!({ "base_revision": self.project.version, "label": label }),
+                ))
+            }
+            "tx.commit" => {
+                let Some(tx) = self.active_tx.take() else {
+                    return Err(CommandError::new(
+                        ErrorCode::NoActiveTransaction,
+                        "No active transaction to commit",
+                    ));
+                };
+                let summary = req
+                    .params
+                    .get("summary")
+                    .and_then(Value::as_str)
+                    .unwrap_or(&tx.label)
+                    .to_string();
+                if let Err(err) = self.commit_next_state(
+                    tx.draft.clone(),
+                    source,
+                    &summary,
+                    true,
+                    req.request_id.as_deref(),
+                    true,
+                ) {
+                    // Restore draft on validation failure so caller can fix or rollback.
+                    self.active_tx = Some(tx);
+                    return Err(err);
+                }
+                Ok(self.make_response(
+                    &summary,
+                    json!({
+                        "committed_steps": tx.staged_steps,
+                        "base_revision": tx.base_revision,
+                        "project": *self.project
+                    }),
+                ))
+            }
+            "tx.rollback" => {
+                let Some(tx) = self.active_tx.take() else {
+                    return Err(CommandError::new(
+                        ErrorCode::NoActiveTransaction,
+                        "No active transaction to rollback",
+                    ));
+                };
+                Ok(self.make_response(
+                    &format!("Rolled back transaction '{}'", tx.label),
+                    json!({ "discarded_steps": tx.staged_steps, "project": *self.project }),
+                ))
+            }
+            "history.undo" => {
+                if self.active_tx.is_some() {
+                    return Err(CommandError::new(
+                        ErrorCode::TransactionActive,
+                        "Cannot undo while a transaction is active; use tx.rollback",
+                    ));
+                }
+                let Some(prev) = self.undo_stack.pop_back() else {
+                    return Ok(self.make_response(
+                        "Nothing to undo",
+                        json!({ "ok": false, "project": *self.project }),
+                    ));
+                };
+                self.redo_stack.push_back(Arc::clone(&self.project));
+                let mut restored = (*prev).clone();
+                restored.version = self.project.version + 1;
+                restored.updated_at = utc_now();
+                self.project = Arc::new(restored);
+                if self.autosave_enabled {
+                    let _ = write_split_project(&self.project_dir, &self.project);
+                }
+                Ok(self.make_response("Undo", json!({ "ok": true, "project": *self.project })))
+            }
+            "history.redo" => {
+                if self.active_tx.is_some() {
+                    return Err(CommandError::new(
+                        ErrorCode::TransactionActive,
+                        "Cannot redo while a transaction is active",
+                    ));
+                }
+                let Some(nxt) = self.redo_stack.pop_back() else {
+                    return Ok(self.make_response(
+                        "Nothing to redo",
+                        json!({ "ok": false, "project": *self.project }),
+                    ));
+                };
+                self.undo_stack.push_back(Arc::clone(&self.project));
+                let mut restored = (*nxt).clone();
+                restored.version = self.project.version + 1;
+                restored.updated_at = utc_now();
+                self.project = Arc::new(restored);
+                if self.autosave_enabled {
+                    let _ = write_split_project(&self.project_dir, &self.project);
+                }
+                Ok(self.make_response("Redo", json!({ "ok": true, "project": *self.project })))
+            }
+            "history.list" => {
+                let limit = req
+                    .params
+                    .get("limit")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(40) as usize;
+                let entries = self
+                    .history
+                    .as_ref()
+                    .and_then(|h| h.list(limit).ok())
+                    .unwrap_or_default();
+                Ok(self.make_response("Listed version history", json!({ "entries": entries })))
+            }
+            "history.restore" => {
+                let entry_id = req
+                    .params
+                    .get("entry_id")
+                    .and_then(Value::as_i64)
+                    .ok_or_else(|| {
+                        CommandError::new(ErrorCode::InvalidParams, "entry_id must be integer")
+                    })?;
+                let loaded = self
+                    .history
+                    .as_ref()
+                    .ok_or_else(|| CommandError::new(ErrorCode::IoError, "History store unavailable"))?
+                    .load_entry(entry_id)
+                    .map_err(|e| CommandError::new(ErrorCode::NotFound, e.to_string()))?;
+                self.commit_next_state(
+                    loaded,
+                    source,
+                    &format!("Restored history snapshot #{entry_id}"),
+                    true,
+                    req.request_id.as_deref(),
+                    true,
+                )?;
+                Ok(self.make_response(
+                    &format!("Restored history snapshot #{entry_id}"),
+                    json!({ "project": *self.project }),
+                ))
+            }
+            "vault.search" => {
+                let q = req
+                    .params
+                    .get("query")
+                    .and_then(Value::as_str)
+                    .unwrap_or("virgo-studio");
+                let limit = req
+                    .params
+                    .get("limit")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(8) as usize;
+                let res = vault::search_music_memory(&self.workspace_root, q, limit);
+                Ok(self.make_response("Searched Markdown Vault", res))
+            }
+            "vault.save_recipe" => {
+                let title = req
+                    .params
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Recipe");
+                let save_hub = req
+                    .params
+                    .get("save_song_hub")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let notes = req
+                    .params
+                    .get("notes")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let res = if save_hub {
+                    vault::save_song_project_hub(&self.workspace_root, &self.project, notes)
+                } else {
+                    let rtype = req
+                        .params
+                        .get("recipe_type")
+                        .and_then(Value::as_str)
+                        .unwrap_or("synth_patch");
+                    let genre = req
+                        .params
+                        .get("genre")
+                        .and_then(Value::as_str)
+                        .unwrap_or(&self.project.genre);
+                    let payload = req
+                        .params
+                        .get("payload")
+                        .cloned()
+                        .unwrap_or_else(|| json!({}));
+                    vault::save_preset_or_recipe(
+                        &self.workspace_root,
+                        title,
+                        rtype,
+                        genre,
+                        &payload,
+                        notes,
+                    )
+                };
+                Ok(self.make_response("Saved Vault note", res))
+            }
+            "vault.log_session" => {
+                let summary = req
+                    .params
+                    .get("summary")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let domain = req
+                    .params
+                    .get("domain")
+                    .and_then(Value::as_str)
+                    .unwrap_or("music");
+                let end_session = req
+                    .params
+                    .get("end_session")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let res = vault::log_song_session(
+                    &self.workspace_root,
+                    summary,
+                    domain,
+                    source.as_str(),
+                    end_session,
+                );
+                Ok(self.make_response("Logged Vault session", res))
+            }
+            "assets.list" => {
+                let res = assets::list_custom_assets(&self.workspace_root);
+                Ok(self.make_response("Listed custom assets", res))
+            }
+            // All project-mutating commands below execute against `tx.draft` when inside a transaction
+            // or against a fresh clone committed atomically otherwise.
+            _ => self.execute_project_mutation(req, source),
+        }
+    }
+
+    fn execute_project_mutation(
+        &mut self,
+        req: CommandRequest,
+        source: CommandSource,
+    ) -> Result<CommandResponse, CommandError> {
+        let mut working = if let Some(ref tx) = self.active_tx {
+            tx.draft.clone()
+        } else {
+            (*self.project).clone()
+        };
+
+        let (summary, data, push_undo) = match req.id.as_str() {
+            "project.replace" => {
+                let raw_proj = req
+                    .params
+                    .get("project")
+                    .cloned()
+                    .ok_or_else(|| CommandError::new(ErrorCode::InvalidParams, "Missing project"))?;
+                let parsed: ProjectState = serde_json::from_value(raw_proj).map_err(|e| {
+                    CommandError::new(ErrorCode::ValidationFailed, format!("Invalid project: {e}"))
+                })?;
+                let push = req
+                    .params
+                    .get("push_undo")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                let sum = req
+                    .params
+                    .get("summary")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Updated project")
+                    .to_string();
+                working = parsed;
+                let data = json!({ "project": working });
+                (sum, data, push)
+            }
+            "transport.update" => {
+                let updates = req
+                    .params
+                    .get("updates")
+                    .and_then(Value::as_object)
+                    .ok_or_else(|| {
+                        CommandError::new(ErrorCode::InvalidParams, "updates must be object")
+                    })?;
+                let mut cur = serde_json::to_value(&working.transport)
+                    .map_err(|e| CommandError::new(ErrorCode::InternalError, e.to_string()))?;
+                if let Some(obj) = cur.as_object_mut() {
+                    for (k, v) in updates {
+                        obj.insert(k.clone(), v.clone());
+                    }
+                }
+                working.transport = serde_json::from_value(cur).map_err(|e| {
+                    CommandError::new(ErrorCode::ValidationFailed, format!("Invalid transport: {e}"))
+                })?;
+                let data = json!({ "transport": working.transport });
+                ("Updated transport settings".to_string(), data, true)
+            }
+            "track.add" => {
+                let name = req
+                    .params
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Track")
+                    .to_string();
+                let ttype = req
+                    .params
+                    .get("track_type")
+                    .and_then(Value::as_str)
+                    .unwrap_or("midi")
+                    .to_string();
+                let bus = req
+                    .params
+                    .get("bus")
+                    .and_then(Value::as_str)
+                    .map(String::from)
+                    .unwrap_or_else(|| match ttype.as_str() {
+                        "drums" => "drums".into(),
+                        "audio" => "vocals".into(),
+                        _ => "instruments".into(),
+                    });
+                let color = req
+                    .params
+                    .get("color")
+                    .and_then(Value::as_str)
+                    .map(String::from)
+                    .unwrap_or_else(|| {
+                        TRACK_COLORS[working.tracks.len() % TRACK_COLORS.len()].to_string()
+                    });
+                let preset_name = req
+                    .params
+                    .get("preset_name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Synthpop Poly Saw");
+                let drum_kit = req
+                    .params
+                    .get("drum_kit")
+                    .and_then(Value::as_str)
+                    .unwrap_or("synthpop_80s");
+                let sf2_program = req
+                    .params
+                    .get("sf2_program")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0) as i32;
+
+                let (inst, seq) = match ttype.as_str() {
+                    "drums" => (
+                        InstrumentConfig {
+                            engine: "drums".into(),
+                            preset_name: drum_kit.into(),
+                            drum_kit: drum_kit.into(),
+                            ..InstrumentConfig::default()
+                        },
+                        Some(starter::make_default_step_seq(16, &working.genre)),
+                    ),
+                    "sf2" => (
+                        InstrumentConfig {
+                            engine: "sf2".into(),
+                            preset_name: preset_name.into(),
+                            sf2_program,
+                            ..InstrumentConfig::default()
+                        },
+                        None,
+                    ),
+                    "audio" => (
+                        InstrumentConfig {
+                            engine: "audio".into(),
+                            preset_name: "Vocal Studio".into(),
+                            ..InstrumentConfig::default()
+                        },
+                        None,
+                    ),
+                    _ => (
+                        InstrumentConfig {
+                            engine: "synth".into(),
+                            preset_name: preset_name.into(),
+                            synth: presets::synth_preset_params(preset_name).unwrap_or_default(),
+                            ..InstrumentConfig::default()
+                        },
+                        None,
+                    ),
+                };
+
+                let trk = Track {
+                    id: new_id("trk"),
+                    name: name.clone(),
+                    track_type: ttype.clone(),
+                    bus,
+                    color,
+                    instrument: inst,
+                    step_sequencer: seq,
+                    ..Track::default()
+                };
+                let data = json!({ "track": trk });
+                working.tracks.push(trk);
+                (format!("Added {ttype} track '{name}'"), data, true)
+            }
+            "track.delete" => {
+                let tid = req_str(&req.params, "track_id")?;
+                let before = working.tracks.len();
+                working.tracks.retain(|t| t.id != tid);
+                if working.tracks.len() == before {
+                    return Err(CommandError::new(
+                        ErrorCode::NotFound,
+                        format!("Track '{tid}' not found"),
+                    ));
+                }
+                (
+                    format!("Deleted track {tid}"),
+                    json!({ "deleted_track_id": tid }),
+                    true,
+                )
+            }
+            "track.mixer" => {
+                let tid = req_str(&req.params, "track_id")?;
+                let updates = req
+                    .params
+                    .get("updates")
+                    .and_then(Value::as_object)
+                    .ok_or_else(|| {
+                        CommandError::new(ErrorCode::InvalidParams, "updates must be object")
+                    })?;
+                let trk = find_track_mut(&mut working, tid)?;
+                if let Some(v) = updates.get("name").and_then(Value::as_str) {
+                    trk.name = v.to_string();
+                }
+                if let Some(v) = updates.get("color").and_then(Value::as_str) {
+                    trk.color = v.to_string();
+                }
+                if let Some(v) = updates.get("bus").and_then(Value::as_str) {
+                    trk.bus = v.to_string();
+                }
+                if let Some(v) = updates.get("group_id") {
+                    trk.group_id = v.as_str().map(String::from);
+                }
+                if let Some(v) = updates.get("volume").and_then(Value::as_f64) {
+                    trk.volume = v.clamp(0.0, 1.5);
+                }
+                if let Some(v) = updates.get("pan").and_then(Value::as_f64) {
+                    trk.pan = v.clamp(-1.0, 1.0);
+                }
+                if let Some(v) = updates.get("mute").and_then(Value::as_bool) {
+                    trk.mute = v;
+                }
+                if let Some(v) = updates.get("solo").and_then(Value::as_bool) {
+                    trk.solo = v;
+                }
+                if let Some(v) = updates.get("armed").and_then(Value::as_bool) {
+                    trk.armed = v;
+                }
+                if let Some(v) = updates.get("send_reverb").and_then(Value::as_f64) {
+                    trk.send_reverb = v.clamp(0.0, 1.0);
+                }
+                if let Some(v) = updates.get("send_delay").and_then(Value::as_f64) {
+                    trk.send_delay = v.clamp(0.0, 1.0);
+                }
+                let name = trk.name.clone();
+                let data = json!({ "track": trk });
+                (format!("Updated mixer channel '{name}'"), data, true)
+            }
+            "track.instrument" => {
+                let tid = req_str(&req.params, "track_id")?;
+                let trk = find_track_mut(&mut working, tid)?;
+                if let Some(e) = req.params.get("engine").and_then(Value::as_str) {
+                    trk.instrument.engine = e.to_string();
+                }
+                if let Some(p) = req.params.get("preset_name").and_then(Value::as_str) {
+                    trk.instrument.preset_name = p.to_string();
+                    if let Some(sp) = presets::synth_preset_params(p) {
+                        trk.instrument.synth = sp;
+                    }
+                }
+                if let Some(k) = req.params.get("drum_kit").and_then(Value::as_str) {
+                    trk.instrument.drum_kit = k.to_string();
+                }
+                if let Some(s) = req.params.get("sf2_path").and_then(Value::as_str) {
+                    trk.instrument.sf2_path = Some(s.to_string());
+                }
+                if let Some(b) = req.params.get("sf2_bank").and_then(Value::as_i64) {
+                    trk.instrument.sf2_bank = b as i32;
+                }
+                if let Some(pr) = req.params.get("sf2_program").and_then(Value::as_i64) {
+                    trk.instrument.sf2_program = pr as i32;
+                }
+                if let Some(sp) = req.params.get("sample_path").and_then(Value::as_str) {
+                    trk.instrument.sample_path = Some(sp.to_string());
+                }
+                if let Some(rn) = req.params.get("sample_root_note").and_then(Value::as_i64) {
+                    trk.instrument.sample_root_note = rn as i32;
+                }
+                let sum = format!(
+                    "Changed instrument on '{}' to {}",
+                    trk.name, trk.instrument.preset_name
+                );
+                let data = json!({ "track": trk });
+                (sum, data, true)
+            }
+            "track.synth" => {
+                let tid = req_str(&req.params, "track_id")?;
+                let updates = req
+                    .params
+                    .get("updates")
+                    .and_then(Value::as_object)
+                    .ok_or_else(|| {
+                        CommandError::new(ErrorCode::InvalidParams, "updates must be object")
+                    })?;
+                let trk = find_track_mut(&mut working, tid)?;
+                let mut cur = serde_json::to_value(&trk.instrument.synth)
+                    .map_err(|e| CommandError::new(ErrorCode::InternalError, e.to_string()))?;
+                if let Some(obj) = cur.as_object_mut() {
+                    for (k, v) in updates {
+                        obj.insert(k.clone(), v.clone());
+                    }
+                }
+                trk.instrument.synth = serde_json::from_value::<SynthParams>(cur).map_err(|e| {
+                    CommandError::new(ErrorCode::ValidationFailed, format!("Invalid synth: {e}"))
+                })?;
+                let sum = format!("Updated synth parameters on '{}'", trk.name);
+                let data = json!({ "synth": trk.instrument.synth });
+                (sum, data, true)
+            }
+            "track.fx" => {
+                let tid = req_str(&req.params, "track_id")?;
+                let fx_type = req_str(&req.params, "fx_type")?.to_string();
+                let enabled = req
+                    .params
+                    .get("enabled")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                let fx_id = req.params.get("fx_id").and_then(Value::as_str);
+                let remove = req
+                    .params
+                    .get("remove")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let fx_params = req.params.get("params").and_then(Value::as_object);
+
+                let list = if tid == "master" {
+                    &mut working.master_fx
+                } else {
+                    &mut find_track_mut(&mut working, tid)?.fx
+                };
+
+                if remove {
+                    list.retain(|m| {
+                        if let Some(fid) = fx_id {
+                            m.id != fid
+                        } else {
+                            m.fx_type != fx_type
+                        }
+                    });
+                } else if let Some(existing) = list.iter_mut().find(|m| {
+                    if let Some(fid) = fx_id {
+                        m.id == fid
+                    } else {
+                        m.fx_type == fx_type
+                    }
+                }) {
+                    existing.enabled = enabled;
+                    if let Some(p) = fx_params {
+                        for (k, v) in p {
+                            existing.params.insert(k.clone(), v.clone());
+                        }
+                    }
+                } else {
+                    let mut defaults = presets::default_fx_params(&fx_type);
+                    if let Some(p) = fx_params {
+                        for (k, v) in p {
+                            defaults.insert(k.clone(), v.clone());
+                        }
+                    }
+                    list.push(FXModule {
+                        id: fx_id.map(String::from).unwrap_or_else(|| new_id("fx")),
+                        fx_type: fx_type.clone(),
+                        enabled,
+                        params: defaults,
+                    });
+                }
+                let data = json!({ "fx": list });
+                (format!("Updated {fx_type} FX on {tid}"), data, true)
+            }
+            "track.automation" => {
+                let tid = req_str(&req.params, "track_id")?;
+                let target = req_str(&req.params, "target")?.to_string();
+                let enabled = req
+                    .params
+                    .get("enabled")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                let pts_val = req
+                    .params
+                    .get("points")
+                    .cloned()
+                    .unwrap_or_else(|| Value::Array(Vec::new()));
+                let mut points: Vec<AutomationPoint> =
+                    serde_json::from_value(pts_val).map_err(|e| {
+                        CommandError::new(
+                            ErrorCode::InvalidParams,
+                            format!("Invalid automation points: {e}"),
+                        )
+                    })?;
+                points.sort_by(|a, b| a.beat.total_cmp(&b.beat));
+
+                let trk = find_track_mut(&mut working, tid)?;
+                if let Some(lane) = trk.automation.iter_mut().find(|l| l.target == target) {
+                    lane.enabled = enabled;
+                    lane.points = points;
+                } else {
+                    trk.automation.push(AutomationLane {
+                        id: new_id("auto"),
+                        target: target.clone(),
+                        enabled,
+                        points,
+                    });
+                }
+                let sum = format!("Updated {target} automation on '{}'", trk.name);
+                let data = json!({ "automation": trk.automation });
+                (sum, data, true)
+            }
+            "track.step_pattern" => {
+                let tid = req_str(&req.params, "track_id")?;
+                let genre = working.genre.clone();
+                let trk = find_track_mut(&mut working, tid)?;
+                let seq = trk
+                    .step_sequencer
+                    .get_or_insert_with(|| starter::make_default_step_seq(16, &genre));
+                if let Some(len) = req.params.get("length").and_then(Value::as_u64) {
+                    let n = (len as usize).clamp(4, 64);
+                    seq.length = n;
+                    for lane in &mut seq.lanes {
+                        lane.steps.resize(n, false);
+                        lane.velocities.resize(n, 105);
+                        lane.probabilities.resize(n, 1.0);
+                    }
+                }
+                if let Some(sw) = req.params.get("swing").and_then(Value::as_f64) {
+                    seq.swing = sw.clamp(0.0, 0.75);
+                }
+                if let Some(lanes_obj) = req.params.get("lanes").and_then(Value::as_object) {
+                    for (sample_key, val) in lanes_obj {
+                        let step_bools: Vec<bool> = match val.as_array() {
+                            Some(arr) => arr
+                                .iter()
+                                .map(|v| {
+                                    v.as_bool()
+                                        .unwrap_or_else(|| v.as_i64().unwrap_or(0) != 0)
+                                })
+                                .collect(),
+                            None => continue,
+                        };
+                        if let Some(lane) =
+                            seq.lanes.iter_mut().find(|l| l.sample_key == *sample_key)
+                        {
+                            for (i, b) in step_bools.into_iter().enumerate() {
+                                if i < lane.steps.len() {
+                                    lane.steps[i] = b;
+                                }
+                            }
+                        } else {
+                            let mut steps = vec![false; seq.length];
+                            for (i, b) in step_bools.into_iter().enumerate() {
+                                if i < steps.len() {
+                                    steps[i] = b;
+                                }
+                            }
+                            seq.lanes.push(StepSequencerLane {
+                                id: new_id("lane"),
+                                name: sample_key.clone(),
+                                sample_key: sample_key.clone(),
+                                midi_note: 36,
+                                steps,
+                                velocities: vec![105; seq.length],
+                                probabilities: vec![1.0; seq.length],
+                            });
+                        }
+                    }
+                }
+                let data = json!({ "step_sequencer": seq });
+                let sum = format!("Updated step pattern on '{}'", trk.name);
+                (sum, data, true)
+            }
+            "midi.write" => {
+                let tid = req_str(&req.params, "track_id")?;
+                let notes_val = req
+                    .params
+                    .get("notes")
+                    .cloned()
+                    .unwrap_or_else(|| Value::Array(Vec::new()));
+                let new_notes: Vec<MidiNote> = serde_json::from_value(notes_val).map_err(|e| {
+                    CommandError::new(ErrorCode::InvalidParams, format!("Invalid notes: {e}"))
+                })?;
+                let clip_id = req.params.get("clip_id").and_then(Value::as_str);
+                let clip_start = req
+                    .params
+                    .get("clip_start_beat")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0);
+                let replace = req
+                    .params
+                    .get("replace")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+
+                let note_count = new_notes.len();
+                let (saved_clip, pattern_sync) = {
+                    let trk = find_track_mut(&mut working, tid)?;
+                    let clip = find_or_create_midi_clip(trk, clip_id, clip_start);
+                    if replace {
+                        clip.notes = new_notes;
+                    } else {
+                        clip.notes.extend(new_notes);
+                    }
+                    let max_end = clip
+                        .notes
+                        .iter()
+                        .map(|n| n.start_beat + n.duration_beat)
+                        .fold(clip.duration_beats, f64::max);
+                    clip.duration_beats = max_end.max(4.0);
+                    let pat = clip
+                        .pattern_id
+                        .clone()
+                        .map(|pid| (clip.id.clone(), pid, clip.notes.clone()));
+                    (clip.clone(), pat)
+                };
+                if let Some((src_cid, pid, synced_notes)) = pattern_sync {
+                    sync_linked_patterns(&mut working, &src_cid, &pid, &synced_notes);
+                }
+                (
+                    format!("Wrote {note_count} MIDI notes"),
+                    json!({ "clip": saved_clip }),
+                    true,
+                )
+            }
+            "midi.edit" => {
+                let tid = req_str(&req.params, "track_id")?;
+                let clip_id = req.params.get("clip_id").and_then(Value::as_str);
+                let updates = req
+                    .params
+                    .get("updates")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                let delete_ids: Vec<String> = req
+                    .params
+                    .get("delete_ids")
+                    .and_then(Value::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(Value::as_str)
+                            .map(String::from)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+
+                let (saved_clip, pattern_sync) = {
+                    let trk = find_track_mut(&mut working, tid)?;
+                    let clip = find_midi_clip_mut(trk, clip_id)?;
+                    if !delete_ids.is_empty() {
+                        clip.notes.retain(|n| !delete_ids.contains(&n.id));
+                    }
+                    for u in updates {
+                        let Some(nid) = u.get("id").and_then(Value::as_str) else {
+                            continue;
+                        };
+                        if let Some(note) = clip.notes.iter_mut().find(|n| n.id == nid) {
+                            if let Some(p) = u.get("pitch").and_then(Value::as_i64) {
+                                note.pitch = p as i32;
+                            }
+                            if let Some(s) = u.get("start_beat").and_then(Value::as_f64) {
+                                note.start_beat = s;
+                            }
+                            if let Some(d) = u.get("duration_beat").and_then(Value::as_f64) {
+                                note.duration_beat = d;
+                            }
+                            if let Some(v) = u.get("velocity").and_then(Value::as_i64) {
+                                note.velocity = v as i32;
+                            }
+                            if let Some(l) = u.get("lyric") {
+                                note.lyric = l.as_str().map(String::from);
+                            }
+                        }
+                    }
+                    let pat = clip
+                        .pattern_id
+                        .clone()
+                        .map(|pid| (clip.id.clone(), pid, clip.notes.clone()));
+                    (clip.clone(), pat)
+                };
+                if let Some((src_cid, pid, synced_notes)) = pattern_sync {
+                    sync_linked_patterns(&mut working, &src_cid, &pid, &synced_notes);
+                }
+                (
+                    "Edited MIDI notes".to_string(),
+                    json!({ "clip": saved_clip }),
+                    true,
+                )
+            }
+            "midi.clear" => {
+                let tid = req_str(&req.params, "track_id")?;
+                let start_beat = req
+                    .params
+                    .get("start_beat")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0);
+                let end_beat = req.params.get("end_beat").and_then(Value::as_f64);
+                let trk = find_track_mut(&mut working, tid)?;
+                for clip in &mut trk.clips {
+                    if clip.clip_type != "midi" {
+                        continue;
+                    }
+                    clip.notes.retain(|n| {
+                        let abs = clip.start_beat + n.start_beat;
+                        abs < start_beat || end_beat.is_some_and(|e| abs >= e)
+                    });
+                }
+                let sum = format!("Cleared MIDI region on '{}'", trk.name);
+                let data = json!({ "track": trk });
+                (sum, data, true)
+            }
+            "midi.chords" => {
+                let tid = req_str(&req.params, "track_id")?;
+                let prog: Option<Vec<String>> = req
+                    .params
+                    .get("progression")
+                    .and_then(Value::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(Value::as_str)
+                            .map(String::from)
+                            .collect()
+                    });
+                let genre = req
+                    .params
+                    .get("genre")
+                    .and_then(Value::as_str)
+                    .unwrap_or(&working.genre)
+                    .to_string();
+                let octave = req
+                    .params
+                    .get("octave")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(4) as i32;
+                let bars_per_chord = req
+                    .params
+                    .get("bars_per_chord")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(1.0);
+                let voicing = req
+                    .params
+                    .get("voicing")
+                    .and_then(Value::as_str)
+                    .unwrap_or("block")
+                    .to_string();
+                let velocity = req
+                    .params
+                    .get("velocity")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(92) as i32;
+                let start_beat = req
+                    .params
+                    .get("start_beat")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0);
+                let replace = req
+                    .params
+                    .get("replace")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+
+                let notes = theory::build_chord_progression(
+                    &working.transport.key,
+                    &working.transport.scale,
+                    &genre,
+                    prog.as_deref(),
+                    octave,
+                    bars_per_chord,
+                    &voicing,
+                    velocity,
+                    0.0,
+                );
+                let (saved_clip, pattern_sync) = {
+                    let trk = find_track_mut(&mut working, tid)?;
+                    let clip = find_or_create_midi_clip(trk, None, start_beat);
+                    if replace {
+                        clip.notes = notes;
+                    } else {
+                        clip.notes.extend(notes);
+                    }
+                    let max_end = clip
+                        .notes
+                        .iter()
+                        .map(|n| n.start_beat + n.duration_beat)
+                        .fold(16.0, f64::max);
+                    clip.duration_beats = max_end;
+                    let pat = clip
+                        .pattern_id
+                        .clone()
+                        .map(|pid| (clip.id.clone(), pid, clip.notes.clone()));
+                    (clip.clone(), pat)
+                };
+                if let Some((src_cid, pid, synced_notes)) = pattern_sync {
+                    sync_linked_patterns(&mut working, &src_cid, &pid, &synced_notes);
+                }
+                (
+                    format!("Generated {voicing} chord progression"),
+                    json!({ "clip": saved_clip }),
+                    true,
+                )
+            }
+            "midi.humanize" => {
+                let tid = req_str(&req.params, "track_id")?;
+                let clip_id = req.params.get("clip_id").and_then(Value::as_str);
+                let timing = req
+                    .params
+                    .get("timing_jitter_beats")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.03);
+                let vel = req
+                    .params
+                    .get("velocity_jitter")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(10) as i32;
+                let trk = find_track_mut(&mut working, tid)?;
+                for clip in &mut trk.clips {
+                    if clip.clip_type == "midi" && clip_id.is_none_or(|cid| cid == clip.id) {
+                        theory::humanize_notes(&mut clip.notes, timing, vel);
+                    }
+                }
+                let sum = format!("Humanized MIDI on '{}'", trk.name);
+                let data = json!({ "track": trk });
+                (sum, data, true)
+            }
+            "group.create" => {
+                let name = req_str(&req.params, "name")?.to_string();
+                let color = req
+                    .params
+                    .get("color")
+                    .and_then(Value::as_str)
+                    .unwrap_or("#38bdf8")
+                    .to_string();
+                let member_ids: Vec<String> = req
+                    .params
+                    .get("track_ids")
+                    .and_then(Value::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(Value::as_str)
+                            .map(String::from)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let grp = TrackGroup {
+                    id: new_id("grp"),
+                    name: name.clone(),
+                    color,
+                    collapsed: false,
+                };
+                let gid = grp.id.clone();
+                working.track_groups.push(grp.clone());
+                for trk in &mut working.tracks {
+                    if member_ids.contains(&trk.id) {
+                        trk.group_id = Some(gid.clone());
+                    }
+                }
+                (
+                    format!("Created track group '{name}'"),
+                    json!({ "group": grp }),
+                    true,
+                )
+            }
+            other => {
+                return Err(CommandError::new(
+                    ErrorCode::UnknownCommand,
+                    format!("Unhandled command '{other}'"),
+                ));
+            }
+        };
+
+        if let Err(issues) = working.validate() {
+            return Err(CommandError::with_details(
+                ErrorCode::ValidationFailed,
+                format!("Validation failed ({} issue(s))", issues.len()),
+                serde_json::to_value(issues).unwrap_or(Value::Null),
+            ));
+        }
+
+        if let Some(ref mut tx) = self.active_tx {
+            working.version += 1;
+            tx.draft = working;
+            tx.staged_steps += 1;
+            let rev = tx.draft.version;
+            return Ok(CommandResponse {
+                ok: true,
+                revision: rev,
+                can_undo: self.can_undo(),
+                can_redo: self.can_redo(),
+                in_transaction: true,
+                summary: format!("[staged] {summary}"),
+                data,
+            });
+        }
+
+        self.commit_next_state(
+            working,
+            source,
+            &summary,
+            push_undo,
+            req.request_id.as_deref(),
+            true,
+        )?;
+        Ok(self.make_response(&summary, data))
+    }
+
+    fn switch_project_context(
+        &mut self,
+        proj: ProjectState,
+        dir: PathBuf,
+        source: CommandSource,
+        summary: &str,
+    ) -> Result<(), CommandError> {
+        self.project_dir = dir;
+        self._lock = ProjectLock::acquire(&self.project_dir).ok();
+        self.history = HistoryStore::open(&self.project_dir).ok();
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+        self.project = Arc::new(proj);
+        if let Some(ref mut h) = self.history {
+            let _ = h.record(&self.project, source.as_str(), summary, None);
+        }
+        self.remember_last_session();
+        Ok(())
+    }
+
+    pub fn list_saved_projects(&self) -> Vec<Value> {
+        let mut out = Vec::new();
+        let Ok(entries) = fs::read_dir(&self.projects_dir) else {
+            return out;
+        };
+        let mut dirs: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_dir() && p.join("project.json").is_file())
+            .collect();
+        dirs.sort();
+        for dir in dirs {
+            let pjson = dir.join("project.json");
+            let Ok(raw) = fs::read_to_string(&pjson) else {
+                continue;
+            };
+            let clean = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+            let Ok(v) = serde_json::from_str::<Value>(clean) else {
+                continue;
+            };
+            out.push(json!({
+                "name": v.get("name").and_then(Value::as_str).unwrap_or("Untitled"),
+                "genre": v.get("genre").and_then(Value::as_str).unwrap_or(""),
+                "bpm": v.pointer("/transport/bpm").and_then(Value::as_f64).unwrap_or(120.0),
+                "key": v.pointer("/transport/key").and_then(Value::as_str).unwrap_or("C"),
+                "scale": v.pointer("/transport/scale").and_then(Value::as_str).unwrap_or("minor"),
+                "updated_at": v.get("updated_at").and_then(Value::as_str).unwrap_or(""),
+                "schema_version": v.get("schema_version").and_then(Value::as_u64).unwrap_or(1),
+                "is_split_v2": is_split_project_dir(&dir),
+                "file_path": dir.to_string_lossy()
+            }));
+        }
+        out
+    }
+
+    fn make_response(&self, summary: &str, data: Value) -> CommandResponse {
+        CommandResponse {
+            ok: true,
+            revision: self.project.version,
+            can_undo: self.can_undo(),
+            can_redo: self.can_redo(),
+            in_transaction: self.in_transaction(),
+            summary: summary.to_string(),
+            data,
+        }
+    }
+}
+
+fn req_str<'a>(params: &'a Map<String, Value>, key: &str) -> Result<&'a str, CommandError> {
+    params
+        .get(key)
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| CommandError::new(ErrorCode::InvalidParams, format!("'{key}' must be non-empty string")))
+}
+
+fn find_track_mut<'a>(proj: &'a mut ProjectState, tid: &str) -> Result<&'a mut Track, CommandError> {
+    proj.tracks
+        .iter_mut()
+        .find(|t| t.id == tid)
+        .ok_or_else(|| CommandError::new(ErrorCode::NotFound, format!("Track '{tid}' not found")))
+}
+
+fn find_midi_clip_mut<'a>(
+    trk: &'a mut Track,
+    clip_id: Option<&str>,
+) -> Result<&'a mut Clip, CommandError> {
+    if let Some(cid) = clip_id {
+        trk.clips
+            .iter_mut()
+            .find(|c| c.id == cid)
+            .ok_or_else(|| CommandError::new(ErrorCode::NotFound, format!("Clip '{cid}' not found")))
+    } else {
+        trk.clips
+            .iter_mut()
+            .find(|c| c.clip_type == "midi")
+            .ok_or_else(|| CommandError::new(ErrorCode::NotFound, "No MIDI clip on track"))
+    }
+}
+
+fn find_or_create_midi_clip<'a>(
+    trk: &'a mut Track,
+    clip_id: Option<&str>,
+    start_beat: f64,
+) -> &'a mut Clip {
+    if let Some(cid) = clip_id {
+        if let Some(idx) = trk.clips.iter().position(|c| c.id == cid) {
+            return &mut trk.clips[idx];
+        }
+    } else if let Some(idx) = trk.clips.iter().position(|c| c.clip_type == "midi") {
+        return &mut trk.clips[idx];
+    }
+    trk.clips.push(Clip {
+        id: clip_id.map(String::from).unwrap_or_else(|| new_id("clip")),
+        name: format!("{} Pattern", trk.name),
+        clip_type: "midi".into(),
+        start_beat,
+        duration_beats: 16.0,
+        ..Clip::default()
+    });
+    let last = trk.clips.len().saturating_sub(1);
+    &mut trk.clips[last]
+}
+
+/// Mirror note changes to every other clip sharing `pattern_id` across all tracks (server-side!).
+fn sync_linked_patterns(
+    proj: &mut ProjectState,
+    source_clip_id: &str,
+    pattern_id: &str,
+    notes: &[MidiNote],
+) {
+    for trk in &mut proj.tracks {
+        for clip in &mut trk.clips {
+            if clip.id != source_clip_id
+                && clip.clip_type == "midi"
+                && clip.pattern_id.as_deref() == Some(pattern_id)
+            {
+                clip.notes = notes
+                    .iter()
+                    .map(|n| MidiNote {
+                        id: new_id("note"),
+                        ..n.clone()
+                    })
+                    .collect();
+            }
+        }
+    }
+}

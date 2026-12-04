@@ -1,0 +1,22 @@
+Virgo Studio
+Copyright (c) 2026 Aika
+
+License
+=======
+Virgo Studio is licensed under the MIT License (see LICENSE).
+All core Rust crates, Tauri v2 shell, and React/TypeScript UI are written from
+scratch for Virgo Studio without copying copyleft third-party DAW code.
+
+Third-Party Notices & Trademarks
+================================
+- VST is a trademark of Steinberg Media Technologies GmbH, registered in Europe
+  and other countries.
+- Optional starter CHiAKi DiffSinger Voicebank: downloaded from
+  https://huggingface.co/chiakic/chiaki-diffsinger (https://chiaki.ch). Credit
+  "Vocal: Chiaki" in released works and follow its included terms.txt
+  (chiaki_vocoder is Apache-2.0).
+- Optional starter orchestral SoundFonts: built from CC0 1.0 Public Domain
+  recordings by Versilian Studios (VSCO-2-CE & VCSL) and Arianna Cunningham
+  (Arianna's Violin, CC0).
+- Permissive Rust, Tauri, React, Tailwind CSS, and Lucide dependencies retain
+  their respective licenses as recorded in Cargo.lock and package-lock.json.

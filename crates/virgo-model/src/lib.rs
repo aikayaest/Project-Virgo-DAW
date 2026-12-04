@@ -1,0 +1,931 @@
+//! Virgo Studio v2 core serializable DAW data model.
+//!
+//! 100% backward-compatible with v1 `.virgodaw` / `project.json` files while adding
+//! v2 fields (`schema_version`, `permissions`, per-clip `voicebank`, and `plugin_slots`).
+
+pub mod presets;
+pub mod starter;
+pub mod theory;
+
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use std::collections::HashSet;
+use uuid::Uuid;
+
+pub const CURRENT_SCHEMA_VERSION: u32 = 2;
+
+pub fn new_id(prefix: &str) -> String {
+    let raw = Uuid::new_v4().simple().to_string();
+    let short = raw.get(..8).unwrap_or("00000000");
+    format!("{prefix}_{short}")
+}
+
+pub fn utc_now() -> String {
+    Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string()
+}
+
+fn default_schema_version() -> u32 {
+    CURRENT_SCHEMA_VERSION
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_one_f64() -> f64 {
+    1.0
+}
+
+fn default_bpm() -> f64 {
+    118.0
+}
+
+fn default_ts_num() -> u32 {
+    4
+}
+
+fn default_ts_den() -> u32 {
+    4
+}
+
+fn default_key() -> String {
+    "C".to_string()
+}
+
+fn default_scale() -> String {
+    "minor".to_string()
+}
+
+fn default_loop_end() -> f64 {
+    16.0
+}
+
+fn default_count_in() -> u32 {
+    1
+}
+
+fn default_master_vol() -> f64 {
+    0.85
+}
+
+fn default_song_bars() -> u32 {
+    16
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentPermissionMode {
+    ReadOnly,
+    MixOnly,
+    SelectedTrack,
+    #[default]
+    FullArrangement,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentPermissions {
+    #[serde(default)]
+    pub mode: AgentPermissionMode,
+    #[serde(default)]
+    pub allowed_track_ids: Vec<String>,
+}
+
+impl Default for AgentPermissions {
+    fn default() -> Self {
+        Self {
+            mode: AgentPermissionMode::FullArrangement,
+            allowed_track_ids: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TransportState {
+    #[serde(default = "default_bpm")]
+    pub bpm: f64,
+    #[serde(default = "default_ts_num")]
+    pub time_signature_num: u32,
+    #[serde(default = "default_ts_den")]
+    pub time_signature_den: u32,
+    #[serde(default = "default_key")]
+    pub key: String,
+    #[serde(default = "default_scale")]
+    pub scale: String,
+    #[serde(default = "default_true")]
+    pub loop_enabled: bool,
+    #[serde(default)]
+    pub loop_start_beat: f64,
+    #[serde(default = "default_loop_end")]
+    pub loop_end_beat: f64,
+    #[serde(default)]
+    pub metronome_enabled: bool,
+    #[serde(default = "default_count_in")]
+    pub count_in_bars: u32,
+    #[serde(default = "default_master_vol")]
+    pub master_volume: f64,
+    #[serde(default = "default_song_bars")]
+    pub song_length_bars: u32,
+}
+
+impl Default for TransportState {
+    fn default() -> Self {
+        Self {
+            bpm: default_bpm(),
+            time_signature_num: default_ts_num(),
+            time_signature_den: default_ts_den(),
+            key: default_key(),
+            scale: default_scale(),
+            loop_enabled: true,
+            loop_start_beat: 0.0,
+            loop_end_beat: default_loop_end(),
+            metronome_enabled: false,
+            count_in_bars: default_count_in(),
+            master_volume: default_master_vol(),
+            song_length_bars: default_song_bars(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SynthParams {
+    pub mode: String,
+    pub osc1_wave: String,
+    pub osc2_wave: String,
+    pub osc2_mix: f64,
+    pub osc2_semitones: i32,
+    pub osc2_detune_cents: f64,
+    pub unison_voices: u32,
+    pub unison_detune_cents: f64,
+    pub fm_ratio: f64,
+    pub fm_index: f64,
+    pub wavetable_pos: f64,
+    pub sub_osc_level: f64,
+    pub noise_level: f64,
+    pub attack: f64,
+    pub decay: f64,
+    pub sustain: f64,
+    pub release: f64,
+    pub filter_type: String,
+    pub filter_cutoff: f64,
+    pub filter_resonance: f64,
+    pub filter_env_amount: f64,
+    pub filter_attack: f64,
+    pub filter_decay: f64,
+    pub filter_sustain: f64,
+    pub filter_release: f64,
+    pub lfo_rate: f64,
+    pub lfo_depth: f64,
+    pub lfo_shape: String,
+    pub lfo_target: String,
+    pub gain: f64,
+}
+
+impl Default for SynthParams {
+    fn default() -> Self {
+        Self {
+            mode: "subtractive".to_string(),
+            osc1_wave: "sawtooth".to_string(),
+            osc2_wave: "square".to_string(),
+            osc2_mix: 0.35,
+            osc2_semitones: 0,
+            osc2_detune_cents: 8.0,
+            unison_voices: 2,
+            unison_detune_cents: 12.0,
+            fm_ratio: 2.0,
+            fm_index: 1.5,
+            wavetable_pos: 0.35,
+            sub_osc_level: 0.2,
+            noise_level: 0.0,
+            attack: 0.015,
+            decay: 0.25,
+            sustain: 0.65,
+            release: 0.35,
+            filter_type: "lowpass".to_string(),
+            filter_cutoff: 3600.0,
+            filter_resonance: 1.5,
+            filter_env_amount: 1800.0,
+            filter_attack: 0.02,
+            filter_decay: 0.3,
+            filter_sustain: 0.4,
+            filter_release: 0.3,
+            lfo_rate: 2.5,
+            lfo_depth: 0.0,
+            lfo_shape: "sine".to_string(),
+            lfo_target: "filter".to_string(),
+            gain: 0.72,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct InstrumentConfig {
+    pub engine: String,
+    pub preset_name: String,
+    pub synth: SynthParams,
+    pub drum_kit: String,
+    pub sample_path: Option<String>,
+    pub sample_root_note: i32,
+    pub sf2_path: Option<String>,
+    pub sf2_bank: i32,
+    pub sf2_program: i32,
+}
+
+impl Default for InstrumentConfig {
+    fn default() -> Self {
+        Self {
+            engine: "synth".to_string(),
+            preset_name: "Synthpop Poly Saw".to_string(),
+            synth: SynthParams::default(),
+            drum_kit: "synthpop_80s".to_string(),
+            sample_path: None,
+            sample_root_note: 60,
+            sf2_path: Some("assets/soundfonts/AetherStudio_GM_Starter.sf2".to_string()),
+            sf2_bank: 0,
+            sf2_program: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FXModule {
+    #[serde(default = "default_fx_id")]
+    pub id: String,
+    #[serde(rename = "type")]
+    pub fx_type: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub params: Map<String, Value>,
+}
+
+fn default_fx_id() -> String {
+    new_id("fx")
+}
+
+/// External 64-bit CLAP / VST3 plugin slot descriptor (wired in Phase 4).
+/// Binary opaque state is stored content-addressed in `assets/blobs/<sha256>.bin`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PluginSlot {
+    pub id: String,
+    pub format: String,
+    pub plugin_id: String,
+    pub name: String,
+    pub vendor: String,
+    pub enabled: bool,
+    pub bypass: bool,
+    pub state_blob_sha256: Option<String>,
+    pub pinned_params: Map<String, Value>,
+}
+
+impl Default for PluginSlot {
+    fn default() -> Self {
+        Self {
+            id: new_id("plg"),
+            format: "clap".to_string(),
+            plugin_id: String::new(),
+            name: String::new(),
+            vendor: String::new(),
+            enabled: true,
+            bypass: false,
+            state_blob_sha256: None,
+            pinned_params: Map::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MidiNote {
+    #[serde(default = "default_note_id")]
+    pub id: String,
+    pub pitch: i32,
+    pub start_beat: f64,
+    pub duration_beat: f64,
+    #[serde(default = "default_velocity")]
+    pub velocity: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lyric: Option<String>,
+}
+
+fn default_note_id() -> String {
+    new_id("note")
+}
+
+fn default_velocity() -> i32 {
+    100
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AutoTuneConfig {
+    pub enabled: bool,
+    pub mode: String,
+    pub key: Option<String>,
+    pub scale: Option<String>,
+    pub custom_notes: Vec<i32>,
+    pub retune_speed_ms: f64,
+    pub humanize: f64,
+    pub formant_shift_st: f64,
+    pub mix: f64,
+}
+
+impl Default for AutoTuneConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            mode: "transparent".to_string(),
+            key: None,
+            scale: None,
+            custom_notes: Vec::new(),
+            retune_speed_ms: 35.0,
+            humanize: 0.35,
+            formant_shift_st: 0.0,
+            mix: 1.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VocalChainConfig {
+    pub enabled: bool,
+    pub preset_name: String,
+    pub denoise_amount: f64,
+    pub noise_gate_db: f64,
+    pub de_esser_amount: f64,
+    pub eq_hpf_hz: f64,
+    pub eq_warmth_db: f64,
+    pub eq_presence_db: f64,
+    pub eq_air_db: f64,
+    pub comp_threshold_db: f64,
+    pub comp_ratio: f64,
+    pub warmth_drive: f64,
+    pub reverb_send: f64,
+    pub delay_send: f64,
+    pub harmony_enabled: bool,
+    pub harmony_mode: String,
+    pub harmony_mix: f64,
+    pub harmony_spread: f64,
+}
+
+impl Default for VocalChainConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            preset_name: "Pop Glossy Present".to_string(),
+            denoise_amount: 0.0,
+            noise_gate_db: -48.0,
+            de_esser_amount: 0.35,
+            eq_hpf_hz: 85.0,
+            eq_warmth_db: 1.5,
+            eq_presence_db: 3.0,
+            eq_air_db: 2.0,
+            comp_threshold_db: -18.0,
+            comp_ratio: 4.0,
+            warmth_drive: 0.15,
+            reverb_send: 0.22,
+            delay_send: 0.12,
+            harmony_enabled: false,
+            harmony_mode: "unison_double".to_string(),
+            harmony_mix: 0.3,
+            harmony_spread: 0.8,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VoiceChangerConfig {
+    pub enabled: bool,
+    pub mode: String,
+    pub strength: f64,
+    pub pitch_shift_st: f64,
+    pub formant_shift_st: f64,
+    pub intensity: f64,
+    pub robot_mix: f64,
+    pub drive: f64,
+}
+
+impl Default for VoiceChangerConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            mode: "off".to_string(),
+            strength: 0.85,
+            pitch_shift_st: 0.0,
+            formant_shift_st: 0.0,
+            intensity: 0.6,
+            robot_mix: 0.0,
+            drive: 0.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PitchCurvePoint {
+    pub time_s: f64,
+    pub raw_midi: Option<f64>,
+    pub corrected_midi: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Clip {
+    pub id: String,
+    pub name: String,
+    #[serde(rename = "type")]
+    pub clip_type: String,
+    pub start_beat: f64,
+    pub duration_beats: f64,
+    pub offset_beats: f64,
+    pub fade_in_beats: f64,
+    pub fade_out_beats: f64,
+    #[serde(default = "default_one_f64")]
+    pub gain: f64,
+    #[serde(default = "default_one_f64")]
+    pub playback_rate: f64,
+    pub keep_pitch: bool,
+    pub reversed: bool,
+    pub muted: bool,
+    pub color: Option<String>,
+    pub pattern_id: Option<String>,
+    pub notes: Vec<MidiNote>,
+    pub raw_audio_path: Option<String>,
+    pub processed_audio_path: Option<String>,
+    #[serde(default = "default_true")]
+    pub use_processed: bool,
+    pub waveform_peaks: Vec<f64>,
+    pub pitch_curve: Vec<PitchCurvePoint>,
+    pub autotune: AutoTuneConfig,
+    pub vocal_chain: VocalChainConfig,
+    pub voice_changer: VoiceChangerConfig,
+    pub vocaloid_lyrics: Option<String>,
+    pub vocaloid_backend: String,
+    pub voicebank: Option<String>,
+}
+
+impl Default for Clip {
+    fn default() -> Self {
+        Self {
+            id: new_id("clip"),
+            name: "Clip".to_string(),
+            clip_type: "midi".to_string(),
+            start_beat: 0.0,
+            duration_beats: 16.0,
+            offset_beats: 0.0,
+            fade_in_beats: 0.0,
+            fade_out_beats: 0.0,
+            gain: 1.0,
+            playback_rate: 1.0,
+            keep_pitch: false,
+            reversed: false,
+            muted: false,
+            color: None,
+            pattern_id: None,
+            notes: Vec::new(),
+            raw_audio_path: None,
+            processed_audio_path: None,
+            use_processed: true,
+            waveform_peaks: Vec::new(),
+            pitch_curve: Vec::new(),
+            autotune: AutoTuneConfig::default(),
+            vocal_chain: VocalChainConfig::default(),
+            voice_changer: VoiceChangerConfig::default(),
+            vocaloid_lyrics: None,
+            vocaloid_backend: "diffsinger_onnx".to_string(),
+            voicebank: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StepSequencerLane {
+    #[serde(default = "default_lane_id")]
+    pub id: String,
+    pub name: String,
+    pub sample_key: String,
+    pub midi_note: i32,
+    #[serde(default)]
+    pub steps: Vec<bool>,
+    #[serde(default)]
+    pub velocities: Vec<i32>,
+    #[serde(default)]
+    pub probabilities: Vec<f64>,
+}
+
+fn default_lane_id() -> String {
+    new_id("lane")
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StepSequencerData {
+    #[serde(default = "default_step_len")]
+    pub length: usize,
+    #[serde(default)]
+    pub swing: f64,
+    #[serde(default)]
+    pub lanes: Vec<StepSequencerLane>,
+}
+
+fn default_step_len() -> usize {
+    16
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AutomationPoint {
+    pub beat: f64,
+    pub value: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AutomationLane {
+    #[serde(default = "default_auto_id")]
+    pub id: String,
+    pub target: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub points: Vec<AutomationPoint>,
+}
+
+fn default_auto_id() -> String {
+    new_id("auto")
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TrackGroup {
+    #[serde(default = "default_group_id")]
+    pub id: String,
+    pub name: String,
+    #[serde(default = "default_group_color")]
+    pub color: String,
+    #[serde(default)]
+    pub collapsed: bool,
+}
+
+fn default_group_id() -> String {
+    new_id("grp")
+}
+
+fn default_group_color() -> String {
+    "#38bdf8".to_string()
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Track {
+    pub id: String,
+    pub name: String,
+    #[serde(rename = "type")]
+    pub track_type: String,
+    pub bus: String,
+    pub color: String,
+    pub group_id: Option<String>,
+    pub volume: f64,
+    pub pan: f64,
+    pub mute: bool,
+    pub solo: bool,
+    pub armed: bool,
+    pub send_reverb: f64,
+    pub send_delay: f64,
+    pub instrument: InstrumentConfig,
+    pub fx: Vec<FXModule>,
+    #[serde(default)]
+    pub plugin_slots: Vec<PluginSlot>,
+    pub clips: Vec<Clip>,
+    pub step_sequencer: Option<StepSequencerData>,
+    pub automation: Vec<AutomationLane>,
+}
+
+impl Default for Track {
+    fn default() -> Self {
+        Self {
+            id: new_id("trk"),
+            name: "Track".to_string(),
+            track_type: "midi".to_string(),
+            bus: "instruments".to_string(),
+            color: "#38bdf8".to_string(),
+            group_id: None,
+            volume: 0.8,
+            pan: 0.0,
+            mute: false,
+            solo: false,
+            armed: false,
+            send_reverb: 0.15,
+            send_delay: 0.05,
+            instrument: InstrumentConfig::default(),
+            fx: Vec::new(),
+            plugin_slots: Vec::new(),
+            clips: Vec::new(),
+            step_sequencer: None,
+            automation: Vec::new(),
+        }
+    }
+}
+
+pub fn default_master_fx() -> Vec<FXModule> {
+    let mut eq_params = Map::new();
+    eq_params.insert("hpf_freq".into(), Value::from(28.0));
+    eq_params.insert("low_gain_db".into(), Value::from(0.5));
+    eq_params.insert("low_mid_freq".into(), Value::from(300.0));
+    eq_params.insert("low_mid_gain_db".into(), Value::from(-0.5));
+    eq_params.insert("high_mid_freq".into(), Value::from(2800.0));
+    eq_params.insert("high_mid_gain_db".into(), Value::from(0.5));
+    eq_params.insert("high_gain_db".into(), Value::from(1.0));
+
+    let mut lim_params = Map::new();
+    lim_params.insert("ceiling_db".into(), Value::from(-1.0));
+    lim_params.insert("threshold_db".into(), Value::from(-2.5));
+    lim_params.insert("release_ms".into(), Value::from(80.0));
+
+    vec![
+        FXModule {
+            id: "fx_master_eq".to_string(),
+            fx_type: "eq".to_string(),
+            enabled: true,
+            params: eq_params,
+        },
+        FXModule {
+            id: "fx_master_lim".to_string(),
+            fx_type: "limiter".to_string(),
+            enabled: true,
+            params: lim_params,
+        },
+    ]
+}
+
+pub fn default_send_reverb_params() -> Map<String, Value> {
+    let mut m = Map::new();
+    m.insert("style".into(), Value::from("hall"));
+    m.insert("decay_s".into(), Value::from(2.4));
+    m.insert("predelay_ms".into(), Value::from(22.0));
+    m.insert("damping".into(), Value::from(0.45));
+    m.insert("mix".into(), Value::from(1.0));
+    m
+}
+
+pub fn default_send_delay_params() -> Map<String, Value> {
+    let mut m = Map::new();
+    m.insert("division".into(), Value::from("1/8D"));
+    m.insert("feedback".into(), Value::from(0.36));
+    m.insert("ping_pong".into(), Value::from(true));
+    m.insert("filter_hz".into(), Value::from(3800.0));
+    m.insert("mix".into(), Value::from(1.0));
+    m
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProjectState {
+    #[serde(default = "default_schema_version")]
+    pub schema_version: u32,
+    pub id: String,
+    pub name: String,
+    pub genre: String,
+    pub created_at: String,
+    pub updated_at: String,
+    pub version: u64,
+    pub file_path: Option<String>,
+    pub transport: TransportState,
+    pub tracks: Vec<Track>,
+    pub track_groups: Vec<TrackGroup>,
+    pub master_fx: Vec<FXModule>,
+    pub send_reverb_params: Map<String, Value>,
+    pub send_delay_params: Map<String, Value>,
+    pub notes: String,
+    pub permissions: AgentPermissions,
+}
+
+impl Default for ProjectState {
+    fn default() -> Self {
+        let now = utc_now();
+        Self {
+            schema_version: CURRENT_SCHEMA_VERSION,
+            id: new_id("proj"),
+            name: "Neon Horizon Session".to_string(),
+            genre: "Synthpop".to_string(),
+            created_at: now.clone(),
+            updated_at: now,
+            version: 1,
+            file_path: None,
+            transport: TransportState::default(),
+            tracks: Vec::new(),
+            track_groups: Vec::new(),
+            master_fx: default_master_fx(),
+            send_reverb_params: default_send_reverb_params(),
+            send_delay_params: default_send_delay_params(),
+            notes: String::new(),
+            permissions: AgentPermissions::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ValidationIssue {
+    pub path: String,
+    pub message: String,
+}
+
+impl ProjectState {
+    /// Validate invariants before committing any UI, CLI, MCP, or external file mutation.
+    pub fn validate(&self) -> Result<(), Vec<ValidationIssue>> {
+        let mut issues = Vec::new();
+        if self.name.trim().is_empty() {
+            issues.push(ValidationIssue {
+                path: "name".into(),
+                message: "Project name cannot be empty".into(),
+            });
+        }
+        if !(20.0..=300.0).contains(&self.transport.bpm) || !self.transport.bpm.is_finite() {
+            issues.push(ValidationIssue {
+                path: "transport.bpm".into(),
+                message: format!("BPM {} out of valid range [20, 300]", self.transport.bpm),
+            });
+        }
+        if !(1..=16).contains(&self.transport.time_signature_num) {
+            issues.push(ValidationIssue {
+                path: "transport.time_signature_num".into(),
+                message: "time_signature_num must be in 1..=16".into(),
+            });
+        }
+        if !matches!(self.transport.time_signature_den, 1 | 2 | 4 | 8 | 16) {
+            issues.push(ValidationIssue {
+                path: "transport.time_signature_den".into(),
+                message: "time_signature_den must be 1, 2, 4, 8, or 16".into(),
+            });
+        }
+        if self.transport.loop_end_beat < self.transport.loop_start_beat {
+            issues.push(ValidationIssue {
+                path: "transport.loop_end_beat".into(),
+                message: "loop_end_beat cannot be less than loop_start_beat".into(),
+            });
+        }
+
+        let group_ids: HashSet<&str> = self.track_groups.iter().map(|g| g.id.as_str()).collect();
+        let mut track_ids = HashSet::new();
+        for (ti, trk) in self.tracks.iter().enumerate() {
+            if trk.id.trim().is_empty() {
+                issues.push(ValidationIssue {
+                    path: format!("tracks[{ti}].id"),
+                    message: "Track id cannot be empty".into(),
+                });
+            } else if !track_ids.insert(trk.id.as_str()) {
+                issues.push(ValidationIssue {
+                    path: format!("tracks[{ti}].id"),
+                    message: format!("Duplicate track id '{}'", trk.id),
+                });
+            }
+            if let Some(ref gid) = trk.group_id
+                && !group_ids.contains(gid.as_str()) {
+                    issues.push(ValidationIssue {
+                        path: format!("tracks[{ti}].group_id"),
+                        message: format!("References unknown track group '{gid}'"),
+                    });
+                }
+            if !(0.0..=2.0).contains(&trk.volume) || !trk.volume.is_finite() {
+                issues.push(ValidationIssue {
+                    path: format!("tracks[{ti}].volume"),
+                    message: format!("Track volume {} out of range [0.0, 2.0]", trk.volume),
+                });
+            }
+            if !(-1.0..=1.0).contains(&trk.pan) || !trk.pan.is_finite() {
+                issues.push(ValidationIssue {
+                    path: format!("tracks[{ti}].pan"),
+                    message: format!("Track pan {} out of range [-1.0, 1.0]", trk.pan),
+                });
+            }
+            let mut clip_ids = HashSet::new();
+            for (ci, clip) in trk.clips.iter().enumerate() {
+                if clip.id.trim().is_empty() {
+                    issues.push(ValidationIssue {
+                        path: format!("tracks[{ti}].clips[{ci}].id"),
+                        message: "Clip id cannot be empty".into(),
+                    });
+                } else if !clip_ids.insert(clip.id.as_str()) {
+                    issues.push(ValidationIssue {
+                        path: format!("tracks[{ti}].clips[{ci}].id"),
+                        message: format!("Duplicate clip id '{}' on track '{}'", clip.id, trk.id),
+                    });
+                }
+                if clip.start_beat < 0.0 || !clip.start_beat.is_finite() {
+                    issues.push(ValidationIssue {
+                        path: format!("tracks[{ti}].clips[{ci}].start_beat"),
+                        message: "start_beat must be >= 0".into(),
+                    });
+                }
+                if clip.duration_beats <= 0.0 || !clip.duration_beats.is_finite() {
+                    issues.push(ValidationIssue {
+                        path: format!("tracks[{ti}].clips[{ci}].duration_beats"),
+                        message: "duration_beats must be > 0".into(),
+                    });
+                }
+                for (ni, note) in clip.notes.iter().enumerate() {
+                    if !(0..=127).contains(&note.pitch) {
+                        issues.push(ValidationIssue {
+                            path: format!("tracks[{ti}].clips[{ci}].notes[{ni}].pitch"),
+                            message: format!("MIDI pitch {} out of range 0..=127", note.pitch),
+                        });
+                    }
+                    if note.duration_beat <= 0.0 || !note.duration_beat.is_finite() {
+                        issues.push(ValidationIssue {
+                            path: format!("tracks[{ti}].clips[{ci}].notes[{ni}].duration_beat"),
+                            message: "Note duration_beat must be > 0".into(),
+                        });
+                    }
+                    if !(1..=127).contains(&note.velocity) {
+                        issues.push(ValidationIssue {
+                            path: format!("tracks[{ti}].clips[{ci}].notes[{ni}].velocity"),
+                            message: format!("MIDI velocity {} out of range 1..=127", note.velocity),
+                        });
+                    }
+                }
+            }
+        }
+
+        if issues.is_empty() {
+            Ok(())
+        } else {
+            Err(issues)
+        }
+    }
+
+    /// Return a compact JSON summary omitting heavy waveform_peaks and pitch_curve arrays
+    /// for token-efficient AI agent inspection.
+    pub fn to_compact_value(&self) -> Result<Value, serde_json::Error> {
+        let mut val = serde_json::to_value(self)?;
+        if let Some(tracks) = val.get_mut("tracks").and_then(Value::as_array_mut) {
+            for t in tracks {
+                if let Some(clips) = t.get_mut("clips").and_then(Value::as_array_mut) {
+                    for c in clips {
+                        if let Some(peaks) = c.get("waveform_peaks").and_then(Value::as_array) {
+                            let len = peaks.len();
+                            if len > 16 {
+                                c["waveform_peaks"] = Value::String(format!("<{len} peaks>"));
+                            }
+                        }
+                        if let Some(pc) = c.get("pitch_curve").and_then(Value::as_array) {
+                            let len = pc.len();
+                            if len > 16 {
+                                c["pitch_curve"] = Value::String(format!("<{len} points>"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(val)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn starter_project_validates_cleanly() {
+        let p = starter::build_starter_project("Test Song", "Synthpop", None, None, None, true);
+        assert!(p.validate().is_ok());
+        assert_eq!(p.schema_version, CURRENT_SCHEMA_VERSION);
+        assert_eq!(p.tracks.len(), 4);
+    }
+
+    #[test]
+    fn v1_project_json_deserializes_backward_compatibly() {
+        let raw = r#"{
+            "id": "proj_12345678",
+            "name": "Legacy V1",
+            "genre": "Folk",
+            "version": 7,
+            "transport": { "bpm": 96.0, "key": "G", "scale": "major" },
+            "tracks": []
+        }"#;
+        let p: ProjectState = serde_json::from_str(raw).unwrap_or_default();
+        assert_eq!(p.name, "Legacy V1");
+        assert_eq!(p.version, 7);
+        assert_eq!(p.schema_version, CURRENT_SCHEMA_VERSION);
+        assert!(p.validate().is_ok());
+    }
+
+    #[test]
+    fn invalid_bpm_and_pitch_are_caught() {
+        let mut p = ProjectState::default();
+        p.transport.bpm = 999.0;
+        let mut trk = Track::default();
+        let mut clip = Clip::default();
+        clip.notes.push(MidiNote {
+            id: "n1".into(),
+            pitch: 140,
+            start_beat: 0.0,
+            duration_beat: 1.0,
+            velocity: 100,
+            lyric: None,
+        });
+        trk.clips.push(clip);
+        p.tracks.push(trk);
+        let err = p.validate().err().unwrap_or_default();
+        assert!(err.len() >= 2);
+    }
+}

@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { BookmarkPlus, Check, Download, FolderOpen, Link2, Search, Unlink, X } from 'lucide-react';
 import { useDawStore } from '../store/useDawStore';
-import { API_BASE } from '../audio/AudioEngine';
+import { virgoBridge } from '../ipc/virgoBridge';
 import { VaultMemoryItem } from '../types/daw';
 import { useI18n } from '../data/i18n';
 
@@ -30,7 +30,7 @@ export const BrainMemoryDrawer: React.FC = () => {
 
   const loadVaultStatus = async () => {
     try {
-      const res = await fetch(`${API_BASE}/api/vault/status`).then((r) => r.json());
+      const res = await virgoBridge.vaultStatus();
       setVaultConnected(Boolean(res.connected));
       setVaultPath(res.vault_path || '');
     } catch {
@@ -50,11 +50,7 @@ export const BrainMemoryDrawer: React.FC = () => {
 
   const handleConnectVault = async (pathToSave: string | null) => {
     try {
-      const res = await fetch(`${API_BASE}/api/vault/connect`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ vault_path: pathToSave }),
-      }).then((r) => r.json());
+      const res = await virgoBridge.vaultConnect(pathToSave);
       if (res.ok) {
         setVaultConnected(Boolean(res.connected));
         setVaultPath(res.vault_path || '');
