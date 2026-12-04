@@ -210,12 +210,20 @@ class AutomationLane(BaseModel):
     points: List[AutomationPoint] = Field(default_factory=list)
 
 
+class TrackGroup(BaseModel):
+    id: str = Field(default_factory=lambda: new_id("grp"))
+    name: str = "Group"
+    color: str = "#38bdf8"
+    collapsed: bool = False
+
+
 class Track(BaseModel):
     id: str = Field(default_factory=lambda: new_id("trk"))
     name: str = "Track"
     type: Literal["midi", "drums", "audio", "sf2"] = "midi"
     bus: Literal["drums", "bass", "instruments", "vocals"] = "instruments"
     color: str = "#38bdf8"
+    group_id: Optional[str] = None
     volume: float = Field(default=0.8, ge=0.0, le=1.5)
     pan: float = Field(default=0.0, ge=-1.0, le=1.0)
     mute: bool = False
@@ -269,6 +277,7 @@ class ProjectState(BaseModel):
     file_path: Optional[str] = None
     transport: TransportState = Field(default_factory=TransportState)
     tracks: List[Track] = Field(default_factory=list)
+    track_groups: List[TrackGroup] = Field(default_factory=list)
     master_fx: List[FXModule] = Field(default_factory=default_master_fx)
     send_reverb_params: Dict[str, Any] = Field(
         default_factory=lambda: {

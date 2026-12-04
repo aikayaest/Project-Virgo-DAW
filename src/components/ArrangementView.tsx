@@ -7,6 +7,7 @@ import {
   Copy,
   Disc3,
   Edit3,
+  FolderPlus,
   Gauge,
   GripVertical,
   Link2,
@@ -29,6 +30,7 @@ import {
   VolumeX,
   Wand2,
   Waves,
+  X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -173,6 +175,12 @@ export const ArrangementView: React.FC = () => {
     addTrack,
     deleteTrack,
     updateTrackMixer,
+    createTrackGroup,
+    assignTrackToGroup,
+    toggleGroupMute,
+    toggleGroupSolo,
+    toggleGroupCollapsed,
+    deleteTrackGroup,
     commitProject,
     setActiveBottomTab,
     updateTransport,
@@ -193,6 +201,9 @@ export const ArrangementView: React.FC = () => {
   const audioFileInputRef = useRef<HTMLInputElement | null>(null);
   const [isFileDragging, setIsFileDragging] = useState(false);
   const [paintLinked, setPaintLinked] = useState(true);
+  const [creatingGroup, setCreatingGroup] = useState(false);
+  const [newGroupName, setNewGroupName] = useState('');
+  const [pendingGroupTrackId, setPendingGroupTrackId] = useState<string | null>(null);
   const [ctxMenu, setCtxMenu] = useState<{
     x: number;
     y: number;
@@ -826,6 +837,22 @@ export const ArrangementView: React.FC = () => {
   };
 
   const anySolo = project.tracks.some((t) => t.solo);
+  const trackGroups = project.track_groups || [];
+  const collapsedGroupIds = new Set(trackGroups.filter((g) => g.collapsed).map((g) => g.id));
+  const visibleTracks = project.tracks.filter((t) => !t.group_id || !collapsedGroupIds.has(t.group_id));
+  const submitNewGroup = async () => {
+    const clean = newGroupName.trim();
+    if (!clean) {
+      setCreatingGroup(false);
+      setPendingGroupTrackId(null);
+      return;
+    }
+    const initial = pendingGroupTrackId ? [pendingGroupTrackId] : selectedTrackId ? [selectedTrackId] : [];
+    await createTrackGroup(clean, undefined, initial);
+    setNewGroupName('');
+    setCreatingGroup(false);
+    setPendingGroupTrackId(null);
+  };
   const ctxTrack = ctxMenu ? project.tracks.find((t) => t.id === ctxMenu.trackId) || null : null;
   const ctxClip = ctxTrack && ctxMenu ? ctxTrack.clips.find((c) => c.id === ctxMenu.clipId) || null : null;
   const CLIP_SWATCHES = ['#38bdf8', '#a855f7', '#ec4899', '#f59e0b', '#22c55e', '#f43f5e', '#2dd4bf', '#eab308'];
@@ -899,6 +926,16 @@ export const ArrangementView: React.FC = () => {
             title={tr ? 'MP3, WAV, M4A (telefon kayıtları), OGG veya FLAC dosyasını içe aktar' : 'Import MP3, WAV, M4A (phone recordings), OGG or FLAC onto timeline (or drag & drop files directly)'}
           >
             <Upload className="w-3 h-3 text-sky-300" /> {tr ? 'Ses İçe Aktar' : 'Import Audio'}
+          </button>
+          <button
+            onClick={() => {
+              setPendingGroupTrackId(selectedTrackId);
+              setCreatingGroup(true);
+            }}
+            className="studio-btn border-amber-400/45 text-amber-200"
+            title={tr ? 'Yeni Kanal Grubu Oluştur (toplu susturma/solo için)' : 'Create Track Group (for 1-click group Mute / Solo A/B testing)'}
+          >
+            <FolderPlus className="w-3 h-3 text-amber-300" /> {tr ? 'Grup' : 'Group'}
           </button>
         </div>
 
@@ -1051,6 +1088,118 @@ export const ArrangementView: React.FC = () => {
         </div>
       </div>
 
+      {/* Track Groups Bar (1-Click Group Mute / Solo / Exclusive A/B / Collapse) */}
+      {(trackGroups.length > 0 || creatingGroup) && (
+        <div className="min-h-8 py-1 px-3 virgo-panel border-b border-[var(--v-border)] flex flex-wrap items-center gap-1.5 shrink-0 text-[11px]">
+          <span className="text-[10px] font-mono uppercase tracking-wider text-[var(--v-muted)] mr-1">
+            {tr ? 'Gruplar:' : 'Groups:'}
+          </span>
+          {trackGroups.map((grp) => {
+            const members = project.tracks.filter((t) => t.group_id === grp.id);
+            const allMuted = members.length > 0 && members.every((t) => t.mute);
+            const someMuted = members.some((t) => t.mute);
+            const allSoloed = members.length > 0 && members.every((t) => t.solo);
+            const someSoloed = members.some((t) => t.solo);
+            return (
+              <div
+                key={grp.id}
+                className="flex items-center gap-1 px-2 py-0.5 rounded-md border bg-[var(--v-surface)]/90"
+                style={{ borderColor: `${grp.color}66` }}
+              >
+                <button
+                  onClick={() => toggleGroupCollapsed(grp.id)}
+                  className="text-slate-400 hover:text-white transition-colors"
+                  title={grp.collapsed ? (tr ? 'Grup kanallarını genişlet' : 'Expand group tracks') : (tr ? 'Grup kanallarını gizle' : 'Collapse group tracks')}
+                >
+                  {grp.collapsed ? <ChevronDown className="w-3 h-3 -rotate-90" /> : <ChevronDown className="w-3 h-3" />}
+                </button>
+                <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: grp.color }} />
+                <span className="font-semibold text-slate-100 max-w-[120px] truncate">{grp.name}</span>
+                <span className="text-[9.5px] font-mono text-[var(--v-muted)]">({members.length})</span>
+                <button
+                  onClick={() => toggleGroupMute(grp.id)}
+                  disabled={members.length === 0}
+                  className={`w-[18px] h-[18px] rounded-[3px] text-[9px] font-bold border transition-all disabled:opacity-35 ${
+                    allMuted
+                      ? 'bg-amber-400 border-amber-300 text-black shadow-[0_0_6px_rgba(251,191,36,0.5)]'
+                      : someMuted
+                      ? 'bg-amber-400/25 border-amber-400/70 text-amber-200'
+                      : 'bg-[#121722] border-[#263046] text-slate-400 hover:text-white'
+                  }`}
+                  title={tr ? `Grubun tüm kanallarını sustur / aç (${members.length} kanal)` : `Mute / Unmute all ${members.length} tracks in '${grp.name}'`}
+                >
+                  M
+                </button>
+                <button
+                  onClick={(e) => toggleGroupSolo(grp.id, e.altKey)}
+                  disabled={members.length === 0}
+                  className={`w-[18px] h-[18px] rounded-[3px] text-[9px] font-bold border transition-all disabled:opacity-35 ${
+                    allSoloed
+                      ? 'bg-sky-400 border-sky-300 text-black shadow-[0_0_6px_rgba(56,189,248,0.5)]'
+                      : someSoloed
+                      ? 'bg-sky-400/25 border-sky-400/70 text-sky-200'
+                      : 'bg-[#121722] border-[#263046] text-slate-400 hover:text-white'
+                  }`}
+                  title={
+                    tr
+                      ? `Grubu Solo yap (Alt+Tık: Sadece bu grubu Solo yap)`
+                      : `Solo all ${members.length} tracks in '${grp.name}' (Alt+Click for Exclusive Solo A/B)`
+                  }
+                >
+                  S
+                </button>
+                <button
+                  onClick={() => deleteTrackGroup(grp.id)}
+                  className="text-slate-500 hover:text-rose-400 ml-0.5"
+                  title={tr ? 'Grubu kaldır (kanallar silinmez)' : 'Remove group (keeps all tracks)'}
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            );
+          })}
+
+          {creatingGroup && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void submitNewGroup();
+              }}
+              className="flex items-center gap-1"
+            >
+              <input
+                autoFocus
+                value={newGroupName}
+                onChange={(e) => setNewGroupName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    setCreatingGroup(false);
+                    setNewGroupName('');
+                    setPendingGroupTrackId(null);
+                  }
+                }}
+                placeholder={tr ? 'Örn: JA Vokaller' : 'e.g. JA Vocals'}
+                className="studio-input py-0.5 px-2 text-[11px] w-32"
+              />
+              <button type="submit" className="studio-btn py-0.5 px-2 text-[10px] text-[var(--v-primary-green)] border-[var(--v-primary-green)]/50">
+                {tr ? 'Ekle' : 'Add'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setCreatingGroup(false);
+                  setNewGroupName('');
+                  setPendingGroupTrackId(null);
+                }}
+                className="text-slate-400 hover:text-white p-0.5"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            </form>
+          )}
+        </div>
+      )}
+
       {/* Main Split: Fixed Pro Track Headers + Scrollable Studio Timeline */}
       <div ref={scrollContainerRef} className="flex-1 flex overflow-auto relative">
         {/* Track Header Column */}
@@ -1068,7 +1217,9 @@ export const ArrangementView: React.FC = () => {
             </span>
           </div>
 
-          {project.tracks.map((track, trkIdx) => {
+          {visibleTracks.map((track) => {
+            const trkIdx = project.tracks.findIndex((t) => t.id === track.id);
+            const trackGroup = track.group_id ? trackGroups.find((g) => g.id === track.group_id) || null : null;
             const selected = track.id === selectedTrackId;
             const autoOpen = expandedAutoTrackId === track.id;
             const isAudible = !track.mute && (!anySolo || track.solo);
@@ -1174,8 +1325,37 @@ export const ArrangementView: React.FC = () => {
                           <div className="text-[12px] font-semibold text-slate-100 truncate leading-tight">
                             {track.name}
                           </div>
-                          <div className="text-[9.5px] text-[var(--v-muted)] truncate font-mono leading-tight mt-0.5">
-                            {track.instrument.preset_name}
+                          <div className="flex items-center gap-1 mt-0.5 min-w-0">
+                            <span className="text-[9.5px] text-[var(--v-muted)] truncate font-mono leading-tight">
+                              {track.instrument.preset_name}
+                            </span>
+                            <select
+                              value={track.group_id || ''}
+                              onClick={(e) => e.stopPropagation()}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                if (val === '__new__') {
+                                  setPendingGroupTrackId(track.id);
+                                  setCreatingGroup(true);
+                                } else {
+                                  void assignTrackToGroup(track.id, val || null);
+                                }
+                              }}
+                              className="text-[8.5px] font-mono rounded px-1 py-0 bg-[#101521] border cursor-pointer max-w-[74px] truncate"
+                              style={{
+                                borderColor: trackGroup ? `${trackGroup.color}88` : 'rgba(148,163,184,0.25)',
+                                color: trackGroup ? trackGroup.color : '#94a3b8',
+                              }}
+                              title={tr ? 'Bu kanalı bir gruba ata' : 'Assign track to a group'}
+                            >
+                              <option value="">{tr ? 'Grup yok' : 'No Grp'}</option>
+                              {trackGroups.map((g) => (
+                                <option key={g.id} value={g.id}>
+                                  {g.name}
+                                </option>
+                              ))}
+                              <option value="__new__">{tr ? '+ Yeni Grup...' : '+ New Group...'}</option>
+                            </select>
                           </div>
                         </div>
                       </div>
@@ -1427,7 +1607,7 @@ export const ArrangementView: React.FC = () => {
             </div>
 
             {/* Track Lanes */}
-            {project.tracks.map((track) => {
+            {visibleTracks.map((track) => {
               const autoOpen = expandedAutoTrackId === track.id;
               const autoLane = track.automation.find((l) => l.target === autoTarget);
               const isAudible = !track.mute && (!anySolo || track.solo);

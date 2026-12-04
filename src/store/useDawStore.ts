@@ -121,6 +121,12 @@ interface DawStore {
   addTrack: (name: string, trackType: 'midi' | 'drums' | 'sf2' | 'audio', presetName?: string) => Promise<void>;
   deleteTrack: (trackId: string) => Promise<void>;
   updateTrackMixer: (trackId: string, updates: Partial<Track>) => Promise<void>;
+  createTrackGroup: (name: string, color?: string, initialTrackIds?: string[]) => Promise<string | null>;
+  assignTrackToGroup: (trackId: string, groupId: string | null) => Promise<void>;
+  toggleGroupMute: (groupId: string) => Promise<void>;
+  toggleGroupSolo: (groupId: string, exclusive?: boolean) => Promise<void>;
+  toggleGroupCollapsed: (groupId: string) => Promise<void>;
+  deleteTrackGroup: (groupId: string) => Promise<void>;
   setTrackInstrument: (trackId: string, body: Record<string, any>) => Promise<void>;
   setSynthParams: (trackId: string, updates: Record<string, any>) => Promise<void>;
   addOrUpdateFX: (trackId: string, fxType: FXType, params?: Record<string, any>, enabled?: boolean, fxId?: string, remove?: boolean) => Promise<void>;
@@ -596,6 +602,95 @@ export const useDawStore = create<DawStore>((set, get) => ({
     } catch (err: any) {
       get().notify(`Sync error: ${err?.message}`, 'error');
     }
+  },
+
+  createTrackGroup: async (name, color, initialTrackIds = []) => {
+    const proj = get().project;
+    if (!proj) return null;
+    const clean = (name || '').trim() || `Group ${(proj.track_groups?.length || 0) + 1}`;
+    const palette = ['#f472b6', '#38bdf8', '#4ade80', '#facc15', '#a78bfa', '#fb923c'];
+    const grpColor = color || palette[(proj.track_groups?.length || 0) % palette.length];
+    const gid = `grp_${Math.random().toString(16).slice(2, 10)}`;
+    const next = structuredClone(proj);
+    if (!next.track_groups) next.track_groups = [];
+    next.track_groups.push({ id: gid, name: clean, color: grpColor, collapsed: false });
+    if (initialTrackIds.length > 0) {
+      const idSet = new Set(initialTrackIds);
+      for (const t of next.tracks) {
+        if (idSet.has(t.id)) t.group_id = gid;
+      }
+    }
+    await get().commitProject(next, `Created track group '${clean}'`);
+    return gid;
+  },
+
+  assignTrackToGroup: async (trackId, groupId) => {
+    const proj = get().project;
+    if (!proj) return;
+    const next = structuredClone(proj);
+    const trk = next.tracks.find((t) => t.id === trackId);
+    if (!trk) return;
+    trk.group_id = groupId || null;
+    const grpName = groupId ? next.track_groups?.find((g) => g.id === groupId)?.name || 'group' : 'Ungrouped';
+    await get().commitProject(next, `Assigned '${trk.name}' -> ${grpName}`);
+  },
+
+  toggleGroupMute: async (groupId) => {
+    const proj = get().project;
+    if (!proj) return;
+    const next = structuredClone(proj);
+    const members = next.tracks.filter((t) => t.group_id === groupId);
+    if (members.length === 0) return;
+    const allMuted = members.every((t) => t.mute);
+    const targetMute = !allMuted;
+    for (const t of members) {
+      t.mute = targetMute;
+    }
+    const grpName = next.track_groups?.find((g) => g.id === groupId)?.name || 'Group';
+    await get().commitProject(next, `${targetMute ? 'Muted' : 'Unmuted'} group '${grpName}' (${members.length} tracks)`);
+  },
+
+  toggleGroupSolo: async (groupId, exclusive = false) => {
+    const proj = get().project;
+    if (!proj) return;
+    const next = structuredClone(proj);
+    const members = next.tracks.filter((t) => t.group_id === groupId);
+    if (members.length === 0) return;
+    const allSoloed = members.every((t) => t.solo);
+    const targetSolo = !allSoloed;
+    if (exclusive && targetSolo) {
+      for (const t of next.tracks) {
+        t.solo = t.group_id === groupId;
+      }
+    } else {
+      for (const t of members) {
+        t.solo = targetSolo;
+      }
+    }
+    const grpName = next.track_groups?.find((g) => g.id === groupId)?.name || 'Group';
+    await get().commitProject(next, `${targetSolo ? 'Soloed' : 'Unsoloed'} group '${grpName}' (${members.length} tracks)`);
+  },
+
+  toggleGroupCollapsed: async (groupId) => {
+    const proj = get().project;
+    if (!proj) return;
+    const next = structuredClone(proj);
+    const grp = next.track_groups?.find((g) => g.id === groupId);
+    if (!grp) return;
+    grp.collapsed = !grp.collapsed;
+    await get().commitProject(next, `${grp.collapsed ? 'Collapsed' : 'Expanded'} group '${grp.name}'`, false);
+  },
+
+  deleteTrackGroup: async (groupId) => {
+    const proj = get().project;
+    if (!proj) return;
+    const next = structuredClone(proj);
+    const grp = next.track_groups?.find((g) => g.id === groupId);
+    next.track_groups = (next.track_groups || []).filter((g) => g.id !== groupId);
+    for (const t of next.tracks) {
+      if (t.group_id === groupId) t.group_id = null;
+    }
+    await get().commitProject(next, `Removed track group '${grp?.name || groupId}'`);
   },
 
   undo: async () => {

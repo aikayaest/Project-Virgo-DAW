@@ -200,12 +200,20 @@ export interface AutomationLane {
   points: AutomationPoint[];
 }
 
+export interface TrackGroup {
+  id: string;
+  name: string;
+  color: string;
+  collapsed?: boolean;
+}
+
 export interface Track {
   id: string;
   name: string;
   type: 'midi' | 'drums' | 'audio' | 'sf2';
   bus: 'drums' | 'bass' | 'instruments' | 'vocals';
   color: string;
+  group_id?: string | null;
   volume: number;
   pan: number;
   mute: boolean;
@@ -230,6 +238,7 @@ export interface ProjectState {
   file_path?: string | null;
   transport: TransportState;
   tracks: Track[];
+  track_groups?: TrackGroup[];
   master_fx: FXModule[];
   send_reverb_params: Record<string, any>;
   send_delay_params: Record<string, any>;
