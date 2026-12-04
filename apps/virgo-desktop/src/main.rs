@@ -16,6 +16,7 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
+use tauri::webview::{PermissionKind, PermissionResponse, WebviewWindowBuilder};
 use tauri::{AppHandle, Emitter, State};
 use virgo_mcp::{bind_pipe_listener, pipe_identifier, serve_single_connection};
 use virgo_project::{ProjectWatcher, confine_path};
@@ -659,6 +660,21 @@ fn main() {
     let res = tauri::Builder::default()
         .manage(state)
         .setup(move |app| {
+            // Create the main window programmatically from tauri.conf.json so we can attach a
+            // native WebView2 permission handler: silently grant DAW permissions (MIDI, Microphone,
+            // Autoplay, ClipboardRead) without showing a browser-style `http://tauri.localhost`
+            // popup, and deny everything else (camera, geolocation, sensors, etc.).
+            if let Some(win_cfg) = app.config().app.windows.first().cloned() {
+                WebviewWindowBuilder::from_config(app.handle(), &win_cfg)?
+                    .on_permission_request(|_, kind| match kind {
+                        PermissionKind::Midi
+                        | PermissionKind::Microphone
+                        | PermissionKind::Autoplay
+                        | PermissionKind::ClipboardRead => PermissionResponse::Allow,
+                        _ => PermissionResponse::Deny,
+                    })
+                    .build()?;
+            }
             spawn_background_services(
                 app.handle().clone(),
                 workspace_root.clone(),
