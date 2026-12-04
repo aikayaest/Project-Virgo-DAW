@@ -1,7 +1,7 @@
-import React, { useMemo } from 'react';
-import { BookmarkPlus, Play } from 'lucide-react';
+import React, { useMemo, useRef } from 'react';
+import { BookmarkPlus, Play, Upload } from 'lucide-react';
 import { useDawStore } from '../store/useDawStore';
-import { audioEngine } from '../audio/AudioEngine';
+import { API_BASE, audioEngine } from '../audio/AudioEngine';
 import { HelpTip } from './HelpTip';
 
 const WAVES = ['sine', 'triangle', 'sawtooth', 'square', 'warm_saw', 'glass', 'organ', 'choir'];
@@ -18,7 +18,71 @@ export const InstrumentInspector: React.FC<{ embedded?: boolean }> = ({ embedded
     setTrackInstrument,
     setSynthParams,
     saveToBrain,
+    notify,
   } = useDawStore();
+  const sf2InputRef = useRef<HTMLInputElement | null>(null);
+  const kitInputRef = useRef<HTMLInputElement | null>(null);
+
+  const refreshCatalog = async () => {
+    try {
+      const cat = await fetch(`${API_BASE}/api/catalog`).then((r) => r.json());
+      useDawStore.setState({ catalog: cat });
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleImportSf2 = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const fd = new FormData();
+    fd.append('file', file);
+    try {
+      const res = await fetch(`${API_BASE}/api/assets/import-soundfont`, { method: 'POST', body: fd }).then((r) => r.json());
+      if (res.ok) {
+        await refreshCatalog();
+        if (track) {
+          await setTrackInstrument(track.id, { engine: 'sf2', sf2_path: res.path, sf2_bank: 0, sf2_program: 0 });
+        }
+        notify(`Imported SoundFont '${res.name}'`, 'ui');
+      } else {
+        notify(res.detail || res.error || 'SoundFont import failed', 'error');
+      }
+    } catch (err: any) {
+      notify(err?.message || 'SoundFont import failed', 'error');
+    } finally {
+      e.target.value = '';
+    }
+  };
+
+  const handleImportDrumKit = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    if (!files.length) return;
+    const kitName = window.prompt('Name for your custom Drum Kit:', 'My Custom Kit')?.trim();
+    if (!kitName) {
+      e.target.value = '';
+      return;
+    }
+    const fd = new FormData();
+    fd.append('kit_name', kitName);
+    for (const f of files) fd.append('files', f);
+    try {
+      const res = await fetch(`${API_BASE}/api/assets/import-drum-kit`, { method: 'POST', body: fd }).then((r) => r.json());
+      if (res.ok) {
+        await refreshCatalog();
+        if (track) {
+          await setTrackInstrument(track.id, { engine: 'drums', drum_kit: res.kit_name });
+        }
+        notify(`Imported Drum Kit '${res.kit_name}' (${res.samples_imported} samples)`, 'ui');
+      } else {
+        notify(res.detail || res.error || 'Drum kit import failed', 'error');
+      }
+    } catch (err: any) {
+      notify(err?.message || 'Drum kit import failed', 'error');
+    } finally {
+      e.target.value = '';
+    }
+  };
 
   const track = useMemo(
     () => project?.tracks.find((t) => t.id === selectedTrackId) || project?.tracks[0] || null,
@@ -76,7 +140,7 @@ export const InstrumentInspector: React.FC<{ embedded?: boolean }> = ({ embedded
           <button
             onClick={saveCurrentPatchToBrain}
             className="studio-btn px-2 text-violet-300"
-            title="Save Patch / Recipe to Parthenos Brain"
+            title="Save Patch / Recipe to Music Vault"
           >
             <BookmarkPlus className="w-3.5 h-3.5" />
           </button>
@@ -258,8 +322,18 @@ export const InstrumentInspector: React.FC<{ embedded?: boolean }> = ({ embedded
 
         {inst.engine === 'sf2' && (
           <div className="space-y-2.5">
+            <input ref={sf2InputRef} type="file" accept=".sf2" onChange={handleImportSf2} className="hidden" />
             <div>
-              <div className="text-[10px] text-slate-400 mb-1">SoundFont (.sf2) Library</div>
+              <div className="flex items-center justify-between mb-1">
+                <span className="text-[10px] text-slate-400">SoundFont (.sf2) Library</span>
+                <button
+                  onClick={() => sf2InputRef.current?.click()}
+                  className="studio-btn py-0 px-1.5 text-[10px] text-[var(--v-primary-green)] border-[var(--v-primary-green)]/40"
+                  title="Import your own .sf2 SoundFont instrument"
+                >
+                  <Upload className="w-2.5 h-2.5" /> Import .sf2
+                </button>
+              </div>
               <select
                 value={inst.sf2_path || activeSF2?.path || ''}
                 onChange={(e) => setTrackInstrument(track.id, { engine: 'sf2', sf2_path: e.target.value, sf2_bank: 0, sf2_program: 0 })}
@@ -307,8 +381,25 @@ export const InstrumentInspector: React.FC<{ embedded?: boolean }> = ({ embedded
 
         {inst.engine === 'drums' && (
           <div className="space-y-3">
+            <input
+              ref={kitInputRef}
+              type="file"
+              multiple
+              accept=".wav,.mp3,.flac,.ogg,.m4a"
+              onChange={handleImportDrumKit}
+              className="hidden"
+            />
             <div>
-              <div className="text-[10px] text-slate-400 mb-1">Drum Kit</div>
+              <div className="flex items-center justify-between mb-1">
+                <span className="text-[10px] text-slate-400">Drum Kit</span>
+                <button
+                  onClick={() => kitInputRef.current?.click()}
+                  className="studio-btn py-0 px-1.5 text-[10px] text-amber-300 border-amber-400/40"
+                  title="Import your own WAV/MP3/FLAC drum hits as a custom kit"
+                >
+                  <Upload className="w-2.5 h-2.5" /> Import Kit
+                </button>
+              </div>
               <select
                 value={inst.drum_kit}
                 onChange={(e) => setTrackInstrument(track.id, { engine: 'drums', drum_kit: e.target.value })}

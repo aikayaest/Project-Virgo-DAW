@@ -1,5 +1,4 @@
 ﻿param(
-  [ValidateSet("virgo-constellation-medallion", "virgo-constellation-lyre", "virgo-glyph-starlight")]
   [string]$IconName = "virgo-constellation-medallion",
   [switch]$Force
 )
@@ -73,10 +72,10 @@ if (-not (Test-Path $Rcedit)) {
 & $Rcedit $AppExe `
   --set-icon $ActiveIco `
   --set-version-string "ProductName" "Virgo Studio" `
-  --set-version-string "FileDescription" "Virgo Studio - Parthenos Studio" `
+  --set-version-string "FileDescription" "Virgo Studio - Agent-Native Desktop DAW" `
   --set-version-string "InternalName" "Virgo Studio" `
   --set-version-string "OriginalFilename" "Virgo Studio.exe" `
-  --set-version-string "CompanyName" "Parthenos Studio" `
+  --set-version-string "CompanyName" "Virgo Studio" `
   --set-file-version "1.0.0.0" `
   --set-product-version "1.0.0.0"
 if ($LASTEXITCODE -ne 0) {
@@ -104,7 +103,7 @@ foreach ($ShortcutPath in @(
   $Shortcut.TargetPath = $AppExe
   $Shortcut.WorkingDirectory = $Root
   $Shortcut.IconLocation = "$AppExe,0"
-  $Shortcut.Description = "Virgo Studio - Agent-Native Parthenos Studio"
+  $Shortcut.Description = "Virgo Studio - Agent-Native Desktop DAW"
   $Shortcut.Save()
 }
 

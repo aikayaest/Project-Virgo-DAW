@@ -15,7 +15,7 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
-import { useDawStore, VirgoIconId, VirgoThemeId } from '../store/useDawStore';
+import { useDawStore, VirgoThemeId } from '../store/useDawStore';
 import { audioEngine } from '../audio/AudioEngine';
 import { NOTE_NAMES, SCALE_LABELS } from '../audio/musicTheory';
 import { AppLanguage, useI18n } from '../data/i18n';
@@ -42,42 +42,39 @@ const THEMES: Array<{
 }> = [
   {
     id: 'cosmic-temple',
-    name: 'Cosmic Temple Dark',
-    subtitle: 'Obsidian-violet studio canvas, luminous emerald & starlight gold primaries, amethyst & rose support.',
+    name: 'Cosmic Temple (Emerald & Gold)',
+    subtitle: 'Obsidian-violet studio canvas with emerald, starlight gold, amethyst, and rose accents.',
     swatches: ['#0b0913', '#4ade80', '#facc15', '#a855f7', '#ec4899'],
   },
   {
     id: 'botanical-sanctuary',
-    name: 'Botanical Sanctuary',
-    subtitle: 'Deep forest-emerald canvas, chartreuse & sunlit yellow primaries, orchid-pink & plum accents.',
+    name: 'Botanical Sanctuary (Forest & Sunlit)',
+    subtitle: 'Deep forest-emerald canvas with chartreuse, sunlit yellow, and orchid accents.',
     swatches: ['#07110c', '#84cc16', '#fde047', '#f472b6', '#c084fc'],
   },
   {
     id: 'neon-mythwave',
-    name: 'Neon Mythwave',
-    subtitle: 'Midnight-plum canvas, electric green & solar yellow primaries with vivid magenta-violet synth glow.',
+    name: 'Neon Mythwave (Midnight Plum)',
+    subtitle: 'Midnight-plum canvas with electric green, solar yellow, and vivid synthwave glow.',
     swatches: ['#100719', '#34d399', '#fde047', '#f43f5e', '#c084fc'],
   },
-];
-
-const ICONS: Array<{ id: VirgoIconId; name: string; desc: string; file: string }> = [
   {
-    id: 'virgo-constellation-medallion',
-    name: 'Constellation Medallion',
-    desc: 'Virgo star-map & Spica framed in a Greek golden-emerald laurel ring',
-    file: './icons/virgo-constellation-medallion.svg',
+    id: 'studio-white',
+    name: 'Alabaster Light (Monochrome White)',
+    subtitle: 'Clean daylight white & soft gray surfaces with crisp charcoal contrast. Clip colors remain customizable.',
+    swatches: ['#ffffff', '#f5f6f8', '#cbd2de', '#525b6a', '#111827'],
   },
   {
-    id: 'virgo-constellation-lyre',
-    name: 'Constellation + Lyre',
-    desc: 'Golden Greek kithara lyre interwoven with Virgo starlight',
-    file: './icons/virgo-constellation-lyre.svg',
+    id: 'studio-gray',
+    name: 'Carbon Gray (Monochrome Gray)',
+    subtitle: 'Balanced neutral mid-dark studio gray with zero color tint. Clip colors remain customizable.',
+    swatches: ['#1e1f22', '#26282c', '#3b3f46', '#a1a7b3', '#ffffff'],
   },
   {
-    id: 'virgo-glyph-starlight',
-    name: 'Virgo Monogram & Starlight',
-    desc: 'Minimalist emerald-gold Virgo monogram emblem with Parthenos Spica spark',
-    file: './icons/virgo-glyph-starlight.svg',
+    id: 'pitch-black',
+    name: 'Pitch Black (Monochrome OLED)',
+    subtitle: 'Pure OLED black surfaces with crisp silver-white accents. Clip colors remain customizable.',
+    swatches: ['#000000', '#080808', '#1c1c1c', '#8f8f8f', '#ffffff'],
   },
 ];
 
@@ -87,8 +84,6 @@ export const ThemeSettingsModal: React.FC = () => {
     setShowSettingsModal,
     theme,
     setTheme,
-    iconId,
-    setIconId,
     notify,
   } = useDawStore();
   const { lang, setLang, t } = useI18n();
@@ -104,7 +99,7 @@ export const ThemeSettingsModal: React.FC = () => {
   const [micRawMode, setMicRawMode] = useState<boolean>(() => audioEngine.getAudioPreferences().micRawMode);
   const [deviceStatus, setDeviceStatus] = useState<string>('');
   const [needsMicPerm, setNeedsMicPerm] = useState<boolean>(false);
-  const [appVersion, setAppVersion] = useState<string>('1.7.0');
+  const [appVersion, setAppVersion] = useState<string>('1.11.0');
   const [updateCheck, setUpdateCheck] = useState<{
     checking: boolean;
     latestVersion?: string;
@@ -894,7 +889,7 @@ export const ThemeSettingsModal: React.FC = () => {
             <>
               <div className="space-y-2">
                 <div className="text-[11px] font-mono uppercase tracking-wider text-[var(--v-primary-green)] flex items-center gap-1.5">
-                  <Sparkles className="w-3.5 h-3.5" /> Color Theme (Green &amp; Yellow Primary · Purple &amp; Pink Support)
+                  <Sparkles className="w-3.5 h-3.5" /> Studio Theme
                 </div>
                 <div className="grid grid-cols-1 gap-2">
                   {THEMES.map((t) => {
@@ -930,32 +925,6 @@ export const ThemeSettingsModal: React.FC = () => {
                             />
                           ))}
                         </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="space-y-2">
-                <div className="text-[11px] font-mono uppercase tracking-wider text-[var(--v-support-pink)]">
-                  Virgo Constellation Emblem (SVG Header Icon)
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                  {ICONS.map((ic) => {
-                    const active = iconId === ic.id;
-                    return (
-                      <button
-                        key={ic.id}
-                        onClick={() => setIconId(ic.id)}
-                        className={`p-2.5 rounded-md border text-center flex flex-col items-center gap-2 transition-all ${
-                          active
-                            ? 'bg-[var(--v-elevated)] border-[var(--v-primary-yellow)]'
-                            : 'virgo-bg border-[var(--v-border)] hover:border-[var(--v-support-pink)]'
-                        }`}
-                      >
-                        <img src={ic.file} alt={ic.name} className="w-16 h-16 rounded-lg shadow" />
-                        <div className="font-semibold text-white text-[11px] leading-tight">{ic.name}</div>
-                        <div className="text-[10px] text-[var(--v-muted)] leading-snug">{ic.desc}</div>
                       </button>
                     );
                   })}
@@ -1002,6 +971,13 @@ export const ThemeSettingsModal: React.FC = () => {
                   </div>
                   <div className="flex items-center gap-1.5">
                     <button
+                      onClick={() => window.dispatchEvent(new Event('virgo-open-changelog'))}
+                      className="studio-btn"
+                    >
+                      <Info className="w-3.5 h-3.5" />
+                      Update Log
+                    </button>
+                    <button
                       onClick={() => void runUpdateCheck()}
                       disabled={updateCheck.checking}
                       className="studio-btn"
@@ -1026,7 +1002,7 @@ export const ThemeSettingsModal: React.FC = () => {
 
         {/* Footer */}
         <div className="px-4 py-2.5 border-t border-[var(--v-border)] text-[10px] font-mono text-[var(--v-muted)] flex items-center justify-between shrink-0 bg-black/20">
-          <span>Virgo Constellation Studio · Active v{appVersion}</span>
+          <span>Virgo Studio · v{appVersion}</span>
           <span>Preferences saved automatically</span>
         </div>
       </div>

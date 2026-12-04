@@ -554,10 +554,10 @@ export const TransportBar: React.FC = () => {
               <button
                 onClick={() => setShowBrainDrawer(!showBrainDrawer)}
                 className={`studio-btn ${showBrainDrawer ? 'studio-btn-active' : 'border-[var(--v-support-purple)]/50'}`}
-                title={isTr ? 'Parthenos Brain Müzikal Hafıza & Tarifler' : 'Parthenos Brain Musical Memory & Recipes'}
+                title={isTr ? 'Müzik Kasası (Vault) · Tarifler ve Oturum Hafızası' : 'Music Vault · Save & Search Recipes, Song Hubs & Session Notes'}
               >
                 <Brain className="w-3.5 h-3.5 text-[var(--v-support-pink)]" />
-                <span className="hidden 2xl:inline">Parthenos</span>
+                <span className="hidden 2xl:inline">Vault</span>
               </button>
             )}
 

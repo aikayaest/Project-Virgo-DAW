@@ -73,6 +73,81 @@
   --v-header-grad: linear-gradient(90deg, rgba(52, 211, 153, 0.18), rgba(253, 224, 71, 0.14) 44%, rgba(244, 63, 94, 0.18) 76%, rgba(192, 132, 252, 0.22));
 }
 
+/* Monochrome Studio Themes (White / Gray / Pitch Black) — Track & Clip colors remain customizable */
+[data-theme='studio-white'] {
+  --v-bg: #f5f6f8;
+  --v-panel: #ffffff;
+  --v-surface: #eef0f4;
+  --v-elevated: #e2e5ec;
+  --v-border: #cbd2de;
+  --v-border-soft: #dde2ea;
+  --v-text: #111827;
+  --v-muted: #525b6a;
+
+  --v-primary-green: #18181b;
+  --v-primary-green-deep: #09090b;
+  --v-primary-yellow: #111827;
+  --v-support-purple: #374151;
+  --v-support-pink: #4b5563;
+  --v-accent-red: #dc2626;
+  --v-accent-blue: #2563eb;
+  --v-glow: rgba(17, 24, 39, 0.14);
+  --v-header-grad: linear-gradient(90deg, rgba(17, 24, 39, 0.04), rgba(17, 24, 39, 0.01) 50%, rgba(17, 24, 39, 0.04));
+}
+
+[data-theme='studio-white'] .text-white,
+[data-theme='studio-white'] .text-slate-100,
+[data-theme='studio-white'] .text-slate-200 {
+  color: #111827 !important;
+}
+
+[data-theme='studio-white'] .text-slate-300,
+[data-theme='studio-white'] .text-slate-400 {
+  color: #4b5563 !important;
+}
+
+[data-theme='studio-gray'] {
+  --v-bg: #1e1f22;
+  --v-panel: #26282c;
+  --v-surface: #303338;
+  --v-elevated: #3b3f46;
+  --v-border: #4d525c;
+  --v-border-soft: #363941;
+  --v-text: #f3f4f6;
+  --v-muted: #a1a7b3;
+
+  --v-primary-green: #e5e7eb;
+  --v-primary-green-deep: #9ca3af;
+  --v-primary-yellow: #ffffff;
+  --v-support-purple: #d1d5db;
+  --v-support-pink: #9ca3af;
+  --v-accent-red: #f43f5e;
+  --v-accent-blue: #93c5fd;
+  --v-glow: rgba(255, 255, 255, 0.16);
+  --v-header-grad: linear-gradient(90deg, rgba(255, 255, 255, 0.05), rgba(255, 255, 255, 0.01) 50%, rgba(255, 255, 255, 0.05));
+}
+
+[data-theme='pitch-black'] {
+  --v-bg: #000000;
+  --v-panel: #080808;
+  --v-surface: #121212;
+  --v-elevated: #1c1c1c;
+  --v-border: #2c2c2c;
+  --v-border-soft: #1a1a1a;
+  --v-text: #f5f5f5;
+  --v-muted: #8f8f8f;
+
+  --v-primary-green: #f5f5f5;
+  --v-primary-green-deep: #a3a3a3;
+  --v-primary-yellow: #ffffff;
+  --v-support-purple: #d4d4d4;
+  --v-support-pink: #a3a3a3;
+  --v-accent-red: #f43f5e;
+  --v-accent-blue: #93c5fd;
+  --v-glow: rgba(255, 255, 255, 0.22);
+  --v-header-grad: linear-gradient(90deg, rgba(255, 255, 255, 0.06), rgba(255, 255, 255, 0.01) 50%, rgba(255, 255, 255, 0.06));
+}
+
 @layer base {
   * {
     box-sizing: border-box;

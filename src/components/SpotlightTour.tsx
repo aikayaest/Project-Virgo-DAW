@@ -131,10 +131,10 @@ export const PRO_STUDIO_TOUR: TourStep[] = [
   },
   {
     selector: '[data-tour="pro-ai"]',
-    title: '8. Parthenos Brain, MCP Live & Guidebook',
+    title: '8. Music Vault, MCP Live & Guidebook',
     whatItDoes:
-      'Green MCP LIVE means your AI agent can edit live with you! Save favorite patches to Parthenos Brain, open the searchable Guidebook, toggle ? hover hints, or switch between 3 Virgo themes.',
-    tryNow: 'Click Guide or the Palette icon anytime—and remember Play Mode is always 1 click away!',
+      'Green MCP LIVE means your AI agent can edit live with you! Connect any local Markdown/Obsidian Vault to save recipes & song notes, open the searchable Guidebook, toggle ? hover hints, or switch between 6 studio themes.',
+    tryNow: 'Click Guide or Settings anytime—and remember Play Mode is always 1 click away!',
   },
 ];
 

@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, KeyRound, Mic, Pause, Play, Plus, Sparkles, Upload, Wand2, Waves } from 'lucide-react';
 import { useDawStore } from '../store/useDawStore';
+import { API_BASE } from '../audio/AudioEngine';
 import { NOTE_NAMES, SCALE_LABELS } from '../audio/musicTheory';
 import { VocaloidPersonaMeta } from '../types/daw';
 import { BUILTIN_VOCALOID_PERSONAS } from '../data/presetsFallback';
@@ -82,6 +83,29 @@ export const VocalStudio: React.FC = () => {
   const [pace, setPace] = useState<'slow' | 'normal' | 'fast'>('normal');
   const [registerShift, setRegisterShift] = useState<number>(0); // -5 Low | 0 Normal | +5 High
   const [vocBackend, setVocBackend] = useState('diffsinger_onnx');
+  const voicebankInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handleImportVoicebankZip = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const fd = new FormData();
+    fd.append('file', file);
+    try {
+      const res = await fetch(`${API_BASE}/api/assets/import-voicebank`, { method: 'POST', body: fd }).then((r) => r.json());
+      if (res.ok) {
+        useDawStore.getState().notify(
+          `Imported voicebank '${res.name}' into assets/voicebanks/${res.name}${res.diffsinger_detected ? ' (DiffSinger ready!)' : ''}`,
+          'ui'
+        );
+      } else {
+        useDawStore.getState().notify(res.detail || res.error || 'Voicebank import failed', 'error');
+      }
+    } catch (err: any) {
+      useDawStore.getState().notify(err?.message || 'Voicebank import failed', 'error');
+    } finally {
+      e.target.value = '';
+    }
+  };
   const [vibRate, setVibRate] = useState(5.5);
   const [vibDepth, setVibDepth] = useState(20);
   const [vocFormant, setVocFormant] = useState(0.8);
@@ -751,7 +775,23 @@ export const VocalStudio: React.FC = () => {
 
             {/* Step 1: Pick a Singer */}
             <div>
-              <div className="text-[10px] font-mono uppercase text-violet-300 mb-1">1. Pick a Neural Singer Style</div>
+              <input
+                ref={voicebankInputRef}
+                type="file"
+                accept=".zip"
+                onChange={handleImportVoicebankZip}
+                className="hidden"
+              />
+              <div className="flex items-center justify-between mb-1">
+                <span className="text-[10px] font-mono uppercase text-violet-300">1. Pick a Neural Singer Style</span>
+                <button
+                  onClick={() => voicebankInputRef.current?.click()}
+                  className="studio-btn py-0.5 px-2 text-[10px] text-violet-200 border-violet-400/50"
+                  title="Import your own DiffSinger / OpenUtau voicebank (.zip) into assets/voicebanks/"
+                >
+                  <Upload className="w-3 h-3" /> Import Voicebank (.zip)
+                </button>
+              </div>
               <div className="grid grid-cols-6 gap-1.5">
                 {BUILTIN_VOCALOID_PERSONAS.map((p) => {
                   const active = selectedPersonaId === p.id;

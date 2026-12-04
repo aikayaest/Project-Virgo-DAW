@@ -43,7 +43,18 @@ from dsp.voice_changer_presets import VOICE_CHANGER_PRESETS
 from presets import DRUM_KITS, SYNTH_PRESETS, VOCAL_CHAIN_PRESETS
 from project_manager import ProjectManager
 from sfx_library import ensure_sfx_dirs, list_sfx_library, save_sfx_bytes
+from custom_assets import (
+    import_drum_kit_files,
+    import_drum_kit_from_dir,
+    import_soundfont_bytes,
+    import_soundfont_from_path,
+    import_voicebank_from_path,
+    import_voicebank_zip_bytes,
+    list_custom_assets,
+)
 from vault_bridge import (
+    connect_vault,
+    get_vault_status,
     log_song_session,
     save_preset_or_recipe,
     save_song_project_hub,
@@ -951,10 +962,98 @@ async def auto_fix_mix_endpoint(req: AutoFixReq) -> Dict[str, Any]:
     }
 
 
-# --- Parthenos Brain Vault Bridge ---
+# --- Custom User Assets (SoundFonts, Drum Kits, Vocaloid/DiffSinger Voicebanks) ---
+
+@app.get("/api/assets/custom")
+def api_list_custom_assets() -> Dict[str, Any]:
+    return list_custom_assets()
+
+
+class ImportPathReq(BaseModel):
+    source_path: str
+    name: Optional[str] = None
+
+
+class ImportDrumKitPathReq(BaseModel):
+    kit_name: str
+    source_dir: str
+
+
+@app.post("/api/assets/import-soundfont")
+async def api_import_soundfont(file: UploadFile = File(...)) -> Dict[str, Any]:
+    raw = await file.read()
+    res = import_soundfont_bytes(file.filename or "custom.sf2", raw)
+    if not res.get("ok"):
+        raise HTTPException(status_code=400, detail=res.get("error", "Import failed"))
+    return res
+
+
+@app.post("/api/assets/import-soundfont-path")
+def api_import_soundfont_path(req: ImportPathReq) -> Dict[str, Any]:
+    res = import_soundfont_from_path(req.source_path)
+    if not res.get("ok"):
+        raise HTTPException(status_code=400, detail=res.get("error", "Import failed"))
+    return res
+
+
+@app.post("/api/assets/import-drum-kit")
+async def api_import_drum_kit(
+    kit_name: str = Form("Custom Kit"),
+    files: List[UploadFile] = File(...),
+) -> Dict[str, Any]:
+    blobs = [(f.filename or "hit.wav", await f.read()) for f in files]
+    res = import_drum_kit_files(kit_name, blobs)
+    if not res.get("ok"):
+        raise HTTPException(status_code=400, detail=res.get("error", "Import failed"))
+    return res
+
+
+@app.post("/api/assets/import-drum-kit-path")
+def api_import_drum_kit_path(req: ImportDrumKitPathReq) -> Dict[str, Any]:
+    res = import_drum_kit_from_dir(req.kit_name, req.source_dir)
+    if not res.get("ok"):
+        raise HTTPException(status_code=400, detail=res.get("error", "Import failed"))
+    return res
+
+
+@app.post("/api/assets/import-voicebank")
+async def api_import_voicebank(
+    file: UploadFile = File(...),
+    name: Optional[str] = Form(None),
+) -> Dict[str, Any]:
+    raw = await file.read()
+    res = import_voicebank_zip_bytes(file.filename or "voicebank.zip", raw, name=name)
+    if not res.get("ok"):
+        raise HTTPException(status_code=400, detail=res.get("error", "Import failed"))
+    return res
+
+
+@app.post("/api/assets/import-voicebank-path")
+def api_import_voicebank_path(req: ImportPathReq) -> Dict[str, Any]:
+    res = import_voicebank_from_path(req.source_path, name=req.name)
+    if not res.get("ok"):
+        raise HTTPException(status_code=400, detail=res.get("error", "Import failed"))
+    return res
+
+
+# --- Markdown Vault Bridge ---
+
+@app.get("/api/vault/status")
+def vault_status() -> Dict[str, Any]:
+    return get_vault_status()
+
+
+class VaultConnectReq(BaseModel):
+    vault_path: Optional[str] = None
+
+
+@app.post("/api/vault/connect")
+def vault_connect(req: VaultConnectReq) -> Dict[str, Any]:
+    return connect_vault(req.vault_path)
+
 
 @app.get("/api/vault/search")
-def vault_search(q: str = "aether-daw", limit: int = 8) -> Dict[str, Any]:
+def vault_search(q: str = "virgo-studio", limit: int = 8) -> Dict[str, Any]:
     return search_music_memory(q, limit)
 
 
@@ -982,8 +1081,8 @@ def vault_save(req: VaultSaveReq) -> Dict[str, Any]:
 
 class VaultLogReq(BaseModel):
     summary: str
-    domain: str = "content"
-    client: str = "aether-daw"
+    domain: str = "music"
+    client: str = "virgo-studio"
     end_session: bool = False
 
 

@@ -16,11 +16,14 @@ export type InspectorTab = 'basic' | 'fx' | 'voice_changer' | 'speed' | 'instrum
 export type StudioUiMode = 'pro' | 'play';
 export type WorkspaceLayout = 'split' | 'arrangement' | 'piano_roll' | 'mixer';
 export type ArrangementTool = 'select' | 'paint';
-export type VirgoThemeId = 'cosmic-temple' | 'botanical-sanctuary' | 'neon-mythwave';
-export type VirgoIconId =
-  | 'virgo-constellation-medallion'
-  | 'virgo-constellation-lyre'
-  | 'virgo-glyph-starlight';
+export type VirgoThemeId =
+  | 'cosmic-temple'
+  | 'botanical-sanctuary'
+  | 'neon-mythwave'
+  | 'studio-white'
+  | 'studio-gray'
+  | 'pitch-black';
+export type VirgoIconId = 'virgo-constellation-medallion';
 
 function readStored<T extends string>(key: string, fallback: T): T {
   try {
@@ -195,7 +198,7 @@ export const useDawStore = create<DawStore>((set, get) => ({
   sfxLibrary: null,
   uiMode: readStored<StudioUiMode>('virgo_daw_ui_mode', 'pro'),
   theme: readStored<VirgoThemeId>('virgo_daw_theme', 'cosmic-temple'),
-  iconId: readStored<VirgoIconId>('virgo_daw_icon', 'virgo-constellation-medallion'),
+  iconId: 'virgo-constellation-medallion',
   showBrainDrawer: readStored<string>('virgo_daw_brain_drawer', 'off') === 'on',
   showAnalyzerModal: false,
   analyzerModalTab: 'doctor',
@@ -1281,7 +1284,7 @@ export const useDawStore = create<DawStore>((set, get) => ({
     }
   },
 
-  searchBrain: async (query = 'aether-daw') => {
+  searchBrain: async (query = 'virgo-studio') => {
     try {
       const res = await apiFetch<{ results: VaultMemoryItem[] }>(
         `/api/vault/search?q=${encodeURIComponent(query)}&limit=12`
@@ -1298,8 +1301,10 @@ export const useDawStore = create<DawStore>((set, get) => ({
       body: JSON.stringify(payload),
     });
     if (res.ok !== false) {
-      get().notify('Saved to Parthenos Brain vault', 'ui');
+      get().notify('Saved musical recipe to Vault', 'ui');
       await get().searchBrain();
+    } else if (res.error) {
+      get().notify(res.error, 'error');
     }
     return res;
   },
@@ -1307,9 +1312,10 @@ export const useDawStore = create<DawStore>((set, get) => ({
   logBrainSession: async (summary, endSession = false) => {
     const res = await apiFetch('/api/vault/log-session', {
       method: 'POST',
-      body: JSON.stringify({ summary, domain: 'content', client: 'aether-daw', end_session: endSession }),
+      body: JSON.stringify({ summary, domain: 'music', client: 'virgo-studio', end_session: endSession }),
     });
-    if (res.ok) get().notify('Logged session receipt to Parthenos Brain', 'ui');
+    if (res.ok) get().notify('Logged session note to Vault', 'ui');
+    else if (res.error) get().notify(res.error, 'error');
     return res;
   },
 }));

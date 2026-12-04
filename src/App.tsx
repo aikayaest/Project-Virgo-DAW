@@ -13,6 +13,7 @@ import { ClipPropertiesInspector } from './components/ClipPropertiesInspector';
 import { MixAnalyzerModal } from './components/MixAnalyzerModal';
 import { BrainMemoryDrawer } from './components/BrainMemoryDrawer';
 import { ChannelRackOverlay } from './components/ChannelRackOverlay';
+import { VirgoTooltipLayer } from './components/VirgoTooltipLayer';
 import { ProjectSessionModal } from './components/ProjectSessionModal';
 import { ThemeSettingsModal } from './components/ThemeSettingsModal';
 import { PlayModeView } from './components/PlayModeView';
@@ -532,6 +533,7 @@ export default function App() {
       )}
 
       {/* Overlays & Drawers */}
+      <VirgoTooltipLayer />
       <ChannelRackOverlay />
       <BrainMemoryDrawer />
       <MixAnalyzerModal />

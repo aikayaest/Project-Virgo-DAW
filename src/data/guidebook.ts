@@ -18,6 +18,8 @@ export interface GuideEntry {
   shortTipTr?: string;
   meaning: string;
   meaningTr?: string;
+  deepDive?: string;
+  deepDiveTr?: string;
   soundsLike: string;
   soundsLikeTr?: string;
   tryThis: string;
@@ -519,14 +521,43 @@ export const GUIDEBOOK_ENTRIES: GuideEntry[] = [
   },
   {
     id: 'mcp-and-parthenos',
-    title: 'MCP Live AI Collaboration & Parthenos Brain',
+    title: 'MCP Live AI Collaboration & Music Vault',
+    titleTr: 'MCP Canlı AI İş Birliği & Müzik Kasası (Vault)',
     category: 'Mastering & AI',
-    keywords: ['mcp', 'ai', 'agent', 'parthenos', 'brain', 'memory', 'recipes', 'live sync'],
-    shortTip: 'Green MCP LIVE badge means external AI agents can compose, mix, and tune vocals live in your open window—and Parthenos remembers your favorite patches.',
-    meaning: 'Virgo Studio exposes 30 MCP tools over stdio/WebSocket. Whenever an AI agent (Antigravity, Claude, Codex, Gemini) writes notes, adjusts EQ, or tunes vocals, you see it appear live—and Ctrl+Z undoes any AI move. Parthenos Brain stores your favorite synth patches, vocal chains, and Song Hubs across sessions (private notes stay strictly excluded).',
-    soundsLike: 'Having a co-producer sitting beside you: jam in Play Mode, Save to Timeline, then ask your AI agent to add harmonies, build a bridge, or balance the mix!',
-    tryThis: 'Click Parthenos in the top-right bar to save your favorite synth sound or Song Hub to your Brain vault.',
-    where: 'Top Bar → MCP LIVE badge & Parthenos button',
+    keywords: ['mcp', 'ai', 'agent', 'vault', 'obsidian', 'markdown', 'memory', 'recipes', 'live sync'],
+    shortTip: 'Green MCP LIVE means external AI agents can compose, mix, and tune vocals live in your open window—and Vault saves your recipes to any Markdown/Obsidian folder.',
+    shortTipTr: 'Yeşil MCP LIVE göstergesi, yapay zeka ajanlarının açık pencerede canlı beste/miks yapabildiğini gösterir; Vault ise tariflerinizi kendi Markdown/Obsidian klasörünüze kaydeder.',
+    meaning: 'Virgo Studio exposes 35+ MCP tools over stdio/WebSocket. Whenever an AI agent (Antigravity, Claude Code, Codex, Cursor) writes notes, adjusts EQ, or tunes vocals, you see it appear live—and Ctrl+Z undoes any AI move. Connect any local Markdown or Obsidian folder in the Vault drawer to save reusable synth patches, vocal chains, and Song Hubs across sessions.',
+    deepDive: 'How to get the most out of Live AI + Vault:\n1. Connect your agent to `python/mcp_server.py` (see AGENTS.md for the copy-paste JSON config).\n2. Open the Vault panel in the top-right bar and paste any local Markdown or Obsidian folder path (or ask your agent to call `connect_vault`).\n3. Save your favorite vocal chains or synth patches as Markdown notes with embedded JSON recipes—then recall them in future songs with one click. Any note marked `visibility: private` is strictly ignored.',
+    soundsLike: 'Having a co-producer sitting beside you: jam in Play Mode, send to Pro Studio, then ask your AI agent to add harmonies, build a bridge, or balance the mix!',
+    tryThis: 'Click Vault in the top-right bar to connect a local folder and save your first Song Hub or Track Recipe.',
+    where: 'Top Bar → MCP LIVE badge & Vault button',
+  },
+  {
+    id: 'custom-assets-guide',
+    title: 'Adding Your Own Instruments, Drum Kits & Voicebanks',
+    titleTr: 'Kendi Enstrüman, Davul Kiti ve Vokal Bankalarınızı Ekleme',
+    category: 'Synths & SoundFonts',
+    keywords: ['custom', 'sf2', 'soundfont', 'drum kit', 'voicebank', 'vocaloid', 'diffsinger', 'import', 'samples'],
+    shortTip: 'Import your own .sf2 SoundFonts, WAV/MP3 drum kits, or DiffSinger/OpenUtau .zip voicebanks directly from the studio UI or by asking your AI agent.',
+    meaning: 'You are never locked into only the built-in sounds. Virgo Studio lets you load any standard SoundFont 2 (.sf2) instrument, custom WAV/MP3/FLAC drum one-shot kit, or local DiffSinger/OpenUtau voicebank (.zip or folder). Note: external VST/AU/CLAP plugins are not supported yet—use SoundFonts, WAV kits, and the built-in synth/FX engines instead.',
+    deepDive: 'Two effortless ways to add custom sounds:\n• Manual (In-App): Select a Real Inst (SF2) track → click "Import .sf2" in the Instrument Inspector. Select a Drums track → click "Import Kit" and choose your WAV/MP3/FLAC hits. Open Vocal Studio → click "Import Voicebank (.zip)" for DiffSinger/OpenUtau singers.\n• Via Your AI Agent: Just tell your agent the path to a `.sf2` file, drum folder, or voicebank `.zip`—it calls `import_custom_instrument`, `import_custom_drum_kit`, or `import_custom_voicebank` and refreshes the library immediately.',
+    soundsLike: 'Expanding your studio palette from cozy acoustic pianos and lofi drum kits to custom orchestral libraries or your favorite open-source singing voices.',
+    tryThis: 'Open the Instrument Inspector on an SF2 or Drum track and click Import .sf2 / Import Kit, or drop files straight into `assets/soundfonts/`, `assets/samples/kits/`, or `assets/voicebanks/`.',
+    where: 'Instrument Inspector (SF2 / Drums) · Vocal Studio → Import Voicebank',
+  },
+  {
+    id: 'fl-focus-and-groups',
+    title: 'Full-Screen Focus Views, Paint Brush & Track Grouping',
+    titleTr: 'Tam Ekran Odak Görünümleri, Fırça Boyama & Kanal Gruplama',
+    category: 'Getting Started',
+    keywords: ['f5', 'f6', 'f7', 'f9', 'focus', 'channel rack', 'paint', 'ghost notes', 'group', 'mute', 'solo', 'fl studio'],
+    shortTip: 'Press F5 (Arrangement), F6 (Channel Rack), F7 (Piano Roll), F9 (Mixer), B (Clip Paint Brush), and group tracks for 1-click Mute/Solo A/B testing.',
+    meaning: 'Switch effortlessly between Virgo Studio\'s default Split View and dedicated full-screen canvases whenever you want room to breathe. Use Track Grouping to bundle related layers (like Lead + Harmony + Choir) so a single M or S click mutes or solos the entire stack.',
+    deepDive: 'Fast Pro Studio workflow tips:\n• Full-Screen Focus: Press F5 for a giant Arrangement canvas, F7 for a full-height Piano Roll (with Ghost Notes from other MIDI tracks, right-click-drag erase, and last-note-length memory), F9 for full-screen Mixer, or F6 to float the compact 16-step Channel Rack over your timeline.\n• Clip Paint Brush (B): Toggle Paint in the Arrangement toolbar to click-and-drag clip copies across bars. Leave "Linked" on so editing one MIDI clip updates every painted copy—right-click any copy → Make Unique when you want a variation.\n• Track Groups: Click "+ Group" in Arrangement, assign tracks via their header dropdown, then click M/S on the group pill (or Alt+Click S for instant Exclusive Solo A/B switching).',
+    soundsLike: 'Arranging a whole song in minutes and comparing vocal takes or drum stacks with a single click.',
+    tryThis: 'Press F7 to try the full-screen Piano Roll with Ghost Notes enabled, then press F5 and toggle B to paint a clip across 4 bars!',
+    where: 'Arrangement Toolbar (+ Group, Select/Paint) · Workspace Divider Bar (Split / F5 / Rack F6 / F7 / F9)',
   },
 
   // --- KEYBOARD SHORTCUTS ---

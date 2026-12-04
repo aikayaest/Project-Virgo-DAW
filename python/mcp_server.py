@@ -1012,8 +1012,73 @@ def bounce_midi_clip_to_audio(track_id: str, clip_id: str) -> str:
     return json.dumps(res, indent=2)
 
 
+@mcp.tool()
+def connect_vault(vault_path: Optional[str] = None) -> str:
+    """Connect any local Markdown or Obsidian Vault folder to Virgo Studio (or pass None/empty to disconnect). Notes with `visibility: private` are never read."""
+    from vault_bridge import connect_vault as _connect_vault
+
+    res = _call_live_or_local(
+        "POST",
+        "/api/vault/connect",
+        {"vault_path": vault_path},
+        local_fn=lambda: _connect_vault(vault_path),
+    )
+    return json.dumps(res, indent=2)
+
+
+@mcp.tool()
+def list_custom_assets() -> str:
+    """List all installed custom instruments (SoundFont .sf2), WAV Drum Kits, and local Vocaloid/DiffSinger voicebanks, along with their exact workspace folders."""
+    from custom_assets import list_custom_assets as _list_assets
+
+    res = _call_live_or_local("GET", "/api/assets/custom", local_fn=_list_assets)
+    return json.dumps(res, indent=2)
+
+
+@mcp.tool()
+def import_custom_instrument(source_path: str) -> str:
+    """Import a custom SoundFont 2 (.sf2) instrument file into Virgo Studio's `assets/soundfonts/` library so it can be loaded on any SF2 track."""
+    from custom_assets import import_soundfont_from_path
+
+    res = _call_live_or_local(
+        "POST",
+        "/api/assets/import-soundfont-path",
+        {"source_path": source_path},
+        local_fn=lambda: import_soundfont_from_path(source_path),
+    )
+    return json.dumps(res, indent=2)
+
+
+@mcp.tool()
+def import_custom_drum_kit(kit_name: str, source_dir: str) -> str:
+    """Import a folder of WAV/MP3/FLAC/OGG drum one-shots into Virgo Studio's `assets/samples/kits/<kit_name>/` library."""
+    from custom_assets import import_drum_kit_from_dir
+
+    res = _call_live_or_local(
+        "POST",
+        "/api/assets/import-drum-kit-path",
+        {"kit_name": kit_name, "source_dir": source_dir},
+        local_fn=lambda: import_drum_kit_from_dir(kit_name, source_dir),
+    )
+    return json.dumps(res, indent=2)
+
+
+@mcp.tool()
+def import_custom_voicebank(source_path: str, name: Optional[str] = None) -> str:
+    """Import a custom local Vocaloid / DiffSinger / OpenUtau voicebank (folder or .zip archive) into Virgo Studio's `assets/voicebanks/` directory."""
+    from custom_assets import import_voicebank_from_path
+
+    res = _call_live_or_local(
+        "POST",
+        "/api/assets/import-voicebank-path",
+        {"source_path": source_path, "name": name},
+        local_fn=lambda: import_voicebank_from_path(source_path, name=name),
+    )
+    return json.dumps(res, indent=2)
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Aether DAW MCP Server")
+    parser = argparse.ArgumentParser(description="Virgo Studio MCP Server")
     parser.add_argument(
         "--transport",
         choices=["stdio", "sse", "streamable-http"],

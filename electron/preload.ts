@@ -12,6 +12,7 @@ contextBridge.exposeInMainWorld('aetherDesktop', {
   setZoomFactor: (factor: number) => ipcRenderer.invoke('window:setZoomFactor', factor),
   openDevTools: () => ipcRenderer.invoke('window:openDevTools'),
   getAppVersion: () => ipcRenderer.invoke('app:getVersion'),
+  getChangelog: () => ipcRenderer.invoke('app:getChangelog'),
   checkForUpdates: () => ipcRenderer.invoke('app:checkUpdate'),
   runUpdate: () => ipcRenderer.invoke('app:runUpdate'),
   onWindowMaximizedChange: (cb: (maximized: boolean) => void) => {

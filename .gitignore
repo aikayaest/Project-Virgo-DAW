@@ -1,5 +1,6 @@
 # Secrets & Private Credentials (NEVER commit)
 .virgo-secrets.json
+.virgo-vault.json
 .env
 .env.*
 !.env.example

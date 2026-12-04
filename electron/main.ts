@@ -13,7 +13,7 @@ const SMOKE_TEST = process.argv.includes('--smoke-test');
 app.setName('Virgo Studio');
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 if (process.platform === 'win32') {
-  app.setAppUserModelId('com.parthenos.virgo-daw');
+  app.setAppUserModelId('com.virgostudio.app');
 }
 
 // Keep a single desktop instance (skip lock during automated smoke tests)
@@ -494,14 +494,67 @@ function compareSemver(a: string, b: string): number {
   return 0;
 }
 
+function readLocalChangelog(): string {
+  try {
+    const p = path.join(WORKSPACE_ROOT, 'CHANGELOG.md');
+    if (fs.existsSync(p)) return fs.readFileSync(p, 'utf8');
+  } catch {
+    // ignore
+  }
+  return '';
+}
+
+function fetchHttpsText(url: string, timeoutMs = 6000): Promise<string | null> {
+  return new Promise((resolve) => {
+    const req = https.get(
+      url,
+      {
+        timeout: timeoutMs,
+        headers: {
+          'User-Agent': `Virgo-Studio/${readPackageVersion()}`,
+        },
+      },
+      (res) => {
+        if ((res.statusCode ?? 500) >= 400) {
+          res.resume();
+          resolve(null);
+          return;
+        }
+        let body = '';
+        res.on('data', (chunk) => {
+          body += chunk;
+        });
+        res.on('end', () => resolve(body));
+      }
+    );
+    req.on('error', () => resolve(null));
+    req.on('timeout', () => {
+      req.destroy();
+      resolve(null);
+    });
+  });
+}
+
+function extractVersionSummary(changelogMd: string, targetVersion?: string | null): string {
+  if (!changelogMd) return '';
+  const sections = changelogMd.split(/^##\s+/m).slice(1);
+  if (!sections.length) return '';
+  if (targetVersion) {
+    const cleanTarget = targetVersion.replace(/^v/i, '');
+    const exact = sections.find((s) => s.startsWith(`[${cleanTarget}]`) || s.startsWith(`v${cleanTarget}`));
+    if (exact) return `## ${exact.trim()}`;
+  }
+  return `## ${sections[0].trim()}`;
+}
+
 function fetchLatestGitHubTag(): Promise<{ latestVersion: string | null; error?: string }> {
   return new Promise((resolve) => {
     const req = https.get(
-      'https://api.github.com/repos/aikayaest/Project-Virgo-DAW/tags?per_page=15',
+      'https://api.github.com/repos/aikayaest/Project-Virgo-Studio/tags?per_page=20',
       {
         timeout: 6000,
         headers: {
-          'User-Agent': `Virgo-DAW/${readPackageVersion()}`,
+          'User-Agent': `Virgo-Studio/${readPackageVersion()}`,
           Accept: 'application/vnd.github+json',
         },
       },
@@ -542,15 +595,36 @@ function fetchLatestGitHubTag(): Promise<{ latestVersion: string | null; error?:
 
 ipcMain.handle('app:getVersion', () => readPackageVersion());
 
+ipcMain.handle('app:getChangelog', async () => {
+  const currentVersion = readPackageVersion();
+  const remote = await fetchHttpsText(
+    'https://raw.githubusercontent.com/aikayaest/Project-Virgo-Studio/main/CHANGELOG.md',
+    5000
+  );
+  const changelog = remote && remote.includes('# Virgo Studio') ? remote : readLocalChangelog();
+  return { currentVersion, changelog };
+});
+
 ipcMain.handle('app:checkUpdate', async () => {
   const currentVersion = readPackageVersion();
   const res = await fetchLatestGitHubTag();
   const updateAvailable = Boolean(res.latestVersion && compareSemver(res.latestVersion, currentVersion) > 0);
+  let changelog = readLocalChangelog();
+  if (updateAvailable) {
+    const remote = await fetchHttpsText(
+      'https://raw.githubusercontent.com/aikayaest/Project-Virgo-Studio/main/CHANGELOG.md',
+      5000
+    );
+    if (remote && remote.includes('# Virgo Studio')) changelog = remote;
+  }
+  const summary = extractVersionSummary(changelog, res.latestVersion);
   return {
     currentVersion,
     latestVersion: res.latestVersion || currentVersion,
     updateAvailable,
-    releaseUrl: 'https://github.com/aikayaest/Project-Virgo-DAW/tags',
+    summary,
+    changelog,
+    releaseUrl: 'https://github.com/aikayaest/Project-Virgo-Studio/tags',
     error: res.error || null,
   };
 });
