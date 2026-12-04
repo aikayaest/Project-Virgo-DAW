@@ -732,6 +732,7 @@ fn is_host_runtime_command(cmd_id: &str) -> bool {
             | "ai_producer.propose"
             | "ai_producer.apply"
             | "ai_producer.discard"
+            | "track.freeze"
     )
 }
 
@@ -1101,6 +1102,80 @@ fn execute_desktop_command(
                     st,
                     summary.clone(),
                     json!({ "ok": true, "summary": summary }),
+                )
+            }
+            "track.freeze" => {
+                let track_id = cmd_params
+                    .get("track_id")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| CommandError::new(ErrorCode::InvalidParams, "Missing track_id"))?
+                    .to_string();
+                let (proj_snap, proj_dir, track_name) = {
+                    let sess = st.session.lock().map_err(|_| {
+                        CommandError::new(ErrorCode::InternalError, "Session lock poisoned")
+                    })?;
+                    let p = sess.working_project().clone();
+                    let tname = p
+                        .tracks
+                        .iter()
+                        .find(|t| t.id == track_id)
+                        .map(|t| t.name.clone())
+                        .ok_or_else(|| {
+                            CommandError::new(
+                                ErrorCode::NotFound,
+                                format!("Track '{track_id}' not found"),
+                            )
+                        })?;
+                    (p, sess.project_dir().to_path_buf(), tname)
+                };
+                let sr = st.audio_engine.status().sample_rate.max(44_100);
+                let plugin_host: Option<Arc<dyn virgo_media::PluginSlotProcessor>> =
+                    if virgo_plugins::project_has_active_plugins(&proj_snap) {
+                        if let Ok(mut mgr) = st.plugin_manager.lock() {
+                            let _ = virgo_plugins::hydrate_project_plugin_slots(
+                                &mut mgr,
+                                &st.workspace_root,
+                                &proj_snap,
+                                &proj_dir,
+                                f64::from(sr),
+                            );
+                        }
+                        Some(Arc::new(virgo_plugins::ManagedPluginProcessor::new(
+                            Arc::clone(&st.plugin_manager),
+                            proj_dir.clone(),
+                        )))
+                    } else {
+                        None
+                    };
+                let rel_path = virgo_media::render_single_track_freeze(
+                    &proj_snap,
+                    &track_id,
+                    &proj_dir,
+                    &st.workspace_root,
+                    sr,
+                    Some(&st.sf2_cache),
+                    Some(&st.asset_cache),
+                    plugin_host,
+                )
+                .map_err(|e| CommandError::new(ErrorCode::InternalError, e.to_string()))?;
+
+                let summary = format!("Froze track '{track_name}' to {rel_path}");
+                let mut next = {
+                    let sess = st.session.lock().map_err(|_| {
+                        CommandError::new(ErrorCode::InternalError, "Session lock poisoned")
+                    })?;
+                    sess.working_project().clone()
+                };
+                if let Some(trk) = next.tracks.iter_mut().find(|t| t.id == track_id) {
+                    trk.frozen = true;
+                    trk.frozen_audio_path = Some(rel_path.clone());
+                }
+                commit_project_replace(app, st, next, &summary)
+                    .map_err(|e| CommandError::new(ErrorCode::InternalError, e))?;
+                make_host_command_response(
+                    st,
+                    summary,
+                    json!({ "ok": true, "track_id": track_id, "frozen": true, "frozen_audio_path": rel_path }),
                 )
             }
             _ => Err(CommandError::new(

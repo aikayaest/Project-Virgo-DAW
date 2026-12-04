@@ -6,6 +6,7 @@ import { audioEngine } from '../audio/AudioEngine';
 import { virgoBridge } from '../ipc/virgoBridge';
 import { HelpTip } from './HelpTip';
 import { PluginRackPanel } from './PluginRackPanel';
+import { useAutomateParamMenu } from './AutomateParamMenu';
 
 const WAVES = ['sine', 'triangle', 'sawtooth', 'square', 'warm_saw', 'glass', 'organ', 'choir'];
 const DRUM_PADS = [
@@ -35,6 +36,7 @@ export const InstrumentInspector: React.FC<{ embedded?: boolean }> = ({ embedded
   );
   const sf2InputRef = useRef<HTMLInputElement | null>(null);
   const kitInputRef = useRef<HTMLInputElement | null>(null);
+  const { openAutomateMenu, automateMenuPortal } = useAutomateParamMenu();
 
   const refreshCatalog = async () => {
     try {
@@ -217,7 +219,19 @@ export const InstrumentInspector: React.FC<{ embedded?: boolean }> = ({ embedded
                 ['sub_osc_level', 'Sub Osc', 0, 1, 0.02],
                 ['noise_level', 'Noise', 0, 0.5, 0.01],
               ].map(([k, l, mn, mx, st]) => (
-                <div key={String(k)} className="flex items-center justify-between gap-2 text-[10px]">
+                <div
+                  key={String(k)}
+                  onContextMenu={(e) =>
+                    openAutomateMenu(e, {
+                      trackId: track.id,
+                      target: `synth:${String(k)}`,
+                      label: `Synth · ${l}`,
+                      seedValue: Math.max(0, Math.min(1, (Number((s as any)[k]) - Number(mn)) / Math.max(1e-6, Number(mx) - Number(mn)))),
+                    })
+                  }
+                  className="flex items-center justify-between gap-2 text-[10px]"
+                  title="Right-click to automate parameter"
+                >
                   <span className="text-slate-400 w-20">{l}</span>
                   <input
                     type="range"
@@ -238,7 +252,18 @@ export const InstrumentInspector: React.FC<{ embedded?: boolean }> = ({ embedded
                     <input type="range" min={0.5} max={8} step={0.25} value={s.fm_ratio} onChange={(e) => setSynthParams(track.id, { fm_ratio: Number(e.target.value) })} className="flex-1 h-1" />
                     <span className="font-mono w-8 text-right">{s.fm_ratio}</span>
                   </div>
-                  <div className="flex items-center justify-between gap-2 text-[10px]">
+                  <div
+                    onContextMenu={(e) =>
+                      openAutomateMenu(e, {
+                        trackId: track.id,
+                        target: 'synth:fm_index',
+                        label: 'Synth · FM Index',
+                        seedValue: Math.max(0, Math.min(1, s.fm_index / 10)),
+                      })
+                    }
+                    className="flex items-center justify-between gap-2 text-[10px]"
+                    title="Right-click to automate FM Index"
+                  >
                     <span className="text-amber-300 w-20">FM Index</span>
                     <input type="range" min={0} max={10} step={0.2} value={s.fm_index} onChange={(e) => setSynthParams(track.id, { fm_index: Number(e.target.value) })} className="flex-1 h-1" />
                     <span className="font-mono w-8 text-right">{s.fm_index}</span>
@@ -246,7 +271,18 @@ export const InstrumentInspector: React.FC<{ embedded?: boolean }> = ({ embedded
                 </>
               )}
               {s.mode === 'wavetable' && (
-                <div className="flex items-center justify-between gap-2 text-[10px]">
+                <div
+                  onContextMenu={(e) =>
+                    openAutomateMenu(e, {
+                      trackId: track.id,
+                      target: 'synth:wavetable_pos',
+                      label: 'Synth · WT Morph',
+                      seedValue: s.wavetable_pos,
+                    })
+                  }
+                  className="flex items-center justify-between gap-2 text-[10px]"
+                  title="Right-click to automate Wavetable Morph"
+                >
                   <span className="text-violet-300 w-20">WT Morph</span>
                   <input type="range" min={0} max={1} step={0.02} value={s.wavetable_pos} onChange={(e) => setSynthParams(track.id, { wavetable_pos: Number(e.target.value) })} className="flex-1 h-1" />
                   <span className="font-mono w-8 text-right">{s.wavetable_pos.toFixed(2)}</span>
@@ -279,7 +315,19 @@ export const InstrumentInspector: React.FC<{ embedded?: boolean }> = ({ embedded
                 ['sustain', 'Sustain', 0, 1, 0.02],
                 ['release', 'Release s', 0.02, 3.5, 0.02],
               ].map(([k, l, mn, mx, st]) => (
-                <div key={String(k)} className="flex items-center justify-between gap-2 text-[10px]">
+                <div
+                  key={String(k)}
+                  onContextMenu={(e) =>
+                    openAutomateMenu(e, {
+                      trackId: track.id,
+                      target: String(k) === 'filter_cutoff' ? 'filter_cutoff' : `synth:${String(k)}`,
+                      label: `Synth · ${l}`,
+                      seedValue: Math.max(0, Math.min(1, (Number((s as any)[k]) - Number(mn)) / Math.max(1e-6, Number(mx) - Number(mn)))),
+                    })
+                  }
+                  className="flex items-center justify-between gap-2 text-[10px]"
+                  title="Right-click to automate parameter"
+                >
                   <span className="text-slate-400 w-16">{l}</span>
                   <input
                     type="range"
@@ -311,12 +359,34 @@ export const InstrumentInspector: React.FC<{ embedded?: boolean }> = ({ embedded
                   ))}
                 </select>
               </div>
-              <div className="flex items-center justify-between gap-2 text-[10px]">
+              <div
+                onContextMenu={(e) =>
+                  openAutomateMenu(e, {
+                    trackId: track.id,
+                    target: 'synth:lfo_rate',
+                    label: 'Synth · LFO Rate',
+                    seedValue: Math.max(0, Math.min(1, (s.lfo_rate - 0.1) / 13.9)),
+                  })
+                }
+                className="flex items-center justify-between gap-2 text-[10px]"
+                title="Right-click to automate LFO Rate"
+              >
                 <span className="text-slate-400 w-14">Rate Hz</span>
                 <input type="range" min={0.1} max={14} step={0.1} value={s.lfo_rate} onChange={(e) => setSynthParams(track.id, { lfo_rate: Number(e.target.value) })} className="flex-1 h-1" />
                 <span className="font-mono w-8 text-right">{s.lfo_rate.toFixed(1)}</span>
               </div>
-              <div className="flex items-center justify-between gap-2 text-[10px]">
+              <div
+                onContextMenu={(e) =>
+                  openAutomateMenu(e, {
+                    trackId: track.id,
+                    target: 'synth:lfo_depth',
+                    label: 'Synth · LFO Depth',
+                    seedValue: s.lfo_depth,
+                  })
+                }
+                className="flex items-center justify-between gap-2 text-[10px]"
+                title="Right-click to automate LFO Depth"
+              >
                 <span className="text-slate-400 w-14">Depth</span>
                 <input type="range" min={0} max={1} step={0.02} value={s.lfo_depth} onChange={(e) => setSynthParams(track.id, { lfo_depth: Number(e.target.value) })} className="flex-1 h-1" />
                 <span className="font-mono w-8 text-right">{Math.round(s.lfo_depth * 100)}%</span>
@@ -480,6 +550,7 @@ export const InstrumentInspector: React.FC<{ embedded?: boolean }> = ({ embedded
         {/* Phase 4: Process-Isolated 64-bit CLAP / VST3 Plugin Rack */}
         <PluginRackPanel trackId={track.id} />
       </div>
+      {automateMenuPortal}
     </aside>
   );
 };

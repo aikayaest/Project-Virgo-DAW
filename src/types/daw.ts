@@ -175,6 +175,20 @@ export interface CompRegion {
   crossfade_ms: number;
 }
 
+export interface MidiCcEvent {
+  id: string;
+  cc: number;
+  beat: number;
+  value: number;
+}
+
+export interface SectionMarker {
+  id: string;
+  name: string;
+  beat: number;
+  color: string;
+}
+
 export interface PluginSlot {
   id: string;
   format: string;
@@ -204,6 +218,7 @@ export interface Clip {
   color?: string | null;
   pattern_id?: string | null;
   notes: MidiNote[];
+  cc_events?: MidiCcEvent[];
   raw_audio_path?: string | null;
   processed_audio_path?: string | null;
   use_processed: boolean;
@@ -238,11 +253,14 @@ export interface StepSequencerData {
 export interface AutomationPoint {
   beat: number;
   value: number;
+  /** Segment tension into the NEXT point (-1.0 log .. 0.0 linear .. +1.0 exp). */
+  curve?: number;
 }
 
 export interface AutomationLane {
   id: string;
-  target: 'volume' | 'pan' | 'filter_cutoff' | 'reverb_send' | 'delay_send';
+  /** Built-in track target (`volume|pan|filter_cutoff|reverb_send|delay_send`) OR universal `synth:<param>`, `fx:<fx_id>:<param>`, `plugin:<slot_id>:<param_id>`. */
+  target: string;
   enabled: boolean;
   points: AutomationPoint[];
 }
@@ -274,6 +292,8 @@ export interface Track {
   clips: Clip[];
   step_sequencer?: StepSequencerData | null;
   automation: AutomationLane[];
+  frozen?: boolean;
+  frozen_audio_path?: string | null;
 }
 
 export interface ProjectState {
@@ -287,6 +307,7 @@ export interface ProjectState {
   transport: TransportState;
   tracks: Track[];
   track_groups?: TrackGroup[];
+  markers?: SectionMarker[];
   master_fx: FXModule[];
   send_reverb_params: Record<string, any>;
   send_delay_params: Record<string, any>;

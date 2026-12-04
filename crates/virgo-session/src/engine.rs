@@ -18,8 +18,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use virgo_model::{
     AgentPermissionMode, AutomationLane, AutomationPoint, Clip, FXModule, InstrumentConfig,
-    MidiNote, ProjectState, StepSequencerLane, SynthParams, Track, TrackGroup, new_id, presets,
-    starter, theory, utc_now,
+    MidiNote, ProjectState, SectionMarker, StepSequencerLane, SynthParams, Track, TrackGroup,
+    new_id, presets, starter, theory, utc_now,
 };
 use virgo_project::{
     HistoryStore, ProjectLock, ProjectProblem, confine_path, export_virgodaw_archive,
@@ -1875,6 +1875,255 @@ impl Session {
                     true,
                 )
             }
+            "marker.list" => {
+                let mut sorted = working.markers.clone();
+                sorted.sort_by(|a, b| a.beat.total_cmp(&b.beat));
+                return Ok(self.make_response(
+                    &format!("Listed {} marker(s)", sorted.len()),
+                    json!({ "markers": sorted }),
+                ));
+            }
+            "marker.add" => {
+                let name = req
+                    .params
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Section")
+                    .trim()
+                    .to_string();
+                let beat = req
+                    .params
+                    .get("beat")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0)
+                    .max(0.0);
+                let color = req
+                    .params
+                    .get("color")
+                    .and_then(Value::as_str)
+                    .unwrap_or("#facc15")
+                    .to_string();
+                let mrk = SectionMarker {
+                    id: new_id("mrk"),
+                    name: if name.is_empty() { "Section".to_string() } else { name },
+                    beat,
+                    color,
+                };
+                let label = mrk.name.clone();
+                working.markers.push(mrk.clone());
+                working.markers.sort_by(|a, b| a.beat.total_cmp(&b.beat));
+                (
+                    format!("Added section marker '{label}' at beat {beat:.2}"),
+                    json!({ "marker": mrk, "markers": working.markers }),
+                    true,
+                )
+            }
+            "marker.delete" => {
+                let mid = req
+                    .params
+                    .get("marker_id")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| CommandError::new(ErrorCode::InvalidParams, "Missing marker_id"))?;
+                let before = working.markers.len();
+                working.markers.retain(|m| m.id != mid);
+                if working.markers.len() == before {
+                    return Err(CommandError::new(
+                        ErrorCode::NotFound,
+                        format!("Marker '{mid}' not found"),
+                    ));
+                }
+                (
+                    "Deleted section marker".to_string(),
+                    json!({ "deleted": mid, "markers": working.markers }),
+                    true,
+                )
+            }
+            "arrangement.time_op" => {
+                let op = req
+                    .params
+                    .get("op")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase();
+                let start_beat = req
+                    .params
+                    .get("start_beat")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0)
+                    .max(0.0);
+                let end_beat = req
+                    .params
+                    .get("end_beat")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(start_beat);
+                let span = end_beat - start_beat;
+                if !span.is_finite() || span <= 1e-4 {
+                    return Err(CommandError::new(
+                        ErrorCode::InvalidParams,
+                        "end_beat must be strictly greater than start_beat",
+                    ));
+                }
+                match op.as_str() {
+                    "insert_silence" => {
+                        for trk in &mut working.tracks {
+                            for clip in &mut trk.clips {
+                                if clip.start_beat >= start_beat - 1e-4 {
+                                    clip.start_beat += span;
+                                }
+                            }
+                            for lane in &mut trk.automation {
+                                for pt in &mut lane.points {
+                                    if pt.beat >= start_beat - 1e-4 {
+                                        pt.beat += span;
+                                    }
+                                }
+                            }
+                        }
+                        for tp in &mut working.transport.tempo_map {
+                            if tp.beat >= start_beat - 1e-4 {
+                                tp.beat += span;
+                            }
+                        }
+                        for mrk in &mut working.markers {
+                            if mrk.beat >= start_beat - 1e-4 {
+                                mrk.beat += span;
+                            }
+                        }
+                        (
+                            format!("Inserted {span:.1} beats of silence at beat {start_beat:.1}"),
+                            json!({ "op": "insert_silence", "start_beat": start_beat, "span": span }),
+                            true,
+                        )
+                    }
+                    "duplicate_range" => {
+                        for trk in &mut working.tracks {
+                            let mut clones = Vec::new();
+                            for clip in &mut trk.clips {
+                                if clip.start_beat >= end_beat - 1e-4 {
+                                    clip.start_beat += span;
+                                } else {
+                                    let c_end = clip.start_beat + clip.duration_beats;
+                                    if c_end > start_beat + 1e-4 && clip.start_beat < end_beat - 1e-4 {
+                                        let mut dup = clip.clone();
+                                        dup.id = new_id("clip");
+                                        dup.start_beat += span;
+                                        for n in &mut dup.notes {
+                                            n.id = new_id("note");
+                                        }
+                                        for cc in &mut dup.cc_events {
+                                            cc.id = new_id("cc");
+                                        }
+                                        clones.push(dup);
+                                    }
+                                }
+                            }
+                            trk.clips.extend(clones);
+                            for lane in &mut trk.automation {
+                                let mut dup_pts = Vec::new();
+                                for pt in &mut lane.points {
+                                    if pt.beat >= end_beat - 1e-4 {
+                                        pt.beat += span;
+                                    } else if pt.beat >= start_beat - 1e-4 {
+                                        let mut dp = pt.clone();
+                                        dp.beat += span;
+                                        dup_pts.push(dp);
+                                    }
+                                }
+                                lane.points.extend(dup_pts);
+                                lane.points.sort_by(|a, b| a.beat.total_cmp(&b.beat));
+                            }
+                        }
+                        let mut dup_markers = Vec::new();
+                        for mrk in &mut working.markers {
+                            if mrk.beat >= end_beat - 1e-4 {
+                                mrk.beat += span;
+                            } else if mrk.beat >= start_beat - 1e-4 {
+                                dup_markers.push(SectionMarker {
+                                    id: new_id("mrk"),
+                                    name: format!("{} (2)", mrk.name),
+                                    beat: mrk.beat + span,
+                                    color: mrk.color.clone(),
+                                });
+                            }
+                        }
+                        working.markers.extend(dup_markers);
+                        working.markers.sort_by(|a, b| a.beat.total_cmp(&b.beat));
+                        working.transport.loop_start_beat = end_beat;
+                        working.transport.loop_end_beat = end_beat + span;
+                        (
+                            format!("Duplicated range {start_beat:.1}..{end_beat:.1} (+{span:.1} beats)"),
+                            json!({ "op": "duplicate_range", "start_beat": start_beat, "end_beat": end_beat, "span": span }),
+                            true,
+                        )
+                    }
+                    "delete_range" => {
+                        for trk in &mut working.tracks {
+                            trk.clips.retain(|c| {
+                                let c_end = c.start_beat + c.duration_beats;
+                                !(c.start_beat >= start_beat - 1e-4 && c_end <= end_beat + 1e-4)
+                            });
+                            for clip in &mut trk.clips {
+                                if clip.start_beat >= end_beat - 1e-4 {
+                                    clip.start_beat = (clip.start_beat - span).max(0.0);
+                                } else if clip.start_beat + clip.duration_beats > start_beat + 1e-4 {
+                                    let trimmed = (start_beat - clip.start_beat).max(0.25);
+                                    clip.duration_beats = trimmed;
+                                }
+                            }
+                            for lane in &mut trk.automation {
+                                lane.points.retain(|p| !(p.beat >= start_beat - 1e-4 && p.beat < end_beat - 1e-4));
+                                for pt in &mut lane.points {
+                                    if pt.beat >= end_beat - 1e-4 {
+                                        pt.beat = (pt.beat - span).max(0.0);
+                                    }
+                                }
+                            }
+                        }
+                        working.markers.retain(|m| !(m.beat >= start_beat - 1e-4 && m.beat < end_beat - 1e-4));
+                        for mrk in &mut working.markers {
+                            if mrk.beat >= end_beat - 1e-4 {
+                                mrk.beat = (mrk.beat - span).max(0.0);
+                            }
+                        }
+                        for tp in &mut working.transport.tempo_map {
+                            if tp.beat >= end_beat - 1e-4 {
+                                tp.beat = (tp.beat - span).max(0.0);
+                            }
+                        }
+                        (
+                            format!("Deleted time range {start_beat:.1}..{end_beat:.1} (-{span:.1} beats)"),
+                            json!({ "op": "delete_range", "start_beat": start_beat, "end_beat": end_beat, "span": span }),
+                            true,
+                        )
+                    }
+                    _ => {
+                        return Err(CommandError::new(
+                            ErrorCode::InvalidParams,
+                            format!("Unknown arrangement.time_op '{op}' (expected duplicate_range | insert_silence | delete_range)"),
+                        ));
+                    }
+                }
+            }
+            "track.unfreeze" => {
+                let tid = req
+                    .params
+                    .get("track_id")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| CommandError::new(ErrorCode::InvalidParams, "Missing track_id"))?;
+                let trk = working
+                    .tracks
+                    .iter_mut()
+                    .find(|t| t.id == tid)
+                    .ok_or_else(|| CommandError::new(ErrorCode::NotFound, format!("Track '{tid}' not found")))?;
+                trk.frozen = false;
+                let tname = trk.name.clone();
+                (
+                    format!("Unfroze track '{tname}' (live synthesis restored)"),
+                    json!({ "track_id": tid, "frozen": false }),
+                    true,
+                )
+            }
             other => {
                 return Err(CommandError::new(
                     ErrorCode::UnknownCommand,
@@ -2154,5 +2403,62 @@ mod autosave_and_track_tests {
             )
             .expect("track.add drums");
         assert_eq!(resp.data["track"]["instrument"]["drum_kit"], "trap_808");
+    }
+
+    #[test]
+    fn markers_time_ops_and_unfreeze_commands_work_atomically() {
+        let dir = tempdir().expect("tempdir");
+        let mut sess = Session::open(dir.path().to_path_buf()).expect("open session");
+
+        let add_m = sess
+            .execute(
+                make_req(
+                    "marker.add",
+                    json!({ "name": "Chorus", "beat": 8.0, "color": "#4ade80" }),
+                ),
+                CommandSource::Ui,
+            )
+            .expect("marker.add");
+        let mid = add_m.data["marker"]["id"].as_str().expect("id").to_string();
+        assert_eq!(sess.project().markers.len(), 1);
+
+        // Insert 4 beats of silence at beat 4.0 -> marker at beat 8.0 shifts to beat 12.0!
+        sess.execute(
+            make_req(
+                "arrangement.time_op",
+                json!({ "op": "insert_silence", "start_beat": 4.0, "end_beat": 8.0 }),
+            ),
+            CommandSource::Ui,
+        )
+        .expect("insert_silence");
+        assert!((sess.project().markers[0].beat - 12.0).abs() < 1e-6);
+
+        // Duplicate range 8..16 -> creates a second marker at beat 20.0!
+        sess.execute(
+            make_req(
+                "arrangement.time_op",
+                json!({ "op": "duplicate_range", "start_beat": 8.0, "end_beat": 16.0 }),
+            ),
+            CommandSource::Ui,
+        )
+        .expect("duplicate_range");
+        assert_eq!(sess.project().markers.len(), 2);
+
+        // Delete original marker
+        sess.execute(
+            make_req("marker.delete", json!({ "marker_id": mid })),
+            CommandSource::Ui,
+        )
+        .expect("marker.delete");
+        assert_eq!(sess.project().markers.len(), 1);
+
+        // Track unfreeze works cleanly
+        let tid = sess.project().tracks[0].id.clone();
+        sess.execute(
+            make_req("track.unfreeze", json!({ "track_id": tid })),
+            CommandSource::Ui,
+        )
+        .expect("track.unfreeze");
+        assert!(!sess.project().tracks[0].frozen);
     }
 }

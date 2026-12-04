@@ -1000,6 +1000,58 @@ impl Default for CompRegion {
     }
 }
 
+/// MIDI Control Change event attached to a MIDI clip (e.g. CC1 Mod Wheel, CC11 Expression, CC64 Sustain).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MidiCcEvent {
+    #[serde(default = "default_cc_id")]
+    pub id: String,
+    pub cc: u8,
+    pub beat: f64,
+    pub value: u8,
+}
+
+fn default_cc_id() -> String {
+    new_id("cc")
+}
+
+/// Named timeline arrangement section marker (e.g. `Intro`, `Verse 1`, `Chorus`, `Bridge`, `Outro`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SectionMarker {
+    #[serde(default = "default_marker_id")]
+    pub id: String,
+    pub name: String,
+    pub beat: f64,
+    #[serde(default = "default_marker_color")]
+    pub color: String,
+}
+
+fn default_marker_id() -> String {
+    new_id("mrk")
+}
+
+fn default_marker_color() -> String {
+    "#facc15".to_string()
+}
+
+/// Evaluate a curved automation segment factor in `[0.0, 1.0]` given linear progress `t` in `[0.0, 1.0]`
+/// and tension `curve` in `[-1.0, 1.0]` (`0.0` = linear, `> 0.0` = exponential ease-in, `< 0.0` = logarithmic ease-out).
+#[must_use]
+pub fn evaluate_automation_curve(t: f64, curve: f64) -> f64 {
+    let tc = if t.is_finite() { t.clamp(0.0, 1.0) } else { 0.0 };
+    let cc = if curve.is_finite() {
+        curve.clamp(-1.0, 1.0)
+    } else {
+        0.0
+    };
+    if cc.abs() < 1e-4 {
+        tc
+    } else if cc > 0.0 {
+        tc.powf(1.0 + 3.0 * cc)
+    } else {
+        1.0 - (1.0 - tc).powf(1.0 + 3.0 * (-cc))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Clip {
@@ -1022,6 +1074,9 @@ pub struct Clip {
     pub color: Option<String>,
     pub pattern_id: Option<String>,
     pub notes: Vec<MidiNote>,
+    /// MIDI Control Change events (CC1 Mod Wheel, CC11 Expression, CC64 Sustain Pedal, etc.).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cc_events: Vec<MidiCcEvent>,
     pub raw_audio_path: Option<String>,
     pub processed_audio_path: Option<String>,
     #[serde(default = "default_true")]
@@ -1061,6 +1116,7 @@ impl Default for Clip {
             color: None,
             pattern_id: None,
             notes: Vec::new(),
+            cc_events: Vec::new(),
             raw_audio_path: None,
             processed_audio_path: None,
             use_processed: true,
@@ -1115,6 +1171,9 @@ fn default_step_len() -> usize {
 pub struct AutomationPoint {
     pub beat: f64,
     pub value: f64,
+    /// Segment curve tension into the NEXT point (`-1.0` logarithmic .. `0.0` linear .. `+1.0` exponential).
+    #[serde(default)]
+    pub curve: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1175,6 +1234,11 @@ pub struct Track {
     pub clips: Vec<Clip>,
     pub step_sequencer: Option<StepSequencerData>,
     pub automation: Vec<AutomationLane>,
+    /// When `true`, `GraphRenderer` streams `frozen_audio_path` directly instead of running heavy synths/SF2/plugins/FX.
+    #[serde(default)]
+    pub frozen: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frozen_audio_path: Option<String>,
 }
 
 impl Default for Track {
@@ -1199,6 +1263,8 @@ impl Default for Track {
             clips: Vec::new(),
             step_sequencer: None,
             automation: Vec::new(),
+            frozen: false,
+            frozen_audio_path: None,
         }
     }
 }
@@ -1269,6 +1335,9 @@ pub struct ProjectState {
     pub transport: TransportState,
     pub tracks: Vec<Track>,
     pub track_groups: Vec<TrackGroup>,
+    /// Named arrangement section markers (`Intro`, `Verse`, `Chorus`, `Bridge`, `Outro`, etc.).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub markers: Vec<SectionMarker>,
     pub master_fx: Vec<FXModule>,
     pub send_reverb_params: Map<String, Value>,
     pub send_delay_params: Map<String, Value>,
@@ -1291,6 +1360,7 @@ impl Default for ProjectState {
             transport: TransportState::default(),
             tracks: Vec::new(),
             track_groups: Vec::new(),
+            markers: Vec::new(),
             master_fx: default_master_fx(),
             send_reverb_params: default_send_reverb_params(),
             send_delay_params: default_send_delay_params(),
@@ -1419,6 +1489,15 @@ impl ProjectState {
                         });
                     }
                 }
+            }
+        }
+
+        for (mi, mrk) in self.markers.iter().enumerate() {
+            if mrk.beat < 0.0 || !mrk.beat.is_finite() {
+                issues.push(ValidationIssue {
+                    path: format!("markers[{mi}].beat"),
+                    message: "Marker beat must be finite and >= 0".into(),
+                });
             }
         }
 
@@ -1579,5 +1658,40 @@ mod tests {
         assert_eq!(map.time_sig_at_beat(0.5), (4, 4));
         assert_eq!(map.time_sig_at_beat(4.0), (3, 4));
         assert_eq!(map.time_sig_at_beat(10.0), (6, 8));
+    }
+
+    #[test]
+    fn automation_curve_and_new_fields_roundtrip() {
+        assert!((evaluate_automation_curve(0.5, 0.0) - 0.5).abs() < 1e-9);
+        assert!(evaluate_automation_curve(0.5, 0.8) < 0.2);
+        assert!(evaluate_automation_curve(0.5, -0.8) > 0.8);
+
+        let mut p = ProjectState::default();
+        p.markers.push(SectionMarker {
+            id: "mrk_1".into(),
+            name: "Chorus".into(),
+            beat: 16.0,
+            color: "#4ade80".into(),
+        });
+        let mut t = Track {
+            frozen: true,
+            frozen_audio_path: Some("assets/frozen/trk_1.wav".into()),
+            ..Track::default()
+        };
+        let mut c = Clip::default();
+        c.cc_events.push(MidiCcEvent {
+            id: "cc_1".into(),
+            cc: 64,
+            beat: 0.0,
+            value: 127,
+        });
+        t.clips.push(c);
+        p.tracks.push(t);
+        assert!(p.validate().is_ok());
+        let json = serde_json::to_string(&p).unwrap_or_default();
+        let back: ProjectState = serde_json::from_str(&json).unwrap_or_default();
+        assert_eq!(back.markers.len(), 1);
+        assert!(back.tracks[0].frozen);
+        assert_eq!(back.tracks[0].clips[0].cc_events[0].cc, 64);
     }
 }

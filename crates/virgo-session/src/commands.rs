@@ -670,6 +670,68 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         description: "Roll back and discard any staged AI Producer transaction branch.",
         params: &[],
     },
+    CommandSpec {
+        id: "marker.list",
+        category: CommandCategory::Arrangement,
+        mutates: false,
+        agent_allowed: true,
+        description: "List all named arrangement section markers (Intro, Verse, Chorus, Bridge, Outro) sorted by beat.",
+        params: &[],
+    },
+    CommandSpec {
+        id: "marker.add",
+        category: CommandCategory::Arrangement,
+        mutates: true,
+        agent_allowed: true,
+        description: "Add a named arrangement section marker at a beat position.",
+        params: &[
+            ParamSpec { name: "name", param_type: ParamType::String, required: true, description: "Section label (e.g. Intro, Verse 1, Chorus, Bridge, Outro)" },
+            ParamSpec { name: "beat", param_type: ParamType::Number, required: true, description: "Start beat position (>= 0)" },
+            ParamSpec { name: "color", param_type: ParamType::String, required: false, description: "Optional hex color (e.g. #4ade80)" },
+        ],
+    },
+    CommandSpec {
+        id: "marker.delete",
+        category: CommandCategory::Arrangement,
+        mutates: true,
+        agent_allowed: true,
+        description: "Delete a named arrangement section marker by id.",
+        params: &[
+            ParamSpec { name: "marker_id", param_type: ParamType::String, required: true, description: "Marker id" },
+        ],
+    },
+    CommandSpec {
+        id: "arrangement.time_op",
+        category: CommandCategory::Arrangement,
+        mutates: true,
+        agent_allowed: true,
+        description: "Perform an atomic whole-arrangement time-range operation ('duplicate_range', 'insert_silence', or 'delete_range') across all tracks, automation, tempo points, and markers.",
+        params: &[
+            ParamSpec { name: "op", param_type: ParamType::String, required: true, description: "duplicate_range | insert_silence | delete_range" },
+            ParamSpec { name: "start_beat", param_type: ParamType::Number, required: true, description: "Range start beat (>= 0)" },
+            ParamSpec { name: "end_beat", param_type: ParamType::Number, required: true, description: "Range end beat (> start_beat)" },
+        ],
+    },
+    CommandSpec {
+        id: "track.freeze",
+        category: CommandCategory::Arrangement,
+        mutates: true,
+        agent_allowed: true,
+        description: "Render a track through its synth/SF2/plugins/FX to a cached 24-bit WAV and freeze it for near-zero playback CPU while keeping edits non-destructive.",
+        params: &[
+            ParamSpec { name: "track_id", param_type: ParamType::String, required: true, description: "Track id to freeze" },
+        ],
+    },
+    CommandSpec {
+        id: "track.unfreeze",
+        category: CommandCategory::Arrangement,
+        mutates: true,
+        agent_allowed: true,
+        description: "Unfreeze a frozen track to resume live synth/SF2/plugin/FX synthesis.",
+        params: &[
+            ParamSpec { name: "track_id", param_type: ParamType::String, required: true, description: "Track id to unfreeze" },
+        ],
+    },
 ];
 
 pub fn find_spec(id: &str) -> Option<&'static CommandSpec> {

@@ -6,6 +6,7 @@ import { usePlaybackStore } from '../store/usePlaybackStore';
 import { FXModule, FXType, Track } from '../types/daw';
 import { linearToDbString } from '../audio/musicTheory';
 import { useI18n } from '../data/i18n';
+import { useAutomateParamMenu } from './AutomateParamMenu';
 
 const FX_TYPES: Array<{ type: FXType; label: string }> = [
   { type: 'eq', label: 'Parametric EQ' },
@@ -62,6 +63,7 @@ export const MixerView: React.FC = () => {
 
   const [expandedFxId, setExpandedFxId] = useState<string | null>(null);
   const [addMenuTrackId, setAddMenuTrackId] = useState<string | null>(null);
+  const { openAutomateMenu, automateMenuPortal } = useAutomateParamMenu();
 
   if (!project) return null;
 
@@ -81,6 +83,14 @@ export const MixerView: React.FC = () => {
     const setParam = (key: string, val: any) => {
       addOrUpdateFX(ownerId, mod.type, { [key]: val }, mod.enabled, mod.id, false);
     };
+    const norm = (v: number, mn: number, mx: number) => Math.max(0, Math.min(1, (v - mn) / Math.max(1e-6, mx - mn)));
+    const fxCtx = (e: React.MouseEvent, key: string, lbl: string, val: number, mn: number, mx: number) =>
+      openAutomateMenu(e, {
+        trackId: ownerId,
+        target: `fx:${mod.id}:${key}`,
+        label: `${mod.type.toUpperCase()} · ${lbl}`,
+        seedValue: norm(val, mn, mx),
+      });
 
     return (
       <div className="mt-1 p-2 bg-[#0b0e15] border border-[#242e44] rounded space-y-1.5 text-[10px]">
@@ -94,7 +104,12 @@ export const MixerView: React.FC = () => {
               ['high_mid_gain_db', 'High-Mid dB', -12, 12, 0.5],
               ['high_gain_db', 'Air dB', -12, 12, 0.5],
             ].map(([k, lbl, mn, mx, st]) => (
-              <div key={String(k)} className="flex items-center justify-between gap-1">
+              <div
+                key={String(k)}
+                onContextMenu={(e) => fxCtx(e, String(k), String(lbl), Number(p[String(k)] ?? 0), Number(mn), Number(mx))}
+                className="flex items-center justify-between gap-1"
+                title="Right-click to automate parameter"
+              >
                 <span className="text-slate-400 w-16">{lbl}</span>
                 <input
                   type="range"
@@ -120,7 +135,12 @@ export const MixerView: React.FC = () => {
               ['release_ms', 'Release', 20, 600, 10],
               ['makeup_db', 'Makeup', -4, 16, 0.5],
             ].map(([k, lbl, mn, mx, st]) => (
-              <div key={String(k)} className="flex items-center justify-between gap-1">
+              <div
+                key={String(k)}
+                onContextMenu={(e) => fxCtx(e, String(k), String(lbl), Number(p[String(k)] ?? 0), Number(mn), Number(mx))}
+                className="flex items-center justify-between gap-1"
+                title="Right-click to automate parameter"
+              >
                 <span className="text-slate-400 w-14">{lbl}</span>
                 <input
                   type="range"
@@ -154,7 +174,12 @@ export const MixerView: React.FC = () => {
               ['tone', 'Tone', 0, 1, 0.02],
               ['mix', 'Mix', 0, 1, 0.02],
             ].map(([k, lbl, mn, mx, st]) => (
-              <div key={String(k)} className="flex items-center justify-between gap-1">
+              <div
+                key={String(k)}
+                onContextMenu={(e) => fxCtx(e, String(k), String(lbl), Number(p[String(k)] ?? 0), Number(mn), Number(mx))}
+                className="flex items-center justify-between gap-1"
+                title="Right-click to automate parameter"
+              >
                 <span className="text-slate-400 w-12">{lbl}</span>
                 <input
                   type="range"
@@ -178,7 +203,12 @@ export const MixerView: React.FC = () => {
               ['stereo_width', 'Width', 0, 2, 0.05],
               ['mix', 'Mix', 0, 1, 0.02],
             ].map(([k, lbl, mn, mx, st]) => (
-              <div key={String(k)} className="flex items-center justify-between gap-1">
+              <div
+                key={String(k)}
+                onContextMenu={(e) => fxCtx(e, String(k), String(lbl), Number(p[String(k)] ?? 0), Number(mn), Number(mx))}
+                className="flex items-center justify-between gap-1"
+                title="Right-click to automate parameter"
+              >
                 <span className="text-slate-400 w-12">{lbl}</span>
                 <input
                   type="range"
@@ -210,7 +240,12 @@ export const MixerView: React.FC = () => {
               ['filter_hz', 'Tone', 600, 10000, 100],
               ['mix', 'Mix', 0, 1, 0.02],
             ].map(([k, lbl, mn, mx, st]) => (
-              <div key={String(k)} className="flex items-center justify-between gap-1">
+              <div
+                key={String(k)}
+                onContextMenu={(e) => fxCtx(e, String(k), String(lbl), Number(p[String(k)] ?? 0), Number(mn), Number(mx))}
+                className="flex items-center justify-between gap-1"
+                title="Right-click to automate parameter"
+              >
                 <span className="text-slate-400 w-12">{lbl}</span>
                 <input
                   type="range"
@@ -243,7 +278,12 @@ export const MixerView: React.FC = () => {
               ['damping', 'Damp', 0, 1, 0.02],
               ['mix', 'Mix', 0, 1, 0.02],
             ].map(([k, lbl, mn, mx, st]) => (
-              <div key={String(k)} className="flex items-center justify-between gap-1">
+              <div
+                key={String(k)}
+                onContextMenu={(e) => fxCtx(e, String(k), String(lbl), Number(p[String(k)] ?? 0), Number(mn), Number(mx))}
+                className="flex items-center justify-between gap-1"
+                title="Right-click to automate parameter"
+              >
                 <span className="text-slate-400 w-12">{lbl}</span>
                 <input
                   type="range"
@@ -266,7 +306,12 @@ export const MixerView: React.FC = () => {
               ['threshold_db', 'Thresh', -16, 0, 0.5],
               ['release_ms', 'Release', 20, 400, 10],
             ].map(([k, lbl, mn, mx, st]) => (
-              <div key={String(k)} className="flex items-center justify-between gap-1">
+              <div
+                key={String(k)}
+                onContextMenu={(e) => fxCtx(e, String(k), String(lbl), Number(p[String(k)] ?? 0), Number(mn), Number(mx))}
+                className="flex items-center justify-between gap-1"
+                title="Right-click to automate parameter"
+              >
                 <span className="text-slate-400 w-12">{lbl}</span>
                 <input
                   type="range"
@@ -371,7 +416,18 @@ export const MixerView: React.FC = () => {
 
           {/* Sends */}
           <div className="pt-1 border-t border-[#1f2738] space-y-1 text-[10px]">
-            <div className="flex items-center justify-between gap-1">
+            <div
+              onContextMenu={(e) =>
+                openAutomateMenu(e, {
+                  trackId: track.id,
+                  target: 'reverb_send',
+                  label: `${track.name} · Reverb Send`,
+                  seedValue: track.send_reverb,
+                })
+              }
+              className="flex items-center justify-between gap-1"
+              title="Right-click to automate Reverb Send"
+            >
               <span className="text-slate-400">{tr ? 'Reverb Gönd.' : 'Rev Send'}</span>
               <input
                 type="range"
@@ -383,7 +439,18 @@ export const MixerView: React.FC = () => {
                 className="w-20 h-1"
               />
             </div>
-            <div className="flex items-center justify-between gap-1">
+            <div
+              onContextMenu={(e) =>
+                openAutomateMenu(e, {
+                  trackId: track.id,
+                  target: 'delay_send',
+                  label: `${track.name} · Delay Send`,
+                  seedValue: track.send_delay,
+                })
+              }
+              className="flex items-center justify-between gap-1"
+              title="Right-click to automate Delay Send"
+            >
               <span className="text-slate-400">{tr ? 'Delay Gönd.' : 'Del Send'}</span>
               <input
                 type="range"
@@ -400,7 +467,18 @@ export const MixerView: React.FC = () => {
 
         {/* Bottom Pan / M-S-R / Meter / Volume Fader */}
         <div className="space-y-2 border-t border-[#232b3e] pt-2">
-          <div className="flex items-center justify-between text-[10px]">
+          <div
+            onContextMenu={(e) =>
+              openAutomateMenu(e, {
+                trackId: track.id,
+                target: 'pan',
+                label: `${track.name} · Pan`,
+                seedValue: (track.pan + 1) * 0.5,
+              })
+            }
+            className="flex items-center justify-between text-[10px]"
+            title="Right-click to automate Pan"
+          >
             <span className="text-slate-500">Pan</span>
             <input
               type="range"
@@ -461,7 +539,16 @@ export const MixerView: React.FC = () => {
                 step={0.01}
                 value={track.volume}
                 onChange={(e) => updateTrackMixer(track.id, { volume: Number(e.target.value) })}
+                onContextMenu={(e) =>
+                  openAutomateMenu(e, {
+                    trackId: track.id,
+                    target: 'volume',
+                    label: `${track.name} · Volume`,
+                    seedValue: Math.max(0, Math.min(1, track.volume / 1.5)),
+                  })
+                }
                 className="w-full h-1.5"
+                title="Drag to set Volume · Right-click to automate"
               />
             </div>
             <span className="font-mono text-[10px] text-slate-300 w-12 text-right">
@@ -516,6 +603,7 @@ export const MixerView: React.FC = () => {
           </div>
         </div>
       </div>
+      {automateMenuPortal}
     </div>
   );
 };

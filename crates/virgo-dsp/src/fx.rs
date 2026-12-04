@@ -1307,6 +1307,128 @@ impl FxProcessor {
         }
     }
 
+    /// Zero-allocation block-rate parameter automation from normalized `[0.0, 1.0]`.
+    pub fn modulate_param_rt(&mut self, param: &str, norm_0_1: f64) {
+        let n = if norm_0_1.is_finite() {
+            norm_0_1.clamp(0.0, 1.0)
+        } else {
+            0.5
+        };
+        if param == "mix" {
+            self.mix = n as f32;
+            return;
+        }
+        match &mut self.kind {
+            FxKind::Eq(d) => match param {
+                "hpf_freq" => {
+                    let hz = 20.0 + n * 380.0;
+                    d.hpf_enabled = hz > 22.0;
+                    if d.hpf_enabled {
+                        d.hpf.set_coeffs(BiquadCoeffs::highpass(hz, d.sr, 1.0 / SQRT_2));
+                    }
+                }
+                "low_gain_db" => {
+                    let db = -12.0 + n * 24.0;
+                    d.low_enabled = db.abs() > 0.05;
+                    if d.low_enabled {
+                        d.low.set_coeffs(BiquadCoeffs::lowshelf(110.0, d.sr, 0.707, db));
+                    }
+                }
+                "low_mid_gain_db" => {
+                    let db = -12.0 + n * 24.0;
+                    d.lm_enabled = db.abs() > 0.05;
+                    if d.lm_enabled {
+                        d.low_mid.set_coeffs(BiquadCoeffs::peaking(350.0, d.sr, 1.1, db));
+                    }
+                }
+                "high_mid_gain_db" => {
+                    let db = -12.0 + n * 24.0;
+                    d.hm_enabled = db.abs() > 0.05;
+                    if d.hm_enabled {
+                        d.high_mid.set_coeffs(BiquadCoeffs::peaking(2800.0, d.sr, 1.1, db));
+                    }
+                }
+                "high_gain_db" => {
+                    let db = -12.0 + n * 24.0;
+                    d.high_enabled = db.abs() > 0.05;
+                    if d.high_enabled {
+                        d.high.set_coeffs(BiquadCoeffs::highshelf(8500.0, d.sr, 0.707, db));
+                    }
+                }
+                _ => {}
+            },
+            FxKind::Compressor(d) => match param {
+                "threshold_db" => d.threshold_db = -36.0 + n * 36.0,
+                "ratio" => d.ratio = 1.0 + n * 15.0,
+                "makeup_db" => d.makeup_lin = db_to_linear(-4.0 + n * 20.0),
+                "sidechain_amount" => d.sidechain_amount = n,
+                _ => {}
+            },
+            FxKind::Saturation(d) => match param {
+                "drive" => d.drive = n as f32,
+                "tone" => {
+                    let hz = 1200.0 + n * 16_800.0;
+                    d.tone_lpf
+                        .set_coeffs(BiquadCoeffs::lowpass(hz, d.sr, 1.0 / SQRT_2));
+                }
+                _ => {}
+            },
+            FxKind::Chorus(d) => match param {
+                "rate_hz" => d.rate_hz = 0.05 + n * 6.0,
+                "depth_ms" => d.depth_ms = 0.5 + n * 20.0,
+                "width" => d.stereo_width = (n * 1.5) as f32,
+                _ => {}
+            },
+            FxKind::Delay(d) => match param {
+                "feedback" => d.feedback = (n * 0.92) as f32,
+                "filter_hz" => {
+                    let hz = 400.0 + n * 14_000.0;
+                    d.filter
+                        .set_coeffs(BiquadCoeffs::lowpass(hz, d.sr, 1.0 / SQRT_2));
+                }
+                _ => {}
+            },
+            FxKind::Reverb(d) => match param {
+                "decay_s" => {
+                    let decay = 0.25 + n * 7.75;
+                    let damp = 0.45_f32;
+                    for c in d.combs_l.iter_mut().chain(d.combs_r.iter_mut()) {
+                        let len = c.buf.len().max(1) as f64;
+                        let g = 10.0_f64.powf(-3.0 * len / (decay * d.sr)).clamp(0.15, 0.96);
+                        c.feedback = g as f32;
+                        c.damp1 = damp;
+                        c.damp2 = 1.0 - damp;
+                    }
+                }
+                "damping" => {
+                    let damp = (0.05 + n * 0.90) as f32;
+                    for c in d.combs_l.iter_mut().chain(d.combs_r.iter_mut()) {
+                        c.damp1 = damp;
+                        c.damp2 = 1.0 - damp;
+                    }
+                }
+                "width" => d.width = (n * 1.5) as f32,
+                _ => {}
+            },
+            FxKind::Filter(d) => match param {
+                "cutoff" | "freq_hz" => {
+                    let hz = 40.0 * (18_000.0 / 40.0_f64).powf(n);
+                    d.svf.set_params(hz, 1.2, d.sr, SvfMode::Lowpass);
+                }
+                "resonance" => {
+                    d.svf.set_params(2400.0, 0.5 + n * 10.0, d.sr, SvfMode::Lowpass);
+                }
+                _ => {}
+            },
+            FxKind::StereoWidener(d) => {
+                if param == "width" {
+                    d.width = (n * 2.5) as f32;
+                }
+            }
+            FxKind::Limiter(_) | FxKind::DeEsser(_) => {}
+        }
+    }
+
     /// Exact algorithmic lookahead latency in samples (for Plugin Delay Compensation / PDC).
     #[must_use]
     pub fn latency_samples(&self) -> usize {
@@ -1436,6 +1558,15 @@ impl FxChain {
         if let Some(proc) = self.processors.iter_mut().find(|p| p.id == fx_id) {
             proc.enabled = enabled;
             proc.update_params(params, clamped_bpm);
+            return true;
+        }
+        false
+    }
+
+    /// Zero-allocation block-rate parameter automation for a single FX module by ID.
+    pub fn modulate_module_param_rt(&mut self, fx_id: &str, param: &str, norm_0_1: f64) -> bool {
+        if let Some(proc) = self.processors.iter_mut().find(|p| p.id == fx_id) {
+            proc.modulate_param_rt(param, norm_0_1);
             return true;
         }
         false

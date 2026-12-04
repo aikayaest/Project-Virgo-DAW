@@ -150,6 +150,11 @@ interface DawStore {
   addOrUpdateFX: (trackId: string, fxType: FXType, params?: Record<string, any>, enabled?: boolean, fxId?: string, remove?: boolean) => Promise<void>;
   generateChords: (trackId: string, opts: Record<string, any>) => Promise<void>;
   humanizeMidi: (trackId: string, clipId?: string) => Promise<void>;
+  addMarker: (name: string, beat: number, color?: string) => Promise<void>;
+  deleteMarker: (markerId: string) => Promise<void>;
+  runTimeRangeOp: (op: 'duplicate_range' | 'insert_silence' | 'delete_range', startBeat: number, endBeat: number) => Promise<void>;
+  toggleTrackFreeze: (trackId: string) => Promise<void>;
+  setTempoMap: (tempoMap: Array<{ beat: number; bpm: number; curve: 'step' | 'ramp' }>) => Promise<void>;
 
   // Vocals, Audio Upload, Vocaloid, Bounce, SFX, ElevenLabs
   uploadAudioFile: (trackId: string, file: File | Blob, clipName: string, startBeat?: number) => Promise<Clip | null>;
@@ -1700,5 +1705,74 @@ export const useDawStore = create<DawStore>((set, get) => ({
     if (data.ok) get().notify('Logged session note to Vault', 'ui');
     else if (data.error) get().notify(data.error, 'error');
     return data;
+  },
+
+  addMarker: async (name, beat, color = '#facc15') => {
+    try {
+      await virgoBridge.execute('marker.add', {
+        name: name.trim() || 'Section',
+        beat: Math.max(0, beat),
+        color,
+      });
+      get().notify(`Added marker "${name.trim() || 'Section'}"`, 'ui');
+    } catch (err: any) {
+      get().notify(`Marker failed: ${err?.message || err}`, 'error');
+    }
+  },
+
+  deleteMarker: async (markerId) => {
+    try {
+      await virgoBridge.execute('marker.delete', { marker_id: markerId });
+    } catch (err: any) {
+      get().notify(`Delete marker failed: ${err?.message || err}`, 'error');
+    }
+  },
+
+  runTimeRangeOp: async (op, startBeat, endBeat) => {
+    if (endBeat <= startBeat) {
+      get().notify('Set a loop range first (start < end)', 'error');
+      return;
+    }
+    try {
+      const res = await virgoBridge.execute('arrangement.time_op', {
+        op,
+        start_beat: startBeat,
+        end_beat: endBeat,
+      });
+      get().notify(res.summary || `Applied ${op}`, 'ui');
+    } catch (err: any) {
+      get().notify(`Time-range op failed: ${err?.message || err}`, 'error');
+    }
+  },
+
+  toggleTrackFreeze: async (trackId) => {
+    const trk = get().project?.tracks.find((t) => t.id === trackId);
+    if (!trk) return;
+    if (trk.frozen) {
+      try {
+        await virgoBridge.execute('track.unfreeze', { track_id: trackId });
+        get().notify(`Unfroze "${trk.name}" — live synth/FX restored`, 'ui');
+      } catch (err: any) {
+        get().notify(`Unfreeze failed: ${err?.message || err}`, 'error');
+      }
+      return;
+    }
+    set({ busyLabel: `Freezing "${trk.name}" to 24-bit WAV stem...` });
+    try {
+      await virgoBridge.execute('track.freeze', { track_id: trackId });
+      get().notify(`Froze "${trk.name}" (0% synth/FX CPU)`, 'ui');
+    } catch (err: any) {
+      get().notify(`Freeze failed: ${err?.message || err}`, 'error');
+    } finally {
+      set({ busyLabel: null });
+    }
+  },
+
+  setTempoMap: async (tempoMap) => {
+    try {
+      await virgoBridge.execute('tempo.set_map', { tempo_map: tempoMap });
+    } catch (err: any) {
+      get().notify(`Tempo map update failed: ${err?.message || err}`, 'error');
+    }
   },
 }));

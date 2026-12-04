@@ -921,6 +921,7 @@ pub struct PolySynth {
     pitch_bend_range_st: f64,
     sustain_down: bool,
     mod_wheel: f64,
+    expression_gain: f64,
 }
 
 impl PolySynth {
@@ -955,6 +956,7 @@ impl PolySynth {
             pitch_bend_range_st: 2.0,
             sustain_down: false,
             mod_wheel: 0.0,
+            expression_gain: 1.0,
         };
         synth.set_params(params);
         synth
@@ -1233,17 +1235,77 @@ impl PolySynth {
         }
     }
 
-    /// Handle standard MIDI Control Change messages (CC1 Mod Wheel, CC64 Sustain, CC120/123 All Off).
+    /// Handle standard MIDI Control Change messages (CC1 Mod Wheel, CC11 Expression, CC64 Sustain, CC120/123 All Off).
     pub fn control_change(&mut self, cc: u8, value: u8) {
         match cc {
             1 => {
                 self.mod_wheel = f64::from(value.min(127)) / 127.0;
+            }
+            11 => {
+                self.expression_gain = (f64::from(value.min(127)) / 127.0).clamp(0.0, 1.0);
             }
             64 => {
                 self.set_sustain_pedal(value >= 64);
             }
             120 => self.reset(),
             123 => self.all_notes_off(),
+            _ => {}
+        }
+    }
+
+    /// Zero-allocation block-rate parameter automation from normalized `[0.0, 1.0]`.
+    pub fn apply_automated_param(&mut self, param: &str, norm_0_1: f64) {
+        let n = if norm_0_1.is_finite() {
+            norm_0_1.clamp(0.0, 1.0)
+        } else {
+            0.5
+        };
+        match param {
+            "filter_cutoff" => {
+                self.params.filter_cutoff = 60.0 * (18_000.0 / 60.0_f64).powf(n);
+            }
+            "filter_resonance" => {
+                self.params.filter_resonance = 0.5 + n * 11.5;
+            }
+            "filter_env_amount" => {
+                self.params.filter_env_amount = -6000.0 + n * 14_000.0;
+            }
+            "lfo_depth" => {
+                self.params.lfo_depth = n;
+            }
+            "lfo_rate" => {
+                self.params.lfo_rate = 0.1 + n * 16.0;
+            }
+            "osc2_mix" => {
+                self.params.osc2_mix = n;
+            }
+            "fm_index" => {
+                self.params.fm_index = n * 12.0;
+            }
+            "wavetable_pos" => {
+                self.params.wavetable_pos = n;
+            }
+            "sub_osc_level" => {
+                self.params.sub_osc_level = n;
+            }
+            "noise_level" => {
+                self.params.noise_level = n;
+            }
+            "attack" => {
+                self.params.attack = 0.002 + n * 1.5;
+            }
+            "decay" => {
+                self.params.decay = 0.01 + n * 2.0;
+            }
+            "sustain" => {
+                self.params.sustain = n;
+            }
+            "release" => {
+                self.params.release = 0.01 + n * 2.5;
+            }
+            "gain" => {
+                self.params.gain = n * 1.5;
+            }
             _ => {}
         }
     }
@@ -1414,7 +1476,7 @@ impl PolySynth {
         let base_cutoff = self.params.filter_cutoff.clamp(35.0, sr * 0.45);
         let filter_res = self.params.filter_resonance.clamp(0.45, 14.0);
         let filter_env_amt = self.params.filter_env_amount;
-        let gain_param = self.params.gain.clamp(0.0, 2.0) * 0.48;
+        let gain_param = self.params.gain.clamp(0.0, 2.0) * 0.48 * self.expression_gain;
         let steal_step = inv_sr / 0.004; // 4 ms de-click crossfade
 
         let att = self.params.attack;

@@ -1051,7 +1051,7 @@ fn commit_points_builder(
             } else {
                 val.clamp(0.0, 1.0)
             };
-            AutomationPoint { beat, value: norm }
+            AutomationPoint { beat, value: norm, curve: 0.0 }
         })
         .collect();
     points.sort_by(|a, b| a.beat.total_cmp(&b.beat));

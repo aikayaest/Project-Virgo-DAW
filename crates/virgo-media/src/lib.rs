@@ -36,6 +36,7 @@ pub use renderer::{
     StemCollector, bounce_midi_clip_to_wav, export_project_audio,
     export_project_audio_with_plugins, render_project_offline, render_project_offline_cached,
     render_project_offline_with_plugins, render_project_offline_with_plugins_cached,
+    render_single_track_freeze,
 };
 
 #[cfg(test)]
@@ -455,8 +456,8 @@ mod tests {
             target: "volume".into(),
             enabled: true,
             points: vec![
-                AutomationPoint { beat: 0.0, value: 0.5 },
-                AutomationPoint { beat: 4.0, value: 0.9 },
+                AutomationPoint { beat: 0.0, value: 0.5, curve: 0.0 },
+                AutomationPoint { beat: 4.0, value: 0.9, curve: 0.0 },
             ],
         });
         proj.tracks.push(audio_trk);

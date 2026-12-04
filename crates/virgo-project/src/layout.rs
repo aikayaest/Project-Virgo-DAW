@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 use virgo_model::{
     AgentPermissions, AutomationLane, CURRENT_SCHEMA_VERSION, Clip, FXModule, InstrumentConfig,
-    PluginSlot, ProjectState, StepSequencerData, Track, TrackGroup, TransportState,
+    PluginSlot, ProjectState, SectionMarker, StepSequencerData, Track, TrackGroup, TransportState,
 };
 use zip::write::SimpleFileOptions;
 
@@ -61,6 +61,8 @@ struct SplitManifest {
     pub track_order: Vec<String>,
     #[serde(default)]
     pub track_groups: Vec<TrackGroup>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub markers: Vec<SectionMarker>,
     #[serde(default)]
     pub master_fx: Vec<FXModule>,
     #[serde(default)]
@@ -103,6 +105,10 @@ struct SplitTrackFile {
     pub clip_ids: Vec<String>,
     #[serde(default)]
     pub automation_ids: Vec<String>,
+    #[serde(default)]
+    pub frozen: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frozen_audio_path: Option<String>,
 }
 
 fn sanitize_id_filename(id: &str) -> String {
@@ -295,6 +301,8 @@ pub fn write_split_project(project_dir: &Path, project: &ProjectState) -> Result
             step_sequencer: trk.step_sequencer.clone(),
             clip_ids,
             automation_ids: auto_ids,
+            frozen: trk.frozen,
+            frozen_audio_path: trk.frozen_audio_path.clone(),
         };
         let tf_name = format!("{}.json", sanitize_id_filename(&trk.id));
         let tf_bytes = serde_json::to_vec_pretty(&tf).map_err(|e| LayoutError::Json {
@@ -316,6 +324,7 @@ pub fn write_split_project(project_dir: &Path, project: &ProjectState) -> Result
         transport: project.transport.clone(),
         track_order: project.tracks.iter().map(|t| t.id.clone()).collect(),
         track_groups: project.track_groups.clone(),
+        markers: project.markers.clone(),
         master_fx: project.master_fx.clone(),
         send_reverb_params: project.send_reverb_params.clone(),
         send_delay_params: project.send_delay_params.clone(),
@@ -523,6 +532,8 @@ pub fn load_split_project(
                                     clips,
                                     step_sequencer: tf.step_sequencer,
                                     automation,
+                                    frozen: tf.frozen,
+                                    frozen_audio_path: tf.frozen_audio_path,
                                 },
                             );
                         }
@@ -573,6 +584,7 @@ pub fn load_split_project(
         transport: manifest.transport,
         tracks: ordered_tracks,
         track_groups: manifest.track_groups,
+        markers: manifest.markers,
         master_fx: manifest.master_fx,
         send_reverb_params: manifest.send_reverb_params,
         send_delay_params: manifest.send_delay_params,

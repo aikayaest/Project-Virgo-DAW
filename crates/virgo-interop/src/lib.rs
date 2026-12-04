@@ -359,10 +359,12 @@ mod tests {
                 AutomationPoint {
                     beat: 0.0,
                     value: 0.4,
+                    curve: 0.0,
                 },
                 AutomationPoint {
                     beat: 8.0,
                     value: 0.9,
+                    curve: 0.0,
                 },
             ],
         });
@@ -374,10 +376,12 @@ mod tests {
                 AutomationPoint {
                     beat: 0.0,
                     value: 0.25,
+                    curve: 0.0,
                 },
                 AutomationPoint {
                     beat: 8.0,
                     value: 0.75,
+                    curve: 0.0,
                 },
             ],
         });

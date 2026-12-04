@@ -21,7 +21,10 @@ use virgo_dsp::{
     midi_note_to_drum_key, render_clip,
 };
 use virgo_engine::{AudioGraphProcessor, LiveMidiEvent, LiveParamUpdate, TransportSnapshot};
-use virgo_model::{AutomationLane, Clip, CompiledTempoMap, FXModule, ProjectState, Track};
+use virgo_model::{
+    AutomationLane, Clip, CompiledTempoMap, FXModule, ProjectState, Track,
+    evaluate_automation_curve,
+};
 
 use crate::daw_export::{compute_project_total_beats, safe_filename};
 use crate::decode::{compute_waveform_peaks, decode_audio_file, resample_stereo};
@@ -59,6 +62,9 @@ pub struct PluginBlockMidiEvent {
 pub trait PluginSlotProcessor: Send + Sync {
     /// Algorithmic processing latency in samples reported by the loaded plugin slot (for PDC).
     fn slot_latency_samples(&self, slot_id: &str) -> usize;
+
+    /// Optional block-rate parameter automation hook for `plugin:<slot_id>:<param_id>` lanes.
+    fn set_slot_param(&self, _slot_id: &str, _param_id: u32, _value: f64, _realtime: bool) {}
 
     /// Process one stereo block for `slot_id`. Returns `true` when `out_l`/`out_r` contain
     /// valid processed audio, or `false` to pass dry `in_l`/`in_r` through untouched.
@@ -275,6 +281,7 @@ impl AudioAssetCache {
 enum EventKind {
     NoteOn,
     NoteOff,
+    ControlChange,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -295,10 +302,37 @@ struct CompiledAudioClip {
 
 #[derive(Debug, Clone)]
 struct CompiledAutomation {
-    points: Vec<(u64, f32)>,
+    /// Sorted `(sample, value, curve_to_next)` breakpoints (`curve` in `[-1.0, 1.0]`).
+    points: Vec<(u64, f32, f32)>,
 }
 
 impl CompiledAutomation {
+    fn from_lane(lane: &AutomationLane, tempo_map: &CompiledTempoMap, sr: u32) -> Option<Self> {
+        if !lane.enabled || lane.points.is_empty() {
+            return None;
+        }
+        let sr_clamped = sr.max(8000);
+        let mut pts: Vec<(u64, f32, f32)> = lane
+            .points
+            .iter()
+            .filter(|p| p.beat.is_finite() && p.value.is_finite())
+            .map(|p| {
+                let s = tempo_map.beat_to_sample(p.beat.max(0.0), sr_clamped);
+                let c = if p.curve.is_finite() {
+                    p.curve.clamp(-1.0, 1.0) as f32
+                } else {
+                    0.0
+                };
+                (s, p.value as f32, c)
+            })
+            .collect();
+        if pts.is_empty() {
+            return None;
+        }
+        pts.sort_by_key(|p| p.0);
+        Some(Self { points: pts })
+    }
+
     fn from_lanes(
         lanes: &[AutomationLane],
         target: &str,
@@ -308,21 +342,7 @@ impl CompiledAutomation {
         let lane = lanes
             .iter()
             .find(|l| l.target == target && l.enabled && !l.points.is_empty())?;
-        let sr_clamped = sr.max(8000);
-        let mut pts: Vec<(u64, f32)> = lane
-            .points
-            .iter()
-            .filter(|p| p.beat.is_finite() && p.value.is_finite())
-            .map(|p| {
-                let s = tempo_map.beat_to_sample(p.beat.max(0.0), sr_clamped);
-                (s, p.value as f32)
-            })
-            .collect();
-        if pts.is_empty() {
-            return None;
-        }
-        pts.sort_by_key(|p| p.0);
-        Some(Self { points: pts })
+        Self::from_lane(lane, tempo_map, sr)
     }
 
     #[inline]
@@ -341,13 +361,14 @@ impl CompiledAutomation {
         let idx = pts.partition_point(|p| p.0 <= sample);
         let i0 = idx.saturating_sub(1);
         let i1 = idx.min(last_idx);
-        let (x0, y0) = pts[i0];
-        let (x1, y1) = pts[i1];
+        let (x0, y0, c0) = pts[i0];
+        let (x1, y1, _) = pts[i1];
         if x1 <= x0 {
             return y1;
         }
-        let t = (sample - x0) as f32 / (x1 - x0) as f32;
-        y0 + (y1 - y0) * t
+        let lin_t = (sample - x0) as f64 / (x1 - x0) as f64;
+        let curved_t = evaluate_automation_curve(lin_t, f64::from(c0)) as f32;
+        y0 + (y1 - y0) * curved_t
     }
 }
 
@@ -486,6 +507,12 @@ struct CompiledTrack {
     auto_reverb: Option<CompiledAutomation>,
     auto_delay: Option<CompiledAutomation>,
     auto_cutoff: Option<CompiledAutomation>,
+    /// Universal synth parameter automation lanes (`synth:<param>`).
+    auto_synth: Vec<(String, CompiledAutomation)>,
+    /// Universal insert FX parameter automation lanes (`fx:<fx_id>:<param>`).
+    auto_fx: Vec<(String, String, CompiledAutomation)>,
+    /// Universal external CLAP/VST3 plugin parameter automation lanes (`plugin:<slot_id>:<param_id>`, last_sent).
+    auto_plugin: Vec<(String, u32, CompiledAutomation, f64)>,
 }
 
 /// Optional offline stem collector passed into `GraphRenderer::process_block_at`.
@@ -684,6 +711,21 @@ fn collect_midi_events(
                 drum_key_idx: drum_idx,
             });
         }
+        // Schedule MIDI Control Change events (CC1 Mod Wheel, CC11 Expression, CC64 Sustain Pedal, etc.)
+        for cc in &clip.cc_events {
+            if !cc.beat.is_finite() || cc.beat < 0.0 || cc.beat > clip.duration_beats + 0.01 {
+                continue;
+            }
+            let abs_b = (clip.start_beat + cc.beat).max(0.0);
+            let cc_sample = tempo_map.beat_to_sample(abs_b, sr_clamped);
+            events.push(ScheduledEvent {
+                sample: cc_sample,
+                kind: EventKind::ControlChange,
+                pitch: i32::from(cc.cc.min(127)),
+                velocity: i32::from(cc.value.min(127)),
+                drum_key_idx: None,
+            });
+        }
     }
 
     // Expand step sequencer patterns across the arrangement when present
@@ -745,13 +787,16 @@ fn collect_midi_events(
         }
     }
 
-    // Stable deterministic ordering: sample time, NoteOff before NoteOn on identical sample
+    // Stable deterministic ordering: sample time, NoteOff (0) -> ControlChange (1) -> NoteOn (2)
     events.sort_by(|a, b| {
-        a.sample.cmp(&b.sample).then_with(|| {
-            let ka = matches!(a.kind, EventKind::NoteOn) as u8;
-            let kb = matches!(b.kind, EventKind::NoteOn) as u8;
-            ka.cmp(&kb)
-        })
+        let rank = |k: EventKind| -> u8 {
+            match k {
+                EventKind::NoteOff => 0,
+                EventKind::ControlChange => 1,
+                EventKind::NoteOn => 2,
+            }
+        };
+        a.sample.cmp(&b.sample).then_with(|| rank(a.kind).cmp(&rank(b.kind)))
     });
     events
 }
@@ -837,6 +882,45 @@ fn compile_track_audio_clips(
             }
         }
     }
+    // Apply automatic equal-power (cos/sin) crossfades wherever two audio clips overlap on the same track.
+    clips.sort_by_key(|c| c.start_sample);
+    if clips.len() > 1 {
+        for i in 0..clips.len() - 1 {
+            let ov_start = clips[i + 1].start_sample;
+            let ov_end = clips[i].end_sample.min(clips[i + 1].end_sample);
+            if ov_end <= ov_start {
+                continue;
+            }
+            let ov_len = (ov_end - ov_start) as usize;
+            if ov_len < 4 {
+                continue;
+            }
+            let prev_off = (ov_start - clips[i].start_sample) as usize;
+            let next_off = (ov_start - clips[i + 1].start_sample) as usize;
+
+            let mut prev_buf = (*clips[i].buffer).clone();
+            let mut next_buf = (*clips[i + 1].buffer).clone();
+            let prev_cap = prev_buf.left.len().min(prev_buf.right.len());
+            let next_cap = next_buf.left.len().min(next_buf.right.len());
+            let count = ov_len
+                .min(prev_cap.saturating_sub(prev_off))
+                .min(next_cap.saturating_sub(next_off));
+            if count >= 4 {
+                let denom = (count - 1).max(1) as f64;
+                for k in 0..count {
+                    let angle = (k as f64 / denom) * (PI * 0.5);
+                    let fade_out = angle.cos() as f32;
+                    let fade_in = angle.sin() as f32;
+                    prev_buf.left[prev_off + k] *= fade_out;
+                    prev_buf.right[prev_off + k] *= fade_out;
+                    next_buf.left[next_off + k] *= fade_in;
+                    next_buf.right[next_off + k] *= fade_in;
+                }
+                clips[i].buffer = Arc::new(prev_buf);
+                clips[i + 1].buffer = Arc::new(next_buf);
+            }
+        }
+    }
     clips
 }
 
@@ -911,156 +995,246 @@ impl GraphRenderer {
             let engine_kind = trk.instrument.engine.trim().to_ascii_lowercase();
             let trk_kind = trk.track_type.trim().to_ascii_lowercase();
 
-            // Always compile any `type == "audio"` clips on this track (supports hybrid MIDI+audio tracks).
-            let audio_clips = compile_track_audio_clips(
-                trk,
-                project_dir,
-                workspace_root,
-                &tempo_map,
-                sr,
-                asset_cache,
-            );
-
-            let (source, events) = if trk_kind == "audio" || engine_kind == "audio" {
-                (TrackSource::AudioOnly, Vec::new())
-            } else if engine_kind == "plugin" || trk_kind == "plugin" {
-                let evs = collect_midi_events(trk, &tempo_map, total_beats, sr, None);
-                (TrackSource::ExternalPlugin, evs)
-            } else if trk_kind == "drums" || engine_kind == "drums" {
-                let (kit_samples, key_to_idx) = if let Some(ac) = asset_cache {
-                    ac.get_or_load_drum_kit(&trk.instrument.drum_kit, workspace_root, sr)
-                } else {
-                    load_drum_kit(&trk.instrument.drum_kit, workspace_root, sr)
-                };
-                let evs = collect_midi_events(trk, &tempo_map, total_beats, sr, Some(&key_to_idx));
-                (
-                    TrackSource::Drums {
-                        player: SamplePlayer::new(sr),
-                        kit_samples,
-                        key_to_idx,
-                    },
-                    evs,
-                )
-            } else if engine_kind == "sampler" {
-                let sample = trk
-                    .instrument
-                    .sample_path
+            // Check 1-click non-destructive Track Freeze first: stream pre-rendered frozen WAV directly
+            // with zero synth/SF2/plugin/insert-FX CPU while keeping fader, pan, sends & automation live!
+            let frozen_buffer: Option<Arc<StereoSampleBuffer>> = if trk.frozen {
+                trk.frozen_audio_path
                     .as_deref()
                     .and_then(|p| resolve_asset_path(p, project_dir, workspace_root))
-                    .and_then(|p| {
+                    .and_then(|abs| {
                         if let Some(ac) = asset_cache {
-                            ac.get_or_decode(&p, sr).ok()
+                            ac.get_or_decode(&abs, sr).ok()
                         } else {
-                            decode_audio_file(&p).ok().map(|mut dec| {
+                            decode_audio_file(&abs).ok().map(|mut dec| {
                                 if dec.sample_rate != sr {
                                     dec = resample_stereo(&dec, sr);
                                 }
                                 Arc::new(StereoSampleBuffer::new(dec.left, dec.right, sr))
                             })
                         }
-                    });
-                let evs = collect_midi_events(trk, &tempo_map, total_beats, sr, None);
-                (
-                    TrackSource::ChromaticSampler {
-                        player: SamplePlayer::new(sr),
-                        sample,
-                        root_note: trk.instrument.sample_root_note,
-                    },
-                    evs,
-                )
-            } else if trk_kind == "sf2" || engine_kind == "sf2" {
-                let sf2_rel = trk
-                    .instrument
-                    .sf2_path
-                    .as_deref()
-                    .unwrap_or("assets/soundfonts/AetherStudio_GM_Starter.sf2");
-                let resolved_sf2 = resolve_asset_path(sf2_rel, project_dir, workspace_root)
-                    .or_else(|| {
-                        resolve_asset_path(
-                            "assets/soundfonts/AetherStudio_GM_Starter.sf2",
-                            project_dir,
-                            workspace_root,
+                    })
+            } else {
+                None
+            };
+
+            let (audio_clips, source, events, plugin_slots, plugin_latency_samples, fx, sidechain) =
+                if let Some(fbuf) = frozen_buffer {
+                    let flen = fbuf.left.len().min(fbuf.right.len()) as u64;
+                    let fclips = if flen > 0 {
+                        vec![CompiledAudioClip {
+                            start_sample: 0,
+                            end_sample: flen,
+                            buffer: fbuf,
+                        }]
+                    } else {
+                        Vec::new()
+                    };
+                    (
+                        fclips,
+                        TrackSource::AudioOnly,
+                        Vec::new(),
+                        Vec::new(),
+                        0_usize,
+                        FxChain::new(sr, bpm),
+                        SidechainSource::None,
+                    )
+                } else {
+                    // Always compile any `type == "audio"` clips on this track (supports hybrid MIDI+audio tracks).
+                    let audio_clips = compile_track_audio_clips(
+                        trk,
+                        project_dir,
+                        workspace_root,
+                        &tempo_map,
+                        sr,
+                        asset_cache,
+                    );
+
+                    let (source, events) = if trk_kind == "audio" || engine_kind == "audio" {
+                        (TrackSource::AudioOnly, Vec::new())
+                    } else if engine_kind == "plugin" || trk_kind == "plugin" {
+                        let evs = collect_midi_events(trk, &tempo_map, total_beats, sr, None);
+                        (TrackSource::ExternalPlugin, evs)
+                    } else if trk_kind == "drums" || engine_kind == "drums" {
+                        let (kit_samples, key_to_idx) = if let Some(ac) = asset_cache {
+                            ac.get_or_load_drum_kit(&trk.instrument.drum_kit, workspace_root, sr)
+                        } else {
+                            load_drum_kit(&trk.instrument.drum_kit, workspace_root, sr)
+                        };
+                        let evs = collect_midi_events(
+                            trk,
+                            &tempo_map,
+                            total_beats,
+                            sr,
+                            Some(&key_to_idx),
+                        );
+                        (
+                            TrackSource::Drums {
+                                player: SamplePlayer::new(sr),
+                                kit_samples,
+                                key_to_idx,
+                            },
+                            evs,
                         )
-                    });
-                let evs = collect_midi_events(trk, &tempo_map, total_beats, sr, None);
-                let loaded_sf2 = match resolved_sf2 {
-                    Some(ref sf_path) => match cache.get_or_load(sf_path) {
-                        Ok(sf_arc) => match Sf2Synth::new(sf_arc, sr) {
-                            Ok(mut synth) => {
-                                synth.select_bank_program(
-                                    trk.instrument.sf2_bank,
-                                    trk.instrument.sf2_program,
-                                );
-                                Some(synth)
-                            }
-                            Err(e) => {
+                    } else if engine_kind == "sampler" {
+                        let sample = trk
+                            .instrument
+                            .sample_path
+                            .as_deref()
+                            .and_then(|p| resolve_asset_path(p, project_dir, workspace_root))
+                            .and_then(|p| {
+                                if let Some(ac) = asset_cache {
+                                    ac.get_or_decode(&p, sr).ok()
+                                } else {
+                                    decode_audio_file(&p).ok().map(|mut dec| {
+                                        if dec.sample_rate != sr {
+                                            dec = resample_stereo(&dec, sr);
+                                        }
+                                        Arc::new(StereoSampleBuffer::new(dec.left, dec.right, sr))
+                                    })
+                                }
+                            });
+                        let evs = collect_midi_events(trk, &tempo_map, total_beats, sr, None);
+                        (
+                            TrackSource::ChromaticSampler {
+                                player: SamplePlayer::new(sr),
+                                sample,
+                                root_note: trk.instrument.sample_root_note,
+                            },
+                            evs,
+                        )
+                    } else if trk_kind == "sf2" || engine_kind == "sf2" {
+                        let sf2_rel = trk
+                            .instrument
+                            .sf2_path
+                            .as_deref()
+                            .unwrap_or("assets/soundfonts/AetherStudio_GM_Starter.sf2");
+                        let resolved_sf2 = resolve_asset_path(sf2_rel, project_dir, workspace_root)
+                            .or_else(|| {
+                                resolve_asset_path(
+                                    "assets/soundfonts/AetherStudio_GM_Starter.sf2",
+                                    project_dir,
+                                    workspace_root,
+                                )
+                            });
+                        let evs = collect_midi_events(trk, &tempo_map, total_beats, sr, None);
+                        let loaded_sf2 = match resolved_sf2 {
+                            Some(ref sf_path) => match cache.get_or_load(sf_path) {
+                                Ok(sf_arc) => match Sf2Synth::new(sf_arc, sr) {
+                                    Ok(mut synth) => {
+                                        synth.select_bank_program(
+                                            trk.instrument.sf2_bank,
+                                            trk.instrument.sf2_program,
+                                        );
+                                        Some(synth)
+                                    }
+                                    Err(e) => {
+                                        eprintln!(
+                                            "[virgo-media] SF2 synth init failed for '{}' ({}): {e}",
+                                            trk.name,
+                                            sf_path.display()
+                                        );
+                                        None
+                                    }
+                                },
+                                Err(e) => {
+                                    eprintln!(
+                                        "[virgo-media] SF2 load failed for '{}' ({}): {e}",
+                                        trk.name,
+                                        sf_path.display()
+                                    );
+                                    None
+                                }
+                            },
+                            None => {
                                 eprintln!(
-                                    "[virgo-media] SF2 synth init failed for '{}' ({}): {e}",
+                                    "[virgo-media] SF2 file not found for '{}': '{}' (workspace: '{}')",
                                     trk.name,
-                                    sf_path.display()
+                                    sf2_rel,
+                                    workspace_root.display()
                                 );
                                 None
                             }
-                        },
-                        Err(e) => {
-                            eprintln!(
-                                "[virgo-media] SF2 load failed for '{}' ({}): {e}",
-                                trk.name,
-                                sf_path.display()
-                            );
-                            None
+                        };
+                        if let Some(synth) = loaded_sf2 {
+                            (TrackSource::Sf2(Box::new(synth)), evs)
+                        } else {
+                            (
+                                TrackSource::PolySynth(Box::new(PolySynth::new(
+                                    trk.instrument.synth.clone(),
+                                    sr,
+                                ))),
+                                evs,
+                            )
                         }
-                    },
-                    None => {
-                        eprintln!(
-                            "[virgo-media] SF2 file not found for '{}': '{}' (workspace: '{}')",
-                            trk.name,
-                            sf2_rel,
-                            workspace_root.display()
-                        );
-                        None
-                    }
-                };
-                if let Some(synth) = loaded_sf2 {
-                    (TrackSource::Sf2(Box::new(synth)), evs)
-                } else {
+                    } else {
+                        let evs = collect_midi_events(trk, &tempo_map, total_beats, sr, None);
+                        (
+                            TrackSource::PolySynth(Box::new(PolySynth::new(
+                                trk.instrument.synth.clone(),
+                                sr,
+                            ))),
+                            evs,
+                        )
+                    };
+
+                    let plugin_slots: Vec<String> = trk
+                        .plugin_slots
+                        .iter()
+                        .filter(|s| s.enabled && !s.bypass && !s.id.trim().is_empty())
+                        .map(|s| s.id.clone())
+                        .collect();
+                    let plugin_latency_samples: usize = match plugin_host.as_ref() {
+                        Some(host) => plugin_slots
+                            .iter()
+                            .map(|sid| host.slot_latency_samples(sid))
+                            .sum(),
+                        None => 0,
+                    };
+
+                    let fx = FxChain::from_modules(&trk.fx, bpm, sr);
+                    let sidechain = detect_sidechain_source(trk, &id_to_idx);
                     (
-                        TrackSource::PolySynth(Box::new(PolySynth::new(
-                            trk.instrument.synth.clone(),
-                            sr,
-                        ))),
-                        evs,
+                        audio_clips,
+                        source,
+                        events,
+                        plugin_slots,
+                        plugin_latency_samples,
+                        fx,
+                        sidechain,
                     )
-                }
-            } else {
-                let evs = collect_midi_events(trk, &tempo_map, total_beats, sr, None);
-                (
-                    TrackSource::PolySynth(Box::new(PolySynth::new(
-                        trk.instrument.synth.clone(),
-                        sr,
-                    ))),
-                    evs,
-                )
-            };
+                };
 
-            let plugin_slots: Vec<String> = trk
-                .plugin_slots
-                .iter()
-                .filter(|s| s.enabled && !s.bypass && !s.id.trim().is_empty())
-                .map(|s| s.id.clone())
-                .collect();
-            let plugin_latency_samples: usize = match plugin_host.as_ref() {
-                Some(host) => plugin_slots
-                    .iter()
-                    .map(|sid| host.slot_latency_samples(sid))
-                    .sum(),
-                None => 0,
-            };
-
-            let fx = FxChain::from_modules(&trk.fx, bpm, sr);
             max_track_latency =
                 max_track_latency.max(fx.latency_samples().saturating_add(plugin_latency_samples));
-            let sidechain = detect_sidechain_source(trk, &id_to_idx);
+
+            // Compile universal Synth, FX, and Plugin parameter automation lanes
+            let mut auto_synth = Vec::new();
+            let mut auto_fx = Vec::new();
+            let mut auto_plugin = Vec::new();
+            for lane in &trk.automation {
+                if !lane.enabled || lane.points.is_empty() {
+                    continue;
+                }
+                if let Some(param) = lane.target.strip_prefix("synth:") {
+                    if param != "filter_cutoff"
+                        && let Some(comp) = CompiledAutomation::from_lane(lane, &tempo_map, sr)
+                    {
+                        auto_synth.push((param.to_string(), comp));
+                    }
+                } else if let Some(rest) = lane.target.strip_prefix("fx:") {
+                    if let Some((fx_id, param)) = rest.split_once(':')
+                        && let Some(comp) = CompiledAutomation::from_lane(lane, &tempo_map, sr)
+                    {
+                        auto_fx.push((fx_id.to_string(), param.to_string(), comp));
+                    }
+                } else if let Some(rest) = lane.target.strip_prefix("plugin:")
+                    && let Some((slot_id, pid_str)) = rest.split_once(':')
+                    && let Ok(pid) = pid_str.parse::<u32>()
+                    && let Some(comp) = CompiledAutomation::from_lane(lane, &tempo_map, sr)
+                {
+                    auto_plugin.push((slot_id.to_string(), pid, comp, f64::NAN));
+                }
+            }
             let vol_f32 = trk.volume.clamp(0.0, 2.0) as f32;
             let pan_f32 = trk.pan.clamp(-1.0, 1.0) as f32;
             let pan_rad = (f64::from(pan_f32) + 1.0) * 0.25 * PI;
@@ -1118,7 +1292,18 @@ impl GraphRenderer {
                     "filter_cutoff",
                     &tempo_map,
                     sr,
-                ),
+                )
+                .or_else(|| {
+                    CompiledAutomation::from_lanes(
+                        &trk.automation,
+                        "synth:filter_cutoff",
+                        &tempo_map,
+                        sr,
+                    )
+                }),
+                auto_synth,
+                auto_fx,
+                auto_plugin,
             });
         }
 
@@ -1248,10 +1433,19 @@ impl GraphRenderer {
             TrackSource::PolySynth(s) => match ev.kind {
                 EventKind::NoteOn => s.note_on(ev.pitch, ev.velocity),
                 EventKind::NoteOff => s.note_off(ev.pitch),
+                EventKind::ControlChange => {
+                    s.control_change(ev.pitch.clamp(0, 127) as u8, ev.velocity.clamp(0, 127) as u8)
+                }
             },
             TrackSource::Sf2(s) => match ev.kind {
                 EventKind::NoteOn => s.note_on(0, ev.pitch, ev.velocity),
                 EventKind::NoteOff => s.note_off(0, ev.pitch),
+                EventKind::ControlChange => s.process_midi_message(
+                    0,
+                    0xB0,
+                    ev.pitch.clamp(0, 127),
+                    ev.velocity.clamp(0, 127),
+                ),
             },
             TrackSource::Drums {
                 player,
@@ -1283,6 +1477,7 @@ impl GraphRenderer {
                     }
                 }
                 EventKind::NoteOff => player.note_off(ev.pitch),
+                EventKind::ControlChange => {}
             },
             TrackSource::ExternalPlugin | TrackSource::AudioOnly => {}
         }
@@ -1404,6 +1599,34 @@ impl GraphRenderer {
                 trk.live_plugin_midi.clear();
             }
 
+            // 0. Apply block-rate universal Synth, Insert FX, and External Plugin automation lanes
+            if playing {
+                let mid_sample = start_sample + (n as u64 / 2);
+                if !trk.auto_synth.is_empty()
+                    && let TrackSource::PolySynth(ref mut synth) = trk.source
+                {
+                    for (param, lane) in &trk.auto_synth {
+                        let v = f64::from(lane.eval_at(mid_sample).clamp(0.0, 1.0));
+                        synth.apply_automated_param(param, v);
+                    }
+                }
+                for (fx_id, param, lane) in &trk.auto_fx {
+                    let v = f64::from(lane.eval_at(mid_sample).clamp(0.0, 1.0));
+                    trk.fx.modulate_module_param_rt(fx_id, param, v);
+                }
+                if run_plugins
+                    && let Some(ref host) = self.plugin_host
+                {
+                    for (slot_id, pid, lane, last_sent) in &mut trk.auto_plugin {
+                        let v = f64::from(lane.eval_at(mid_sample).clamp(0.0, 1.0));
+                        if !last_sent.is_finite() || (*last_sent - v).abs() > 1e-4 {
+                            host.set_slot_param(slot_id, *pid, v, self.realtime_plugins);
+                            *last_sent = v;
+                        }
+                    }
+                }
+            }
+
             // 1. Render MIDI instrument (Synths / SF2 / Drums / Sampler) or gather MIDI for plugins
             if matches!(trk.source, TrackSource::ExternalPlugin) {
                 if playing {
@@ -1415,6 +1638,7 @@ impl GraphRenderer {
                             let status = match ev.kind {
                                 EventKind::NoteOn => 0x90,
                                 EventKind::NoteOff => 0x80,
+                                EventKind::ControlChange => 0xB0,
                             };
                             self.plg_midi.push(PluginBlockMidiEvent {
                                 sample_offset: ev.sample.saturating_sub(start_sample) as u32,
@@ -1439,6 +1663,7 @@ impl GraphRenderer {
                                 let status = match ev.kind {
                                     EventKind::NoteOn => 0x90,
                                     EventKind::NoteOff => 0x80,
+                                    EventKind::ControlChange => 0xB0,
                                 };
                                 self.plg_midi.push(PluginBlockMidiEvent {
                                     sample_offset: ev.sample.saturating_sub(start_sample) as u32,
@@ -2445,6 +2670,81 @@ pub fn bounce_midi_clip_to_wav(
     Ok((dur_beats, peaks))
 }
 
+/// Non-destructive 1-click Track Freeze: renders ONLY `track_id` (through its source, clips,
+/// isolated CLAP/VST3 plugins, and insert FX, unity gain, centered pan, dry of sends & master FX)
+/// to a 24-bit stereo WAV under `<project_dir>/assets/frozen/<track_id>.wav`, returning the
+/// project-relative path (`assets/frozen/<track_id>.wav`).
+#[allow(clippy::too_many_arguments)]
+pub fn render_single_track_freeze(
+    project: &ProjectState,
+    track_id: &str,
+    project_dir: &Path,
+    workspace_root: &Path,
+    sample_rate: u32,
+    sf2_cache: Option<&Sf2Cache>,
+    asset_cache: Option<&AudioAssetCache>,
+    plugin_host: Option<Arc<dyn PluginSlotProcessor>>,
+) -> Result<String, MediaError> {
+    let Some(orig_trk) = project.tracks.iter().find(|t| t.id == track_id) else {
+        return Err(MediaError::InvalidInput(format!(
+            "Track '{track_id}' not found for freeze"
+        )));
+    };
+    let mut iso = project.clone();
+    let mut iso_trk = orig_trk.clone();
+    iso_trk.frozen = false;
+    iso_trk.frozen_audio_path = None;
+    iso_trk.mute = false;
+    iso_trk.solo = false;
+    iso_trk.volume = 1.0;
+    iso_trk.pan = 0.0;
+    iso_trk.send_reverb = 0.0;
+    iso_trk.send_delay = 0.0;
+    // Strip mixer-stage automation (`volume`/`pan`/`reverb_send`/`delay_send`) so those stay live after freeze!
+    iso_trk.automation.retain(|l| {
+        !matches!(
+            l.target.as_str(),
+            "volume" | "pan" | "reverb_send" | "delay_send"
+        )
+    });
+    iso.tracks = vec![iso_trk];
+    iso.master_fx.clear();
+    iso.transport.master_volume = 1.0;
+
+    let total_beats = compute_project_total_beats(project);
+    let opts = OfflineRenderOptions {
+        start_beat: 0.0,
+        end_beat: Some(total_beats),
+        tail_seconds: 2.0,
+        target_lufs: None,
+        sample_rate: sample_rate.clamp(16_000, 192_000),
+        collect_stems: false,
+    };
+    let rendered = render_project_offline_with_plugins_cached(
+        &iso,
+        project_dir,
+        workspace_root,
+        &opts,
+        sf2_cache,
+        asset_cache,
+        plugin_host,
+    );
+
+    let frozen_dir = project_dir.join("assets").join("frozen");
+    fs::create_dir_all(&frozen_dir)?;
+    let slug = safe_filename(track_id);
+    let rel_path = format!("assets/frozen/{slug}.wav");
+    let dest_wav = project_dir.join(&rel_path);
+    write_wav(
+        &dest_wav,
+        &rendered.master_left,
+        &rendered.master_right,
+        rendered.sample_rate,
+        WavBitDepth::Pcm24,
+    )?;
+    Ok(rel_path)
+}
+
 trait FallbackFxExt {
     fn new_fallback_reverb(sr: u32) -> Self;
     fn new_fallback_delay(bpm: f64, sr: u32) -> Self;
@@ -2717,8 +3017,8 @@ mod tests {
                 target: "filter_cutoff".into(),
                 enabled: true,
                 points: vec![
-                    virgo_model::AutomationPoint { beat: 0.0, value: norm_val },
-                    virgo_model::AutomationPoint { beat: 1.0, value: norm_val },
+                    virgo_model::AutomationPoint { beat: 0.0, value: norm_val, curve: 0.0 },
+                    virgo_model::AutomationPoint { beat: 1.0, value: norm_val, curve: 0.0 },
                 ],
             });
             proj.tracks.push(trk);
@@ -3110,6 +3410,169 @@ mod tests {
         assert!(
             rms_after < rms_before * 0.65,
             "expected hot EQ cut to attenuate live ringing voice (before={rms_before:.4}, after={rms_after:.4})"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn curved_universal_automation_cc64_crossfade_and_track_freeze_work() -> TestResult {
+        let tmp = tempfile::tempdir()?;
+        let sr = 44_100_u32;
+
+        // 1. Curved automation (`fx:<id>:mix` + `volume` curve) & CC64 sustain pedal test
+        let mut proj = ProjectState::default();
+        proj.transport.bpm = 120.0;
+        let mut trk = Track {
+            id: "trk_synth_auto".into(),
+            volume: 1.0,
+            send_reverb: 0.0,
+            send_delay: 0.0,
+            ..Track::default()
+        };
+        trk.instrument.engine = "synth".into();
+        trk.fx.push(FXModule {
+            id: "fx_sat_auto".into(),
+            fx_type: "saturation".into(),
+            enabled: true,
+            params: Map::new(),
+        });
+        let mut clip = Clip {
+            id: "clip_cc".into(),
+            clip_type: "midi".into(),
+            start_beat: 0.0,
+            duration_beats: 4.0,
+            ..Clip::default()
+        };
+        // Short 0.25-beat note held by CC64 sustain pedal until beat 2.0!
+        clip.notes.push(virgo_model::MidiNote {
+            id: "n_sus".into(),
+            pitch: 60,
+            start_beat: 0.0,
+            duration_beat: 0.25,
+            velocity: 110,
+            lyric: None,
+        });
+        clip.cc_events.push(virgo_model::MidiCcEvent {
+            id: "cc_down".into(),
+            cc: 64,
+            beat: 0.0,
+            value: 127,
+        });
+        clip.cc_events.push(virgo_model::MidiCcEvent {
+            id: "cc_up".into(),
+            cc: 64,
+            beat: 2.0,
+            value: 0,
+        });
+        trk.clips.push(clip);
+        trk.automation.push(AutomationLane {
+            id: "auto_fx_drive".into(),
+            target: "fx:fx_sat_auto:drive".into(),
+            enabled: true,
+            points: vec![
+                virgo_model::AutomationPoint { beat: 0.0, value: 0.05, curve: 0.6 },
+                virgo_model::AutomationPoint { beat: 2.0, value: 0.95, curve: 0.0 },
+            ],
+        });
+        proj.tracks.push(trk);
+        proj.master_fx.clear();
+
+        let opts = OfflineRenderOptions {
+            start_beat: 0.0,
+            end_beat: Some(2.5),
+            tail_seconds: 0.2,
+            target_lufs: None,
+            sample_rate: sr,
+            collect_stems: false,
+        };
+        let live_res = render_project_offline(&proj, tmp.path(), tmp.path(), &opts, None);
+        // At beat 1.25 (0.625 s = 27562 samples), note was released at beat 0.25 (0.125 s)
+        // so it MUST still be audibly ringing thanks to CC64 sustain pedal!
+        let hold_slice = &live_res.master_left[26_000..30_000];
+        let hold_rms = (hold_slice.iter().map(|s| s * s).sum::<f32>() / hold_slice.len() as f32).sqrt();
+        assert!(hold_rms > 0.01, "expected CC64 sustain pedal to hold note past note_off, rms={hold_rms}");
+
+        // 2. 1-Click Track Freeze renders frozen WAV and streams identically with zero synthesis CPU!
+        let frozen_rel = render_single_track_freeze(
+            &proj,
+            "trk_synth_auto",
+            tmp.path(),
+            tmp.path(),
+            sr,
+            None,
+            None,
+            None,
+        )?;
+        assert!(tmp.path().join(&frozen_rel).is_file());
+        proj.tracks[0].frozen = true;
+        proj.tracks[0].frozen_audio_path = Some(frozen_rel);
+        let frozen_res = render_project_offline(&proj, tmp.path(), tmp.path(), &opts, None);
+        let f_slice = &frozen_res.master_left[26_000..30_000];
+        let f_rms = (f_slice.iter().map(|s| s * s).sum::<f32>() / f_slice.len() as f32).sqrt();
+        assert!(
+            (f_rms - hold_rms).abs() < 0.02,
+            "frozen playback RMS {f_rms} diverged from live RMS {hold_rms}"
+        );
+
+        // 3. Automatic equal-power audio clip overlap crossfade (no 2x amplitude spike at midpoint!)
+        let tone_frames = (sr / 2) as usize;
+        let dc_l = vec![0.5_f32; tone_frames];
+        let dc_r = vec![0.5_f32; tone_frames];
+        let wav_path = tmp.path().join("dc_half.wav");
+        write_wav(&wav_path, &dc_l, &dc_r, sr, WavBitDepth::Pcm24)?;
+
+        let mut xfade_proj = ProjectState::default();
+        xfade_proj.transport.bpm = 120.0;
+        xfade_proj.master_fx.clear();
+        let mut atrk = Track {
+            id: "trk_xf".into(),
+            track_type: "audio".into(),
+            volume: 1.0,
+            pan: 0.0,
+            send_reverb: 0.0,
+            send_delay: 0.0,
+            ..Track::default()
+        };
+        atrk.instrument.engine = "audio".into();
+        // Clip 1: beats 0..1 (0..0.5s), Clip 2: beats 0.5..1.5 (0.25..0.75s) -> overlap 0.25..0.5s
+        atrk.clips.push(Clip {
+            id: "c1".into(),
+            clip_type: "audio".into(),
+            start_beat: 0.0,
+            duration_beats: 1.0,
+            raw_audio_path: Some("dc_half.wav".into()),
+            use_processed: false,
+            ..Clip::default()
+        });
+        atrk.clips.push(Clip {
+            id: "c2".into(),
+            clip_type: "audio".into(),
+            start_beat: 0.5,
+            duration_beats: 1.0,
+            raw_audio_path: Some("dc_half.wav".into()),
+            use_processed: false,
+            ..Clip::default()
+        });
+        xfade_proj.tracks.push(atrk);
+        let xf_res = render_project_offline(
+            &xfade_proj,
+            tmp.path(),
+            tmp.path(),
+            &OfflineRenderOptions {
+                start_beat: 0.0,
+                end_beat: Some(1.5),
+                tail_seconds: 0.05,
+                target_lufs: None,
+                sample_rate: sr,
+                collect_stems: false,
+            },
+            None,
+        );
+        // At midpoint of overlap (~0.375 s = 16537 samples), equal-power sum of 0.5*cos(pi/4)+0.5*sin(pi/4) ≈ 0.707 < 0.95 (un-crossfaded sum would be 1.0)
+        let mid_sample = xf_res.master_left[16_537];
+        assert!(
+            mid_sample > 0.60 && mid_sample < 0.80,
+            "expected equal-power crossfade midpoint ~0.707, got {mid_sample}"
         );
         Ok(())
     }

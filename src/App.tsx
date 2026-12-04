@@ -77,6 +77,7 @@ export default function App() {
 
   const showAiProducer = useWorkspaceStore((s) => s.showAiProducer);
   const setShowAiProducer = useWorkspaceStore((s) => s.setShowAiProducer);
+  const aiSidebarDocked = useWorkspaceStore((s) => s.aiSidebarDocked);
   const showFirstSongMission = useWorkspaceStore((s) => s.showFirstSongMission);
   const setShowFirstSongMission = useWorkspaceStore((s) => s.setShowFirstSongMission);
   const showCompTempoModal = useWorkspaceStore((s) => s.showCompTempoModal);
@@ -132,13 +133,13 @@ export default function App() {
         return;
       }
 
-      // Pause all workspace shortcuts while ANY modal is open!
+      // Pause all workspace shortcuts while ANY blocking modal is open! (Docked AI sidebar stays non-blocking!)
       const anyModal =
         daw.showSettingsModal ||
         daw.showProjectModal ||
         daw.showAnalyzerModal ||
         daw.showGuideModal ||
-        ws.showAiProducer ||
+        (ws.showAiProducer && !ws.aiSidebarDocked) ||
         ws.showFirstSongMission ||
         ws.showCompTempoModal ||
         ws.showCommandPalette ||
@@ -594,6 +595,11 @@ export default function App() {
               </button>
             </div>
           )}
+
+          {/* Docked Non-Blocking AI Producer Sidebar (timeline stays 100% live & scrollable!) */}
+          {showAiProducer && aiSidebarDocked && (
+            <AiProducerPanel open docked onClose={() => setShowAiProducer(false)} />
+          )}
         </div>
       )}
 
@@ -611,7 +617,9 @@ export default function App() {
       <GuidebookModal />
       <SpotlightTour />
       <McpConsentToast />
-      <AiProducerPanel open={showAiProducer} onClose={() => setShowAiProducer(false)} />
+      {!aiSidebarDocked && (
+        <AiProducerPanel open={showAiProducer} docked={false} onClose={() => setShowAiProducer(false)} />
+      )}
       <FirstSongMissionModal open={showFirstSongMission} onClose={() => setShowFirstSongMission(false)} />
       <TakeCompingAndTempoPanel open={showCompTempoModal} onClose={() => setShowCompTempoModal(false)} />
 

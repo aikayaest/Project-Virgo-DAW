@@ -16,6 +16,7 @@ import {
   ScannedPluginInfo,
   virgoBridge,
 } from '../ipc/virgoBridge';
+import { useAutomateParamMenu } from './AutomateParamMenu';
 
 interface PluginRackPanelProps {
   trackId: string;
@@ -33,6 +34,7 @@ export const PluginRackPanel: React.FC<PluginRackPanelProps> = ({ trackId }) => 
   const [expandedSlotId, setExpandedSlotId] = useState<string | null>(null);
   const [slotParams, setSlotParams] = useState<Record<string, PluginParamInfo[]>>({});
   const [paramSearch, setParamSearch] = useState('');
+  const { openAutomateMenu, automateMenuPortal } = useAutomateParamMenu();
 
   const refresh = async () => {
     if (!virgoBridge.isDesktop()) return;
@@ -291,7 +293,18 @@ export const PluginRackPanel: React.FC<PluginRackPanelProps> = ({ trackId }) => 
                             p.name.toLowerCase().includes(paramSearch.trim().toLowerCase())
                         )
                         .map((p) => (
-                          <div key={p.id}>
+                          <div
+                            key={p.id}
+                            onContextMenu={(e) =>
+                              openAutomateMenu(e, {
+                                trackId: track.id,
+                                target: `plugin:${slot.id}:${p.id}`,
+                                label: `${slot.name} · ${p.name}`,
+                                seedValue: Math.max(0, Math.min(1, (p.value - p.min) / Math.max(1e-6, p.max - p.min))),
+                              })
+                            }
+                            title="Right-click to automate plugin parameter"
+                          >
                             <div className="flex justify-between text-[9.5px] text-slate-300">
                               <span className="truncate">{p.name}</span>
                               <span className="font-mono text-emerald-300">
@@ -317,6 +330,7 @@ export const PluginRackPanel: React.FC<PluginRackPanelProps> = ({ trackId }) => 
           })}
         </div>
       )}
+      {automateMenuPortal}
     </div>
   );
 };

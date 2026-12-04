@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Brain,
   ChevronLeft,
@@ -8,14 +8,19 @@ import {
   Mic,
   Music,
   Play,
+  Plug,
   Plus,
+  RefreshCw,
   Search,
+  ShieldAlert,
   Sparkles,
   Volume2,
 } from 'lucide-react';
 import { useDawStore } from '../store/useDawStore';
+import { usePlaybackStore } from '../store/usePlaybackStore';
 import { LeftRailTab, useWorkspaceStore } from '../store/useWorkspaceStore';
 import { audioEngine } from '../audio/AudioEngine';
+import { PluginHostStats, ScannedPluginInfo, virgoBridge } from '../ipc/virgoBridge';
 import { useI18n } from '../data/i18n';
 
 export const StudioBrowserRail: React.FC = () => {
@@ -36,12 +41,90 @@ export const StudioBrowserRail: React.FC = () => {
   const vaultItems = useDawStore((s) => s.vaultItems);
   const searchBrain = useDawStore((s) => s.searchBrain);
   const setShowBrainDrawer = useDawStore((s) => s.setShowBrainDrawer);
+  const notify = useDawStore((s) => s.notify);
+  const sampleRate = usePlaybackStore((s) => s.sampleRate);
 
   const { lang } = useI18n();
   const tr = lang === 'tr';
 
   const [query, setQuery] = useState('');
   const [vaultQuery, setVaultQuery] = useState('virgo-studio');
+  const [plugins, setPlugins] = useState<ScannedPluginInfo[]>([]);
+  const [pluginStats, setPluginStats] = useState<PluginHostStats | null>(null);
+  const [quarantinedCount, setQuarantinedCount] = useState(0);
+  const [scanningPlugins, setScanningPlugins] = useState(false);
+  const [loadingPluginId, setLoadingPluginId] = useState<string | null>(null);
+
+  const refreshPlugins = async (rescan = false) => {
+    if (!virgoBridge.isDesktop()) return;
+    setScanningPlugins(true);
+    try {
+      const res = rescan ? await virgoBridge.pluginsScan() : await virgoBridge.pluginsList();
+      setPlugins(res.plugins || []);
+      setPluginStats(res.stats || null);
+      setQuarantinedCount((res.quarantined || []).length);
+      if (rescan) {
+        notify(`Plugin scan complete: ${(res.plugins || []).length} CLAP/VST3 plugin(s) ready`, 'ui');
+      }
+    } catch (err: any) {
+      notify(`Plugin scan failed: ${err?.message || err}`, 'error');
+    } finally {
+      setScanningPlugins(false);
+    }
+  };
+
+  useEffect(() => {
+    if (leftRailOpen && leftRailTab === 'plugins' && plugins.length === 0 && virgoBridge.isDesktop()) {
+      void refreshPlugins(false);
+    }
+  }, [leftRailOpen, leftRailTab]);
+
+  const filteredPlugins = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return plugins.filter(
+      (p) =>
+        !q ||
+        p.name.toLowerCase().includes(q) ||
+        p.vendor.toLowerCase().includes(q) ||
+        p.format.toLowerCase().includes(q)
+    );
+  }, [plugins, query]);
+
+  const activeTrack = useMemo(
+    () => (projectTracks || []).find((t) => t.id === selectedTrackId) || (projectTracks || [])[0] || null,
+    [projectTracks, selectedTrackId]
+  );
+
+  const loadPluginOntoTrack = async (plugin: ScannedPluginInfo, createNewTrack = false) => {
+    if (!virgoBridge.isDesktop()) return;
+    setLoadingPluginId(plugin.id);
+    try {
+      let targetTrackId = activeTrack?.id || null;
+      if (createNewTrack || !targetTrackId) {
+        await addTrack(plugin.name, 'midi');
+        targetTrackId = useDawStore.getState().selectedTrackId;
+      }
+      if (!targetTrackId) return;
+      const res = await virgoBridge.pluginsLoadSlot({
+        track_id: targetTrackId,
+        format: plugin.format,
+        path: plugin.path,
+        plugin_id: plugin.id,
+        name: plugin.name,
+        vendor: plugin.vendor,
+      });
+      const pdcMs = sampleRate > 0 ? ((res.latency_samples / sampleRate) * 1000).toFixed(1) : '0.0';
+      notify(
+        `Loaded ${plugin.format.toUpperCase()} '${plugin.name}' (PDC: ${res.latency_samples} smp / ${pdcMs} ms)`,
+        'ui'
+      );
+      void refreshPlugins(false);
+    } catch (err: any) {
+      notify(`Could not load plugin '${plugin.name}': ${err?.message || err}`, 'error');
+    } finally {
+      setLoadingPluginId(null);
+    }
+  };
 
   const synthEntries = useMemo(() => {
     const entries = Object.entries(catalog?.synth_presets || {});
@@ -82,6 +165,11 @@ export const StudioBrowserRail: React.FC = () => {
       id: 'instruments',
       label: tr ? 'Enstrümanlar' : 'Instruments',
       icon: <Library className="w-4 h-4" />,
+    },
+    {
+      id: 'plugins',
+      label: tr ? 'CLAP / VST3 Eklentiler' : 'CLAP / VST3 Plugins',
+      icon: <Plug className="w-4 h-4" />,
     },
     {
       id: 'sfx',
@@ -181,7 +269,7 @@ export const StudioBrowserRail: React.FC = () => {
                   <ChevronLeft className="w-3.5 h-3.5" />
                 </button>
               </div>
-              {(leftRailTab === 'instruments' || leftRailTab === 'sfx') && (
+              {(leftRailTab === 'instruments' || leftRailTab === 'plugins' || leftRailTab === 'sfx') && (
                 <div className="relative">
                   <Search className="w-3.5 h-3.5 text-[var(--v-muted)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
@@ -192,6 +280,10 @@ export const StudioBrowserRail: React.FC = () => {
                         ? tr
                           ? 'SFX ara…'
                           : 'Search sound effects…'
+                        : leftRailTab === 'plugins'
+                        ? tr
+                          ? 'CLAP / VST3 eklenti ara…'
+                          : 'Search CLAP / VST3 plugins…'
                         : tr
                         ? 'Enstrüman / preset ara…'
                         : 'Search instruments & kits…'
@@ -299,6 +391,121 @@ export const StudioBrowserRail: React.FC = () => {
                     </div>
                   </div>
                 </>
+              )}
+
+              {leftRailTab === 'plugins' && (
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between gap-1.5">
+                    <button
+                      onClick={() => void refreshPlugins(true)}
+                      disabled={scanningPlugins}
+                      className="studio-btn-primary py-1 px-2.5 text-[11px] flex-1"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${scanningPlugins ? 'animate-spin' : ''}`} />
+                      <span>{scanningPlugins ? (tr ? 'Taranıyor…' : 'Scanning…') : tr ? 'CLAP / VST3 Tara' : 'Scan CLAP / VST3'}</span>
+                    </button>
+                  </div>
+
+                  {/* Active host health & quarantine telemetry */}
+                  <div className="px-2 py-1.5 rounded-md virgo-card flex items-center justify-between text-[10px] font-mono text-[var(--v-muted)]">
+                    <span>
+                      {plugins.length} found · {pluginStats?.loaded_slots ?? 0} loaded
+                    </span>
+                    {quarantinedCount > 0 ? (
+                      <span className="text-amber-400 inline-flex items-center gap-1" title="Crash-quarantined plugins (24h auto-isolation)">
+                        <ShieldAlert className="w-3 h-3" /> {quarantinedCount} quar.
+                      </span>
+                    ) : (
+                      <span className="text-[var(--v-primary-green)]">Isolated</span>
+                    )}
+                  </div>
+
+                  {/* Active Track Loaded Slots with PDC latency readout */}
+                  {activeTrack && (activeTrack.plugin_slots || []).length > 0 && (
+                    <div className="space-y-1">
+                      <div className="text-[9.5px] font-mono uppercase tracking-wider text-[var(--v-primary-yellow)] px-0.5">
+                        On '{activeTrack.name}' ({(activeTrack.plugin_slots || []).length})
+                      </div>
+                      {(activeTrack.plugin_slots || []).map((slot) => (
+                        <div
+                          key={slot.id}
+                          className="px-2 py-1.5 rounded-md virgo-card border-emerald-500/35 flex items-center justify-between gap-1.5"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-[11px] font-semibold text-[var(--v-text)] truncate">{slot.name}</div>
+                            <div className="text-[9px] font-mono text-[var(--v-muted)]">
+                              {slot.format.toUpperCase()} · {slot.enabled && !slot.bypass ? 'Active' : 'Bypassed'}
+                            </div>
+                          </div>
+                          <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400 shrink-0">
+                            PDC
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Discovered Plugins Catalog */}
+                  {filteredPlugins.length === 0 ? (
+                    <div className="text-center py-6 text-[11px] text-[var(--v-muted)] space-y-1.5">
+                      <Plug className="w-5 h-5 mx-auto opacity-50" />
+                      <p>
+                        {tr
+                          ? 'Henüz CLAP / VST3 eklenti taranmadı. Yukarıdan "Tara"ya tıkla.'
+                          : 'No CLAP / VST3 plugins found yet. Click Scan to discover system plugins.'}
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="space-y-1">
+                      {filteredPlugins.map((plg) => {
+                        const isLoading = loadingPluginId === plg.id;
+                        return (
+                          <div
+                            key={`${plg.format}:${plg.id}`}
+                            className="p-2 rounded-md virgo-card hover:border-[var(--v-primary-green)]/55 space-y-1.5 transition-colors"
+                          >
+                            <div className="flex items-start justify-between gap-1.5">
+                              <div className="min-w-0">
+                                <div className="text-[11px] font-semibold text-[var(--v-text)] truncate">
+                                  {plg.name}
+                                </div>
+                                <div className="text-[9.5px] text-[var(--v-muted)] truncate">
+                                  {plg.vendor || 'External'} {plg.is_instrument ? '· Instrument' : '· FX'}
+                                </div>
+                              </div>
+                              <span className="text-[9px] font-mono uppercase px-1.5 py-0.5 rounded bg-[var(--v-surface)] border border-[var(--v-border)] text-[var(--v-primary-yellow)] shrink-0">
+                                {plg.format}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-1">
+                              <button
+                                onClick={() => void loadPluginOntoTrack(plg, false)}
+                                disabled={isLoading}
+                                className="studio-btn py-0.5 px-2 text-[10px] flex-1"
+                                title={
+                                  activeTrack
+                                    ? `Insert '${plg.name}' onto '${activeTrack.name}'`
+                                    : `Load '${plg.name}'`
+                                }
+                              >
+                                <Plus className="w-3 h-3 text-[var(--v-primary-green)]" />
+                                {isLoading ? 'Loading…' : activeTrack ? 'Add to Track' : 'Load'}
+                              </button>
+                              <button
+                                onClick={() => void loadPluginOntoTrack(plg, true)}
+                                disabled={isLoading}
+                                className="studio-btn py-0.5 px-2 text-[10px]"
+                                title={`Create a new track with '${plg.name}'`}
+                              >
+                                New Track
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
               )}
 
               {leftRailTab === 'sfx' && (

@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  Activity,
   ArrowRightToLine,
   AudioLines,
   ChevronDown,
@@ -8,21 +9,23 @@ import {
   Copy,
   Disc3,
   Edit3,
+  Flag,
   FolderPlus,
   Gauge,
   GripVertical,
+  Layers,
   Link2,
   Maximize2,
   Mic,
   MousePointer2,
   Music,
   Paintbrush,
-  PanelRight,
   Plus,
   RotateCcw,
   Scissors,
   Sliders,
   SlidersHorizontal,
+  Snowflake,
   Sparkles,
   Trash2,
   Unlink,
@@ -38,9 +41,156 @@ import {
 import { useShallow } from 'zustand/react/shallow';
 import { useDawStore } from '../store/useDawStore';
 import { usePlaybackStore } from '../store/usePlaybackStore';
-import { Clip, Track } from '../types/daw';
+import { useWorkspaceStore } from '../store/useWorkspaceStore';
+import { virgoBridge } from '../ipc/virgoBridge';
+import { AutomationPoint, Clip, TempoChange, Track } from '../types/daw';
 import { useI18n } from '../data/i18n';
 import { PortalPopover } from './PortalPopover';
+import { evaluateAutomationCurve, useAutomateParamMenu } from './AutomateParamMenu';
+
+const MARKER_PRESETS: Array<{ name: string; color: string }> = [
+  { name: 'Intro', color: '#38bdf8' },
+  { name: 'Verse', color: '#4ade80' },
+  { name: 'Pre-Chorus', color: '#a855f7' },
+  { name: 'Chorus', color: '#facc15' },
+  { name: 'Bridge', color: '#f472b6' },
+  { name: 'Drop', color: '#fb923c' },
+  { name: 'Outro', color: '#94a3b8' },
+];
+
+const FX_AUTO_PARAMS: Record<string, Array<[string, string]>> = {
+  eq: [
+    ['hpf_freq', 'HPF Hz'],
+    ['low_gain_db', 'Low dB'],
+    ['low_mid_gain_db', 'Low-Mid dB'],
+    ['high_mid_gain_db', 'High-Mid dB'],
+    ['high_gain_db', 'Air dB'],
+  ],
+  compressor: [
+    ['threshold_db', 'Threshold'],
+    ['ratio', 'Ratio'],
+    ['makeup_db', 'Makeup'],
+  ],
+  saturation: [
+    ['drive', 'Drive'],
+    ['tone', 'Tone'],
+    ['mix', 'Mix'],
+  ],
+  chorus: [
+    ['rate_hz', 'Rate'],
+    ['depth_ms', 'Depth'],
+    ['stereo_width', 'Width'],
+    ['mix', 'Mix'],
+  ],
+  delay: [
+    ['feedback', 'Feedback'],
+    ['filter_hz', 'Tone'],
+    ['mix', 'Mix'],
+  ],
+  reverb: [
+    ['decay_s', 'Decay'],
+    ['damping', 'Damping'],
+    ['mix', 'Mix'],
+  ],
+  limiter: [
+    ['threshold_db', 'Threshold'],
+    ['ceiling_db', 'Ceiling'],
+  ],
+};
+
+function buildAutomationGroups(track: Track, activeTarget: string) {
+  const mixer: Array<{ value: string; label: string }> = [
+    { value: 'volume', label: 'Volume' },
+    { value: 'pan', label: 'Pan' },
+    { value: 'filter_cutoff', label: 'Filter Cutoff' },
+    { value: 'reverb_send', label: 'Reverb Send' },
+    { value: 'delay_send', label: 'Delay Send' },
+  ];
+
+  const synth: Array<{ value: string; label: string }> =
+    track.instrument.engine === 'synth'
+      ? [
+          { value: 'synth:filter_resonance', label: 'Synth · Resonance' },
+          { value: 'synth:lfo_depth', label: 'Synth · LFO Depth' },
+          { value: 'synth:lfo_rate', label: 'Synth · LFO Rate' },
+          { value: 'synth:osc2_mix', label: 'Synth · Osc2 Mix' },
+          { value: 'synth:fm_index', label: 'Synth · FM Index' },
+          { value: 'synth:wavetable_pos', label: 'Synth · WT Morph' },
+          { value: 'synth:attack', label: 'Synth · Attack' },
+          { value: 'synth:release', label: 'Synth · Release' },
+          { value: 'synth:gain', label: 'Synth · Gain' },
+        ]
+      : [];
+
+  const fx: Array<{ value: string; label: string }> = [];
+  for (const mod of track.fx || []) {
+    const params = FX_AUTO_PARAMS[mod.type] || [['mix', 'Mix']];
+    for (const [pk, pl] of params) {
+      fx.push({ value: `fx:${mod.id}:${pk}`, label: `${mod.type.toUpperCase()} · ${pl}` });
+    }
+  }
+
+  const plugins: Array<{ value: string; label: string }> = [];
+  const slots: Array<{ id: string; name: string }> = (track as any).plugin_slots || [];
+  for (const sl of slots) {
+    plugins.push({ value: `plugin:${sl.id}:0`, label: `${sl.name} · Param 0` });
+  }
+
+  // Ensure any existing automation lane targets or the active target are always selectable
+  const seen = new Set([...mixer, ...synth, ...fx, ...plugins].map((o) => o.value));
+  const extra: Array<{ value: string; label: string }> = [];
+  for (const lane of track.automation || []) {
+    if (!seen.has(lane.target)) {
+      seen.add(lane.target);
+      extra.push({ value: lane.target, label: lane.target });
+    }
+  }
+  if (activeTarget && !seen.has(activeTarget)) {
+    extra.push({ value: activeTarget, label: activeTarget });
+  }
+
+  return { mixer, synth, fx, plugins, extra };
+}
+
+function buildCurvedAutomationPath(
+  points: AutomationPoint[],
+  pxPerBeat: number,
+  timelineWidth: number,
+  laneH = 56
+): { lineD: string; areaD: string } {
+  if (!points.length) return { lineD: '', areaD: '' };
+  const sorted = [...points].sort((a, b) => a.beat - b.beat);
+  const topPad = 5;
+  const usableH = laneH - 10;
+  const toY = (v: number) => topPad + (1 - Math.max(0, Math.min(1, v))) * usableH;
+
+  const firstX = sorted[0].beat * pxPerBeat;
+  const firstY = toY(sorted[0].value);
+  let lineD = `M 0 ${firstY.toFixed(1)} L ${firstX.toFixed(1)} ${firstY.toFixed(1)}`;
+  for (let i = 0; i < sorted.length - 1; i++) {
+    const p0 = sorted[i];
+    const p1 = sorted[i + 1];
+    const x0 = p0.beat * pxPerBeat;
+    const x1 = p1.beat * pxPerBeat;
+    const curve = p0.curve ?? 0;
+    if (Math.abs(curve) < 1e-3) {
+      lineD += ` L ${x1.toFixed(1)} ${toY(p1.value).toFixed(1)}`;
+    } else {
+      const steps = 14;
+      for (let s = 1; s <= steps; s++) {
+        const t = s / steps;
+        const shaped = evaluateAutomationCurve(t, curve);
+        const sx = x0 + (x1 - x0) * t;
+        const sy = toY(p0.value + (p1.value - p0.value) * shaped);
+        lineD += ` L ${sx.toFixed(1)} ${sy.toFixed(1)}`;
+      }
+    }
+  }
+  const lastY = toY(sorted[sorted.length - 1].value);
+  lineD += ` L ${timelineWidth.toFixed(1)} ${lastY.toFixed(1)}`;
+  const areaD = `${lineD} L ${timelineWidth.toFixed(1)} ${laneH} L 0 ${laneH} Z`;
+  return { lineD, areaD };
+}
 
 function formatTimecode(beat: number, bpm: number): string {
   const sec = Math.max(0, beat * (60 / Math.max(20, bpm)));
@@ -196,6 +346,12 @@ export const ArrangementView: React.FC = () => {
     splitSelectedClipAtPlayhead,
     duplicateSelectedClip: duplicateSelectedClipAction,
     deleteSelectedClip: deleteSelectedClipAction,
+    addMarker,
+    deleteMarker,
+    runTimeRangeOp,
+    toggleTrackFreeze,
+    setTempoMap,
+    notify,
   } = useDawStore(
     useShallow((s) => ({
       project: s.project,
@@ -226,10 +382,18 @@ export const ArrangementView: React.FC = () => {
       splitSelectedClipAtPlayhead: s.splitSelectedClipAtPlayhead,
       duplicateSelectedClip: s.duplicateSelectedClip,
       deleteSelectedClip: s.deleteSelectedClip,
+      addMarker: s.addMarker,
+      deleteMarker: s.deleteMarker,
+      runTimeRangeOp: s.runTimeRangeOp,
+      toggleTrackFreeze: s.toggleTrackFreeze,
+      setTempoMap: s.setTempoMap,
+      notify: s.notify,
     }))
   );
   const currentBeat = usePlaybackStore((s) => s.currentBeat);
   const meters = usePlaybackStore((s) => s.meters);
+  const automationFocus = useWorkspaceStore((s) => s.automationFocus);
+  const { openAutomateMenu, automateMenuPortal } = useAutomateParamMenu();
   const { lang } = useI18n();
   const tr = lang === 'tr';
 
@@ -287,11 +451,49 @@ export const ArrangementView: React.FC = () => {
     }
   });
   const [expandedAutoTrackId, setExpandedAutoTrackId] = useState<string | null>(null);
-  const [autoTarget, setAutoTarget] = useState<'volume' | 'pan' | 'filter_cutoff' | 'reverb_send' | 'delay_send'>('volume');
+  const [autoTarget, setAutoTarget] = useState<string>('volume');
+  const [expandedTakesTrackId, setExpandedTakesTrackId] = useState<string | null>(null);
+  const [selectedClipIds, setSelectedClipIds] = useState<string[]>([]);
+  const [clipMarquee, setClipMarquee] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
+  const [showTempoLane, setShowTempoLane] = useState(false);
+  const [showMarkerMenu, setShowMarkerMenu] = useState(false);
+  const [markerDraftName, setMarkerDraftName] = useState('Chorus');
+  const [markerDraftColor, setMarkerDraftColor] = useState('#facc15');
+  const [showRangeMenu, setShowRangeMenu] = useState(false);
   const [dragTrackId, setDragTrackId] = useState<string | null>(null);
   const [dropTargetTrackId, setDropTargetTrackId] = useState<string | null>(null);
   const [showAddTrackMenu, setShowAddTrackMenu] = useState(false);
   const addTrackBtnRef = useRef<HTMLButtonElement>(null);
+  const markerBtnRef = useRef<HTMLButtonElement>(null);
+  const rangeBtnRef = useRef<HTMLButtonElement>(null);
+  const lanesContainerRef = useRef<HTMLDivElement | null>(null);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+
+  // Sync right-click "Automate Parameter" requests from Mixer / Synth / Plugin Rack
+  useEffect(() => {
+    if (!automationFocus) return;
+    setExpandedAutoTrackId(automationFocus.trackId);
+    setAutoTarget(automationFocus.target);
+    selectTrack(automationFocus.trackId);
+    const curProj = useDawStore.getState().project;
+    if (!curProj) return;
+    const trk = curProj.tracks.find((t) => t.id === automationFocus.trackId);
+    if (!trk) return;
+    if (!trk.automation.some((l) => l.target === automationFocus.target)) {
+      const next = structuredClone(curProj);
+      const nt = next.tracks.find((t) => t.id === automationFocus.trackId);
+      if (nt) {
+        const seedVal = Number(Math.max(0, Math.min(1, automationFocus.seedValue ?? 0.5)).toFixed(3));
+        nt.automation.push({
+          id: `auto_${Math.random().toString(16).slice(2, 8)}`,
+          target: automationFocus.target,
+          enabled: true,
+          points: [{ beat: 0, value: seedVal, curve: 0 }],
+        });
+        void commitProject(next, `Created ${automationFocus.target} automation lane on '${nt.name}'`, true);
+      }
+    }
+  }, [automationFocus]);
 
   const reorderTracks = (fromIdx: number, toIdx: number) => {
     if (!project || fromIdx === toIdx || fromIdx < 0 || toIdx < 0 || fromIdx >= project.tracks.length || toIdx >= project.tracks.length) return;
@@ -550,8 +752,38 @@ export const ArrangementView: React.FC = () => {
   ) => {
     if (e.button !== 0) return;
     e.stopPropagation();
+    rootRef.current?.focus();
     setCtxMenu(null);
+
+    // Shift+Click / Ctrl+Click toggles multi-clip selection
+    if (mode === 'move' && (e.shiftKey || e.ctrlKey || e.metaKey)) {
+      selectTrack(track.id, clip.id);
+      setSelectedClipIds((prev) => {
+        const base = prev.length > 0 ? prev : selectedClipId ? [selectedClipId] : [];
+        return base.includes(clip.id) ? base.filter((id) => id !== clip.id) : [...base, clip.id];
+      });
+      return;
+    }
+
     selectTrack(track.id, clip.id);
+    const activeGroup =
+      mode === 'move' && selectedClipIds.includes(clip.id) && selectedClipIds.length > 1
+        ? [...selectedClipIds]
+        : [clip.id];
+    if (mode === 'move' && !selectedClipIds.includes(clip.id)) {
+      setSelectedClipIds([clip.id]);
+    }
+
+    const groupOrigStarts = new Map<string, number>();
+    if (mode === 'move' && activeGroup.length > 1) {
+      const groupSet = new Set(activeGroup);
+      for (const t of project.tracks) {
+        for (const c of t.clips) {
+          if (groupSet.has(c.id)) groupOrigStarts.set(c.id, c.start_beat);
+        }
+      }
+    }
+
     const origOffset = clip.offset_beats || 0;
     const origNotes = clip.type === 'midi' ? structuredClone(clip.notes) : [];
     dragRef.current = {
@@ -577,7 +809,25 @@ export const ArrangementView: React.FC = () => {
       if (!cl) return;
 
       if (dragRef.current.mode === 'move') {
-        cl.start_beat = snapBeat(dragRef.current.origStart + dxBeats);
+        if (groupOrigStarts.size > 1) {
+          const snappedAnchor = snapBeat(dragRef.current.origStart + dxBeats);
+          let delta = snappedAnchor - dragRef.current.origStart;
+          let minOrig = Infinity;
+          groupOrigStarts.forEach((s) => {
+            if (s < minOrig) minOrig = s;
+          });
+          if (minOrig + delta < 0) delta = -minOrig;
+          for (const t of next.tracks) {
+            for (const c of t.clips) {
+              const os = groupOrigStarts.get(c.id);
+              if (os !== undefined) {
+                c.start_beat = Math.max(0, Number((os + delta).toFixed(4)));
+              }
+            }
+          }
+        } else {
+          cl.start_beat = snapBeat(dragRef.current.origStart + dxBeats);
+        }
       } else if (dragRef.current.mode === 'trim-right') {
         cl.duration_beats = Math.max(0.5, snapBeat(dragRef.current.origDur + dxBeats));
       } else if (dragRef.current.mode === 'fade-in') {
@@ -688,11 +938,150 @@ export const ArrangementView: React.FC = () => {
   };
 
   const duplicateSelectedClip = () => {
+    if (selectedClipIds.length > 1) {
+      const selSet = new Set(selectedClipIds);
+      const next = structuredClone(project);
+      let minStart = Infinity;
+      let maxEnd = 0;
+      const targets: Array<{ trackIdx: number; clip: Clip }> = [];
+      next.tracks.forEach((t, ti) => {
+        t.clips.forEach((c) => {
+          if (selSet.has(c.id)) {
+            targets.push({ trackIdx: ti, clip: c });
+            if (c.start_beat < minStart) minStart = c.start_beat;
+            if (c.start_beat + c.duration_beats > maxEnd) maxEnd = c.start_beat + c.duration_beats;
+          }
+        });
+      });
+      if (targets.length === 0) return;
+      const span = Math.max(beatsPerBar, maxEnd - minStart);
+      const newIds: string[] = [];
+      for (const { trackIdx, clip } of targets) {
+        const clone = structuredClone(clip);
+        clone.id = `clip_${Math.random().toString(16).slice(2, 10)}`;
+        clone.start_beat = Number((clip.start_beat + span).toFixed(4));
+        clone.notes = clone.notes.map((n) => ({
+          ...n,
+          id: `note_${Math.random().toString(16).slice(2, 10)}`,
+        }));
+        next.tracks[trackIdx].clips.push(clone);
+        newIds.push(clone.id);
+      }
+      setSelectedClipIds(newIds);
+      void commitProject(next, `Duplicated ${newIds.length} selected clips`, true);
+      return;
+    }
     void duplicateSelectedClipAction();
   };
 
   const deleteSelectedClip = () => {
+    if (selectedClipIds.length > 1) {
+      const selSet = new Set(selectedClipIds);
+      const next = structuredClone(project);
+      let removed = 0;
+      for (const t of next.tracks) {
+        const before = t.clips.length;
+        t.clips = t.clips.filter((c) => !selSet.has(c.id));
+        removed += before - t.clips.length;
+      }
+      setSelectedClipIds([]);
+      if (removed > 0) {
+        void commitProject(next, `Deleted ${removed} selected clips`, true);
+      }
+      return;
+    }
     void deleteSelectedClipAction();
+  };
+
+  const handleRootKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const tag = (e.target as HTMLElement)?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    const isMod = e.ctrlKey || e.metaKey;
+    if (isMod && e.shiftKey && e.key.toLowerCase() === 'd') {
+      e.preventDefault();
+      e.stopPropagation();
+      void runTimeRangeOp('duplicate_range', project.transport.loop_start_beat, project.transport.loop_end_beat);
+      return;
+    }
+    if (selectedClipIds.length > 1) {
+      if (isMod && e.key.toLowerCase() === 'd') {
+        e.preventDefault();
+        e.stopPropagation();
+        duplicateSelectedClip();
+        return;
+      }
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        e.preventDefault();
+        e.stopPropagation();
+        deleteSelectedClip();
+        return;
+      }
+    }
+    if (e.key === 'Escape' && selectedClipIds.length > 1) {
+      setSelectedClipIds(selectedClipId ? [selectedClipId] : []);
+    }
+  };
+
+  const startClipMarqueeOrSeek = (e: React.MouseEvent<HTMLDivElement>) => {
+    rootRef.current?.focus();
+    const lanesEl = lanesContainerRef.current;
+    if (!lanesEl) return;
+    const rect = lanesEl.getBoundingClientRect();
+    const startX = e.clientX - rect.left;
+    const startY = e.clientY - rect.top;
+    const additive = e.shiftKey || e.ctrlKey || e.metaKey;
+    const baseSel = additive ? new Set(selectedClipIds) : new Set<string>();
+    let draggingMarquee = false;
+
+    // Precompute vertical offset of each visible track inside lanesEl
+    const trackTops = new Map<string, { top: number; bottom: number }>();
+    let cursorY = 0;
+    for (const trk of visibleTracks) {
+      trackTops.set(trk.id, { top: cursorY, bottom: cursorY + laneHeight });
+      cursorY += laneHeight + 1;
+      if (expandedTakesTrackId === trk.id) {
+        const compClip = trk.clips.find((c) => (c.takes?.length || 0) > 0);
+        if (compClip) cursorY += 28 + (compClip.takes?.length || 0) * 34;
+      }
+      if (expandedAutoTrackId === trk.id) {
+        cursorY += 64;
+      }
+    }
+
+    const onMove = (me: MouseEvent) => {
+      const curX = Math.max(0, Math.min(timelineWidth, me.clientX - rect.left));
+      const curY = Math.max(0, Math.min(rect.height, me.clientY - rect.top));
+      if (!draggingMarquee && Math.hypot(curX - startX, curY - startY) < 5) return;
+      draggingMarquee = true;
+      setClipMarquee({ x1: startX, y1: startY, x2: curX, y2: curY });
+      const minX = Math.min(startX, curX);
+      const maxX = Math.max(startX, curX);
+      const minY = Math.min(startY, curY);
+      const maxY = Math.max(startY, curY);
+      const hit = new Set<string>(baseSel);
+      for (const trk of visibleTracks) {
+        const span = trackTops.get(trk.id);
+        if (!span || span.bottom < minY || span.top > maxY) continue;
+        for (const cl of trk.clips) {
+          const cx1 = cl.start_beat * pxPerBeat;
+          const cx2 = cx1 + Math.max(28, cl.duration_beats * pxPerBeat);
+          if (cx2 >= minX && cx1 <= maxX) hit.add(cl.id);
+        }
+      }
+      setSelectedClipIds(Array.from(hit));
+    };
+
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      setClipMarquee(null);
+      if (!draggingMarquee) {
+        if (!additive) setSelectedClipIds([]);
+        seek(snapBeat(startX / pxPerBeat));
+      }
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
   };
 
   const addEmptyMidiClip = (track: Track, beat: number) => {
@@ -869,9 +1258,10 @@ export const ArrangementView: React.FC = () => {
   };
 
   const addAutomationPoint = (track: Track, e: React.MouseEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
     const rect = e.currentTarget.getBoundingClientRect();
     const beat = snapBeat((e.clientX - rect.left) / pxPerBeat);
-    const val = Math.max(0, Math.min(1, 1 - (e.clientY - rect.top) / rect.height));
+    const val = Math.max(0, Math.min(1, 1 - (e.clientY - rect.top - 5) / Math.max(10, rect.height - 10)));
     const next = structuredClone(project);
     const trk = next.tracks.find((t) => t.id === track.id);
     if (!trk) return;
@@ -880,10 +1270,179 @@ export const ArrangementView: React.FC = () => {
       lane = { id: `auto_${Math.random().toString(16).slice(2, 8)}`, target: autoTarget, enabled: true, points: [] };
       trk.automation.push(lane);
     }
-    lane.points = [...lane.points.filter((p) => Math.abs(p.beat - beat) > 0.15), { beat, value: Number(val.toFixed(3)) }].sort(
-      (a, b) => a.beat - b.beat
-    );
+    lane.points = [
+      ...lane.points.filter((p) => Math.abs(p.beat - beat) > 0.15),
+      { beat, value: Number(val.toFixed(3)), curve: 0 },
+    ].sort((a, b) => a.beat - b.beat);
     commitProject(next, `Updated ${autoTarget} automation on '${track.name}'`);
+  };
+
+  const handleAutoPointDrag = (
+    e: React.MouseEvent,
+    track: Track,
+    ptIndex: number,
+    laneEl: HTMLDivElement | null
+  ) => {
+    e.stopPropagation();
+    if (e.button === 2) {
+      e.preventDefault();
+      const next = structuredClone(project);
+      const trk = next.tracks.find((t) => t.id === track.id);
+      const lane = trk?.automation.find((l) => l.target === autoTarget);
+      if (lane) {
+        lane.points.splice(ptIndex, 1);
+        commitProject(next, `Deleted automation point on '${track.name}'`);
+      }
+      return;
+    }
+    if (e.button !== 0 || !laneEl) return;
+    const rect = laneEl.getBoundingClientRect();
+    let moved = false;
+    const onMove = (me: MouseEvent) => {
+      moved = true;
+      const beat = snapBeat(Math.max(0, (me.clientX - rect.left) / pxPerBeat));
+      const val = Math.max(0, Math.min(1, 1 - (me.clientY - rect.top - 5) / Math.max(10, rect.height - 10)));
+      const latest = useDawStore.getState().project;
+      if (!latest) return;
+      const next = structuredClone(latest);
+      const trk = next.tracks.find((t) => t.id === track.id);
+      const lane = trk?.automation.find((l) => l.target === autoTarget);
+      if (lane && lane.points[ptIndex]) {
+        lane.points[ptIndex].beat = beat;
+        lane.points[ptIndex].value = Number(val.toFixed(3));
+        useDawStore.setState({ project: next });
+      }
+    };
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      if (moved) {
+        const latest = useDawStore.getState().project;
+        if (latest) {
+          const sorted = structuredClone(latest);
+          const trk = sorted.tracks.find((t) => t.id === track.id);
+          const lane = trk?.automation.find((l) => l.target === autoTarget);
+          if (lane) lane.points.sort((a, b) => a.beat - b.beat);
+          commitProject(sorted, `Moved ${autoTarget} automation point on '${track.name}'`);
+        }
+      }
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  const handleAutoCurveDrag = (
+    e: React.MouseEvent,
+    track: Track,
+    segIndex: number,
+    initialCurve: number
+  ) => {
+    e.stopPropagation();
+    if (e.button !== 0) return;
+    const startY = e.clientY;
+    let moved = false;
+    const onMove = (me: MouseEvent) => {
+      const dy = me.clientY - startY;
+      if (!moved && Math.abs(dy) < 2) return;
+      moved = true;
+      const nextCurve = Math.max(-1, Math.min(1, Number((initialCurve + dy * 0.022).toFixed(2))));
+      const latest = useDawStore.getState().project;
+      if (!latest) return;
+      const next = structuredClone(latest);
+      const trk = next.tracks.find((t) => t.id === track.id);
+      const lane = trk?.automation.find((l) => l.target === autoTarget);
+      if (lane && lane.points[segIndex]) {
+        lane.points[segIndex].curve = nextCurve;
+        useDawStore.setState({ project: next });
+      }
+    };
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      if (moved) {
+        const latest = useDawStore.getState().project;
+        if (latest) commitProject(latest, `Adjusted ${autoTarget} curve tension on '${track.name}'`);
+      }
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  const clearTrackAutomationLane = (track: Track) => {
+    const next = structuredClone(project);
+    const trk = next.tracks.find((t) => t.id === track.id);
+    if (!trk) return;
+    trk.automation = trk.automation.filter((l) => l.target !== autoTarget);
+    commitProject(next, `Cleared ${autoTarget} automation on '${track.name}'`);
+  };
+
+  // --- Graphical Tempo Map Editing Helpers ---
+  const TEMPO_MIN = 40;
+  const TEMPO_MAX = 240;
+  const bpmToTempoY = (bpm: number) => 6 + (1 - (Math.max(TEMPO_MIN, Math.min(TEMPO_MAX, bpm)) - TEMPO_MIN) / (TEMPO_MAX - TEMPO_MIN)) * 56;
+  const tempoYToBpm = (y: number, height: number) => {
+    const pct = Math.max(0, Math.min(1, 1 - (y - 6) / Math.max(10, height - 12)));
+    return Math.round(TEMPO_MIN + pct * (TEMPO_MAX - TEMPO_MIN));
+  };
+
+  const handleTempoLaneClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const beat = snapBeat((e.clientX - rect.left) / pxPerBeat);
+    const bpm = tempoYToBpm(e.clientY - rect.top, rect.height);
+    const cur: TempoChange[] = [...(project.transport.tempo_map || [])];
+    const nextMap = [
+      ...cur.filter((pt) => Math.abs(pt.beat - beat) > 0.25),
+      { beat, bpm, curve: 'ramp' as const },
+    ].sort((a, b) => a.beat - b.beat);
+    void setTempoMap(nextMap);
+  };
+
+  const handleTempoPointMouseDown = (
+    e: React.MouseEvent,
+    idx: number,
+    laneEl: HTMLDivElement | null
+  ) => {
+    e.stopPropagation();
+    const cur: TempoChange[] = [...(project.transport.tempo_map || [])].sort((a, b) => a.beat - b.beat);
+    if (e.button === 2) {
+      e.preventDefault();
+      cur.splice(idx, 1);
+      void setTempoMap(cur);
+      return;
+    }
+    if (e.button !== 0 || !laneEl) return;
+    const rect = laneEl.getBoundingClientRect();
+    let latestMap = cur;
+    let moved = false;
+    const onMove = (me: MouseEvent) => {
+      moved = true;
+      const beat = snapBeat(Math.max(0, (me.clientX - rect.left) / pxPerBeat));
+      const bpm = tempoYToBpm(me.clientY - rect.top, rect.height);
+      latestMap = cur.map((pt, i) => (i === idx ? { ...pt, beat, bpm } : pt));
+      const latest = useDawStore.getState().project;
+      if (latest) {
+        const next = structuredClone(latest);
+        next.transport.tempo_map = [...latestMap].sort((a, b) => a.beat - b.beat);
+        useDawStore.setState({ project: next });
+      }
+    };
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      if (moved) {
+        void setTempoMap([...latestMap].sort((a, b) => a.beat - b.beat));
+      }
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  const toggleTempoPointCurve = (idx: number) => {
+    const cur: TempoChange[] = [...(project.transport.tempo_map || [])].sort((a, b) => a.beat - b.beat);
+    if (!cur[idx]) return;
+    cur[idx] = { ...cur[idx], curve: cur[idx].curve === 'ramp' ? 'step' : 'ramp' };
+    void setTempoMap(cur);
   };
 
   const renderTrackIcon = (track: Track) => {
@@ -915,9 +1474,17 @@ export const ArrangementView: React.FC = () => {
   const ctxClip = ctxTrack && ctxMenu ? ctxTrack.clips.find((c) => c.id === ctxMenu.clipId) || null : null;
   const CLIP_SWATCHES = ['#38bdf8', '#a855f7', '#ec4899', '#f59e0b', '#22c55e', '#f43f5e', '#2dd4bf', '#eab308'];
 
+  const markers = [...(project.markers || [])].sort((a, b) => a.beat - b.beat);
+  const tempoPoints = [...(project.transport.tempo_map || [])].sort((a, b) => a.beat - b.beat);
+  const loopStartBar = Math.floor((project.transport.loop_start_beat || 0) / beatsPerBar) + 1;
+  const loopEndBar = Math.max(loopStartBar, Math.round((project.transport.loop_end_beat || beatsPerBar * 4) / beatsPerBar));
+
   return (
     <div
-      className="flex flex-col h-full virgo-bg overflow-hidden select-none relative"
+      ref={rootRef}
+      tabIndex={0}
+      onKeyDown={handleRootKeyDown}
+      className="flex flex-col h-full virgo-bg overflow-hidden select-none relative outline-none"
       onDragOver={(e) => {
         if (e.dataTransfer.types.includes('Files')) {
           e.preventDefault();
@@ -1083,6 +1650,85 @@ export const ArrangementView: React.FC = () => {
           >
             <FolderPlus className="w-3 h-3 text-amber-400" /> {tr ? 'Grup' : 'Group'}
           </button>
+
+          {/* + Marker Popover */}
+          <div className="relative shrink-0">
+            <button
+              ref={markerBtnRef}
+              onClick={() => setShowMarkerMenu((v) => !v)}
+              className={`studio-btn border-yellow-400/40 text-yellow-200 ${showMarkerMenu ? 'studio-btn-active' : ''}`}
+              title={tr ? 'İmleç konumuna şarkı bölümü işaretçisi ekle (Intro/Verse/Chorus)' : 'Add a Section Marker (Intro, Verse, Chorus, Bridge) at playhead'}
+            >
+              <Flag className="w-3 h-3 text-yellow-300" /> {tr ? 'İşaret' : 'Marker'}
+              {markers.length > 0 && <span className="text-[9px] font-mono opacity-80">({markers.length})</span>}
+            </button>
+            <PortalPopover
+              open={showMarkerMenu}
+              anchorRef={markerBtnRef}
+              onClose={() => setShowMarkerMenu(false)}
+              align="left"
+              width={248}
+              zIndexClass="z-[9950]"
+              className="rounded-xl virgo-panel border border-[var(--v-border)] shadow-2xl p-2.5 space-y-2 virgo-modal-enter"
+            >
+              <div className="flex items-center justify-between text-[10px] font-mono uppercase text-[var(--v-muted)]">
+                <span>{tr ? 'Bölüm İşaretçisi' : 'Section Marker'}</span>
+                <span className="text-[var(--v-primary-yellow)]">
+                  Bar {Math.floor(currentBeat / beatsPerBar) + 1}
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-1">
+                {MARKER_PRESETS.map((mp) => (
+                  <button
+                    key={mp.name}
+                    onClick={() => {
+                      void addMarker(mp.name, snapBeat(currentBeat), mp.color);
+                      setShowMarkerMenu(false);
+                    }}
+                    className="px-2 py-0.5 rounded text-[10px] font-semibold border border-white/15 hover:brightness-110 transition-all"
+                    style={{ backgroundColor: `${mp.color}28`, color: mp.color, borderColor: `${mp.color}66` }}
+                  >
+                    + {mp.name}
+                  </button>
+                ))}
+              </div>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void addMarker(markerDraftName, snapBeat(currentBeat), markerDraftColor);
+                  setShowMarkerMenu(false);
+                }}
+                className="flex items-center gap-1.5 pt-1 border-t border-[var(--v-border-soft)]"
+              >
+                <input
+                  value={markerDraftName}
+                  onChange={(e) => setMarkerDraftName(e.target.value)}
+                  placeholder="Custom label..."
+                  className="studio-input flex-1 py-1 text-[11px]"
+                />
+                <input
+                  type="color"
+                  value={markerDraftColor}
+                  onChange={(e) => setMarkerDraftColor(e.target.value)}
+                  className="w-6 h-6 rounded bg-transparent border border-[var(--v-border)] cursor-pointer shrink-0"
+                  title="Marker color"
+                />
+                <button type="submit" className="studio-btn-primary py-1 px-2 text-[10px]">
+                  {tr ? 'Ekle' : 'Add'}
+                </button>
+              </form>
+            </PortalPopover>
+          </div>
+
+          {/* Graphical Tempo Curve Lane Toggle */}
+          <button
+            onClick={() => setShowTempoLane((v) => !v)}
+            className={`studio-btn ${showTempoLane ? 'studio-btn-active text-amber-200 border-amber-400/60' : 'text-slate-300'}`}
+            title={tr ? 'Grafiksel Tempo Eğrisi şeridini aç/kapat' : 'Toggle Graphical Tempo Map Lane (Step & Ramp BPM changes)'}
+          >
+            <Activity className="w-3 h-3 text-amber-400" /> Tempo
+            {tempoPoints.length > 0 && <span className="text-[9px] font-mono text-amber-300">({tempoPoints.length})</span>}
+          </button>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
@@ -1135,6 +1781,11 @@ export const ArrangementView: React.FC = () => {
 
           <div className="h-4 w-px bg-[var(--v-border)] mx-0.5" />
 
+          {selectedClipIds.length > 1 && (
+            <span className="px-1.5 py-0.5 rounded bg-sky-500/20 border border-sky-400/45 text-sky-200 text-[10px] font-mono">
+              {selectedClipIds.length} {tr ? 'klip' : 'clips'}
+            </span>
+          )}
           <button
             onClick={splitSelectedClip}
             disabled={!selectedClipId}
@@ -1145,17 +1796,17 @@ export const ArrangementView: React.FC = () => {
           </button>
           <button
             onClick={duplicateSelectedClip}
-            disabled={!selectedClipId}
+            disabled={!selectedClipId && selectedClipIds.length === 0}
             className="studio-btn disabled:opacity-35"
-            title={tr ? 'Seçili Klibi Çoğalt (Ctrl+D)' : 'Duplicate Selected Clip'}
+            title={tr ? 'Seçili Klibi/Klipleri Çoğalt (Ctrl+D)' : 'Duplicate Selected Clip(s) (Ctrl+D)'}
           >
             <Copy className="w-3 h-3" /> {tr ? 'Çoğalt' : 'Dup'}
           </button>
           <button
             onClick={deleteSelectedClip}
-            disabled={!selectedClipId}
+            disabled={!selectedClipId && selectedClipIds.length === 0}
             className="studio-btn disabled:opacity-35 hover:text-rose-400"
-            title={tr ? 'Seçili Klibi Sil' : 'Delete Selected Clip'}
+            title={tr ? 'Seçili Klibi/Klipleri Sil (Del)' : 'Delete Selected Clip(s) (Del)'}
           >
             <Trash2 className="w-3 h-3" />
           </button>
@@ -1190,6 +1841,64 @@ export const ArrangementView: React.FC = () => {
             className="studio-input w-12 text-center font-mono text-[11px]"
             title={tr ? 'Ölçü Cinsinden Döngü Uzunluğu' : 'Loop Length in Bars'}
           />
+
+          {/* Time-Range Structural Arrangement Operations (Duplicate / Insert Silence / Ripple Cut) */}
+          <div className="relative shrink-0">
+            <button
+              ref={rangeBtnRef}
+              onClick={() => setShowRangeMenu((v) => !v)}
+              className={`studio-btn text-[10px] ${showRangeMenu ? 'studio-btn-active' : 'text-violet-200 border-violet-400/35'}`}
+              title={tr ? 'Döngü aralığında zaman işlemleri (Çoğalt / Sessizlik Ekle / Kes)' : 'Time-Range operations on Loop region (Duplicate / Insert Silence / Ripple Delete)'}
+            >
+              {tr ? 'Aralık' : 'Range'} <ChevronDown className="w-3 h-3 opacity-75" />
+            </button>
+            <PortalPopover
+              open={showRangeMenu}
+              anchorRef={rangeBtnRef}
+              onClose={() => setShowRangeMenu(false)}
+              align="right"
+              width={236}
+              zIndexClass="z-[9950]"
+              className="rounded-xl virgo-panel border border-[var(--v-border)] shadow-2xl p-1.5 space-y-1 virgo-modal-enter"
+            >
+              <div className="px-2 py-1 text-[9.5px] font-mono uppercase text-[var(--v-muted)] flex items-center justify-between border-b border-[var(--v-border-soft)]">
+                <span>{tr ? 'Zaman Aralığı' : 'Loop Range'}</span>
+                <span className="text-[var(--v-primary-yellow)]">
+                  Bar {loopStartBar}–{loopEndBar}
+                </span>
+              </div>
+              <button
+                onClick={() => {
+                  setShowRangeMenu(false);
+                  void runTimeRangeOp('duplicate_range', project.transport.loop_start_beat, project.transport.loop_end_beat);
+                }}
+                className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-white/10 text-xs flex items-center justify-between"
+              >
+                <span>{tr ? 'Aralığı Çoğalt' : 'Duplicate Range'}</span>
+                <span className="text-[9.5px] font-mono text-slate-500">Ctrl+Shift+D</span>
+              </button>
+              <button
+                onClick={() => {
+                  setShowRangeMenu(false);
+                  void runTimeRangeOp('insert_silence', project.transport.loop_start_beat, project.transport.loop_end_beat);
+                }}
+                className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-white/10 text-xs flex items-center justify-between"
+              >
+                <span>{tr ? 'Sessizlik Ekle' : 'Insert Silence'}</span>
+                <span className="text-[9.5px] font-mono text-emerald-400">+{loopEndBar - loopStartBar + 1}b</span>
+              </button>
+              <button
+                onClick={() => {
+                  setShowRangeMenu(false);
+                  void runTimeRangeOp('delete_range', project.transport.loop_start_beat, project.transport.loop_end_beat);
+                }}
+                className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-rose-500/20 text-rose-300 text-xs flex items-center justify-between"
+              >
+                <span>{tr ? 'Aralığı Kes (Kaydır)' : 'Delete Range (Ripple)'}</span>
+                <span className="text-[9.5px] font-mono text-rose-400/80">Cut</span>
+              </button>
+            </PortalPopover>
+          </div>
 
           <div className="h-4 w-px bg-[var(--v-border)] mx-0.5" />
 
@@ -1341,7 +2050,7 @@ export const ArrangementView: React.FC = () => {
         {/* Track Header Column */}
         <div className="w-[268px] shrink-0 min-h-full h-max virgo-panel border-r border-[var(--v-border)] sticky left-0 z-30 shadow-[4px_0_16px_rgba(0,0,0,0.35)]">
           {/* Ruler Header Corner */}
-          <div className="h-10 border-b border-[var(--v-border)] px-3 flex items-center justify-between text-[10px] text-[var(--v-muted)] font-mono bg-[var(--v-surface)]/80 sticky top-0 z-30">
+          <div className="h-12 border-b border-[var(--v-border)] px-3 flex items-center justify-between text-[10px] text-[var(--v-muted)] font-mono bg-[var(--v-surface)]/80 sticky top-0 z-30">
             <div className="flex items-center gap-2">
               <span className="uppercase tracking-wider font-semibold text-slate-300">{tr ? 'Kanallar' : 'Tracks'}</span>
               <span className="px-1.5 py-0.5 rounded bg-[var(--v-elevated)] text-[var(--v-primary-yellow)] text-[9px]">
@@ -1352,6 +2061,33 @@ export const ArrangementView: React.FC = () => {
               {project.transport.time_signature_num}/{project.transport.time_signature_den} · {Math.round(project.transport.bpm)} BPM
             </span>
           </div>
+
+          {/* Synchronized Tempo Curve Lane Left Header */}
+          {showTempoLane && (
+            <div className="h-[68px] border-b border-[var(--v-border)] px-3 py-1.5 bg-[#0e131e] flex flex-col justify-between">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-amber-300 flex items-center gap-1">
+                  <Activity className="w-3 h-3" /> Tempo Map
+                </span>
+                {tempoPoints.length > 0 && (
+                  <button
+                    onClick={() => void setTempoMap([])}
+                    className="text-[9px] px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-300 hover:bg-rose-500/25"
+                    title="Clear all tempo automation points"
+                  >
+                    Reset
+                  </button>
+                )}
+              </div>
+              <div className="flex items-center justify-between text-[9.5px] font-mono text-slate-400">
+                <span>Base: {Math.round(project.transport.bpm)} BPM</span>
+                <span className="text-amber-200/80">{tempoPoints.length} pt(s)</span>
+              </div>
+              <div className="text-[8.5px] text-slate-500 truncate">
+                Click: add · Drag: move · Dbl-click: step/ramp
+              </div>
+            </div>
+          )}
 
           {visibleTracks.map((track) => {
             const trkIdx = project.tracks.findIndex((t) => t.id === track.id);
@@ -1463,8 +2199,18 @@ export const ArrangementView: React.FC = () => {
                         </span>
                         {renderTrackIcon(track)}
                         <div className="min-w-0">
-                          <div className="text-[12px] font-semibold text-slate-100 truncate leading-tight">
-                            {track.name}
+                          <div className="flex items-center gap-1 min-w-0">
+                            <span className="text-[12px] font-semibold text-slate-100 truncate leading-tight">
+                              {track.name}
+                            </span>
+                            {track.frozen && (
+                              <span
+                                className="px-1 py-0 rounded bg-cyan-400/20 border border-cyan-400/50 text-cyan-200 text-[8px] font-mono font-bold shrink-0"
+                                title="Track is frozen to 24-bit WAV stem (~0% live synth/FX CPU)"
+                              >
+                                FROZEN
+                              </span>
+                            )}
                           </div>
                           <div className="flex items-center gap-1 mt-0.5 min-w-0">
                             <span className="text-[9.5px] text-[var(--v-muted)] truncate font-mono leading-tight">
@@ -1561,17 +2307,61 @@ export const ArrangementView: React.FC = () => {
                           onMouseDown={(e) => e.stopPropagation()}
                           onClick={(e) => e.stopPropagation()}
                           onChange={(e) => updateTrackMixer(track.id, { volume: Number(e.target.value) })}
-                          className="studio-fader w-24"
-                          title={`Track Volume (${gainToDbLabel(track.volume)})`}
+                          onContextMenu={(e) =>
+                            openAutomateMenu(e, {
+                              trackId: track.id,
+                              target: 'volume',
+                              label: `${track.name} · Volume`,
+                              seedValue: Math.max(0, Math.min(1, track.volume / 1.5)),
+                            })
+                          }
+                          className="studio-fader w-20"
+                          title={`Track Volume (${gainToDbLabel(track.volume)}) · Right-click to automate`}
                         />
-                        <span className="text-[9px] font-mono text-slate-400 tabular-nums w-12 shrink-0">
+                        <span className="text-[9px] font-mono text-slate-400 tabular-nums w-11 shrink-0">
                           {gainToDbLabel(track.volume)}
                         </span>
                       </div>
                       <div className="flex items-center gap-0.5 shrink-0">
-                        <span className="text-[9px] font-mono text-slate-500 mr-1">
-                          {track.pan === 0 ? 'C' : track.pan < 0 ? `L${Math.round(-track.pan * 50)}` : `R${Math.round(track.pan * 50)}`}
-                        </span>
+                        {(() => {
+                          const compClip = track.clips.find((c) => (c.takes?.length || 0) > 0);
+                          if (!compClip) return null;
+                          const takesOpen = expandedTakesTrackId === track.id;
+                          return (
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setExpandedTakesTrackId(takesOpen ? null : track.id);
+                              }}
+                              className={`px-1 py-0.5 rounded text-[9px] font-mono inline-flex items-center gap-0.5 transition-colors ${
+                                takesOpen
+                                  ? 'bg-emerald-500/30 text-emerald-200 border border-emerald-400/50'
+                                  : 'text-emerald-300/80 hover:text-emerald-200 hover:bg-emerald-500/15'
+                              }`}
+                              title={`Expand ${compClip.takes!.length} inline Take Lanes for vocal comping`}
+                            >
+                              <Layers className="w-2.5 h-2.5" /> {compClip.takes!.length}
+                            </button>
+                          );
+                        })()}
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void toggleTrackFreeze(track.id);
+                          }}
+                          className={`p-1 rounded transition-colors ${
+                            track.frozen
+                              ? 'bg-cyan-400/25 text-cyan-200 border border-cyan-400/60 shadow-[0_0_8px_rgba(34,211,238,0.35)]'
+                              : 'text-slate-500 hover:text-cyan-300 hover:bg-cyan-500/10'
+                          }`}
+                          title={
+                            track.frozen
+                              ? 'Unfreeze Track (restore live synth, FX & plugins)'
+                              : '1-Click Freeze Track to 24-bit WAV (0% synth/FX CPU)'
+                          }
+                        >
+                          <Snowflake className="w-3 h-3" />
+                        </button>
                         <button
                           onClick={(e) => {
                             e.stopPropagation();
@@ -1582,7 +2372,7 @@ export const ArrangementView: React.FC = () => {
                               ? 'bg-violet-500/30 text-violet-200'
                               : 'text-slate-500 hover:text-slate-200 hover:bg-white/5'
                           }`}
-                          title="Toggle Automation Curve Lane"
+                          title="Toggle Universal Curved Automation Lane"
                         >
                           <SlidersHorizontal className="w-3 h-3" />
                         </button>
@@ -1618,22 +2408,141 @@ export const ArrangementView: React.FC = () => {
                   </div>
                 </div>
 
-                {autoOpen && (
-                  <div className="h-14 bg-[#0d111a] px-3 py-1.5 flex flex-col justify-center gap-1 border-t border-[#1e2638]">
-                    <div className="text-[9px] uppercase text-violet-400 font-mono tracking-wider">{tr ? 'Otomasyon' : 'Automation'}</div>
-                    <select
-                      value={autoTarget}
-                      onChange={(e) => setAutoTarget(e.target.value as any)}
-                      className="studio-input py-0.5 text-[10px]"
-                    >
-                      <option value="volume">{tr ? 'Ses Seviyesi' : 'Volume'}</option>
-                      <option value="pan">Pan</option>
-                      <option value="filter_cutoff">{tr ? 'Filtre Kesimi' : 'Filter Cutoff'}</option>
-                      <option value="reverb_send">{tr ? 'Reverb Gönder' : 'Reverb Send'}</option>
-                      <option value="delay_send">{tr ? 'Delay Gönder' : 'Delay Send'}</option>
-                    </select>
-                  </div>
-                )}
+                {/* Synchronized Inline Take Lanes Left Headers */}
+                {expandedTakesTrackId === track.id && (() => {
+                  const compClip = track.clips.find((c) => (c.takes?.length || 0) > 0);
+                  if (!compClip || !compClip.takes?.length) return null;
+                  return (
+                    <div className="bg-[#0b1019] border-t border-emerald-500/25">
+                      <div className="h-7 px-3 flex items-center justify-between border-b border-white/5 text-[9.5px] font-mono">
+                        <span className="text-emerald-300 uppercase tracking-wider flex items-center gap-1">
+                          <Layers className="w-3 h-3" /> Takes ({compClip.takes.length})
+                        </span>
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void virgoBridge
+                              .compFlatten(track.id, compClip.id)
+                              .then(() => {
+                                notify(`Flattened comp on '${compClip.name}'`, 'ui');
+                                setExpandedTakesTrackId(null);
+                              })
+                              .catch((err) => notify(`Flatten failed: ${err?.message || err}`, 'error'));
+                          }}
+                          className="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/50 text-emerald-200 hover:bg-emerald-500/30 text-[9px]"
+                        >
+                          Flatten Comp
+                        </button>
+                      </div>
+                      {compClip.takes.map((tk, idx) => {
+                        const isActive =
+                          (compClip.comp_regions?.length
+                            ? compClip.comp_regions.some((r) => r.take_id === tk.id)
+                            : compClip.raw_audio_path === tk.raw_audio_path);
+                        return (
+                          <div
+                            key={tk.id}
+                            className="h-[34px] px-3 flex items-center justify-between border-b border-white/5 text-[10px]"
+                          >
+                            <span className={`truncate font-medium ${isActive ? 'text-emerald-300' : 'text-slate-400'}`}>
+                              {tk.name || `Take ${idx + 1}`}
+                            </span>
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                const next = structuredClone(project);
+                                const nt = next.tracks.find((t) => t.id === track.id);
+                                const nc = nt?.clips.find((c) => c.id === compClip.id);
+                                if (!nc) return;
+                                nc.comp_regions = [
+                                  {
+                                    id: `cmp_${Math.random().toString(16).slice(2, 10)}`,
+                                    take_id: tk.id,
+                                    start_beat: 0,
+                                    end_beat: nc.duration_beats,
+                                    crossfade_ms: 15,
+                                  },
+                                ];
+                                nc.raw_audio_path = tk.raw_audio_path;
+                                void commitProject(next, `Activated ${tk.name || `Take ${idx + 1}`}`, true);
+                              }}
+                              className={`px-1.5 py-0.5 rounded text-[8.5px] font-mono border ${
+                                isActive
+                                  ? 'bg-emerald-500/25 border-emerald-400 text-emerald-200'
+                                  : 'bg-white/5 border-white/15 text-slate-400 hover:text-white'
+                              }`}
+                            >
+                              {isActive ? 'Active' : 'Use'}
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                })()}
+
+                {autoOpen && (() => {
+                  const groups = buildAutomationGroups(track, autoTarget);
+                  return (
+                    <div className="h-16 bg-[#0d111a] px-3 py-1.5 flex flex-col justify-center gap-1 border-t border-[#1e2638]">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[9px] uppercase text-violet-400 font-mono tracking-wider">
+                          {tr ? 'Otomasyon' : 'Automation'}
+                        </span>
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            clearTrackAutomationLane(track);
+                          }}
+                          className="text-[8.5px] text-slate-500 hover:text-rose-300 font-mono"
+                          title="Clear points on this lane"
+                        >
+                          Clear
+                        </button>
+                      </div>
+                      <select
+                        value={autoTarget}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={(e) => setAutoTarget(e.target.value)}
+                        className="studio-input py-0.5 text-[10px]"
+                      >
+                        <optgroup label="Track Mixer">
+                          {groups.mixer.map((o) => (
+                            <option key={o.value} value={o.value}>{o.label}</option>
+                          ))}
+                        </optgroup>
+                        {groups.synth.length > 0 && (
+                          <optgroup label="Synthesizer">
+                            {groups.synth.map((o) => (
+                              <option key={o.value} value={o.value}>{o.label}</option>
+                            ))}
+                          </optgroup>
+                        )}
+                        {groups.fx.length > 0 && (
+                          <optgroup label="Insert FX">
+                            {groups.fx.map((o) => (
+                              <option key={o.value} value={o.value}>{o.label}</option>
+                            ))}
+                          </optgroup>
+                        )}
+                        {groups.plugins.length > 0 && (
+                          <optgroup label="CLAP / VST3 Plugins">
+                            {groups.plugins.map((o) => (
+                              <option key={o.value} value={o.value}>{o.label}</option>
+                            ))}
+                          </optgroup>
+                        )}
+                        {groups.extra.length > 0 && (
+                          <optgroup label="Custom / Active">
+                            {groups.extra.map((o) => (
+                              <option key={o.value} value={o.value}>{o.label}</option>
+                            ))}
+                          </optgroup>
+                        )}
+                      </select>
+                    </div>
+                  );
+                })()}
               </div>
             );
           })}
@@ -1641,15 +2550,15 @@ export const ArrangementView: React.FC = () => {
 
         {/* Scrollable Studio Timeline Grid */}
         <div ref={timelineRef} className="relative flex-1 min-h-full h-max flex flex-col" style={{ minWidth: timelineWidth }}>
-          {/* Two-Tier Interactive Ruler (Loop Brace + Bars/Beats/Timecode + Smooth Drag Scrub) */}
+          {/* Three-Tier Interactive Ruler (Loop Brace + Section Markers + Bars/Beats/Timecode + Smooth Drag Scrub) */}
           <div
             onMouseDown={handleRulerMouseDown}
-            className="h-10 virgo-panel border-b border-[var(--v-border)] relative cursor-ew-resize sticky top-0 z-20"
+            className="h-12 virgo-panel border-b border-[var(--v-border)] relative cursor-ew-resize sticky top-0 z-20"
             style={{ width: timelineWidth }}
             title="Click or drag anywhere on the ruler to jump playhead immediately"
           >
             {/* Top Loop Region Track */}
-            <div className="absolute top-0 left-0 right-0 h-3.5 bg-[#0a0d14]/80 border-b border-white/5">
+            <div className="absolute top-0 left-0 right-0 h-3 bg-[#0a0d14]/80 border-b border-white/5">
               {project.transport.loop_enabled && (
                 <div
                   onMouseDown={(e) => handleLoopDrag(e, 'move')}
@@ -1675,6 +2584,38 @@ export const ArrangementView: React.FC = () => {
               )}
             </div>
 
+            {/* Section Markers Strip */}
+            {markers.map((m) => (
+              <div
+                key={m.id}
+                onMouseDown={(e) => {
+                  e.stopPropagation();
+                  seek(m.beat);
+                }}
+                className="group/mrk absolute top-[13px] z-30 flex items-center gap-0.5 pl-1.5 pr-1 h-[15px] rounded-r-[4px] border-l-2 text-[9px] font-bold cursor-pointer shadow-sm hover:brightness-115"
+                style={{
+                  left: m.beat * pxPerBeat,
+                  backgroundColor: `${m.color}d8`,
+                  borderLeftColor: '#ffffff',
+                  color: '#090d14',
+                }}
+                title={`${m.name} @ Bar ${(m.beat / beatsPerBar + 1).toFixed(1)} — Click to jump`}
+              >
+                <span className="max-w-[82px] truncate leading-none">{m.name}</span>
+                <button
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void deleteMarker(m.id);
+                  }}
+                  className="opacity-0 group-hover/mrk:opacity-100 hover:bg-black/25 rounded p-0.5 transition-opacity"
+                  title="Delete marker"
+                >
+                  <X className="w-2.5 h-2.5" />
+                </button>
+              </div>
+            ))}
+
             {/* Bar Numbers, Beat Sub-Ticks & Timecode Stamps */}
             {Array.from({ length: totalBars }).map((_, barIdx) => {
               const barBeat = barIdx * beatsPerBar;
@@ -1683,11 +2624,11 @@ export const ArrangementView: React.FC = () => {
               return (
                 <div
                   key={barIdx}
-                  className="absolute top-3.5 bottom-0 border-l border-slate-500/40 pointer-events-none"
+                  className="absolute top-3 bottom-0 border-l border-slate-500/40 pointer-events-none"
                   style={{ left: x, width: barWidthPx }}
                 >
-                  <div className="flex items-baseline gap-1.5 pl-1.5 pt-0.5">
-                    <span className="text-[10.5px] font-mono font-semibold text-slate-200 leading-none">
+                  <div className="flex items-baseline gap-1.5 pl-1.5 pt-[15px]">
+                    <span className="text-[10px] font-mono font-semibold text-slate-200 leading-none">
                       {barIdx + 1}
                     </span>
                     {showTime && (
@@ -1711,7 +2652,7 @@ export const ArrangementView: React.FC = () => {
 
             {/* Glowing Playhead Cap on Ruler */}
             <div
-              className="absolute top-2.5 pointer-events-none z-30 -translate-x-1/2"
+              className="absolute top-3 pointer-events-none z-30 -translate-x-1/2"
               style={{ left: currentBeat * pxPerBeat }}
             >
               <div
@@ -1724,8 +2665,90 @@ export const ArrangementView: React.FC = () => {
             </div>
           </div>
 
+          {/* Synchronized Interactive Graphical Tempo Map Lane */}
+          {showTempoLane && (
+            <div
+              onMouseDown={handleTempoLaneClick}
+              onContextMenu={(e) => e.preventDefault()}
+              className="h-[68px] bg-[#0a0f18] border-b border-[var(--v-border)] relative cursor-crosshair shrink-0"
+              style={{ width: timelineWidth }}
+              title="Click to add BPM point · Drag point to move · Double-click point for Step/Ramp · Right-click to delete"
+            >
+              {/* Horizontal BPM guide lines (200 / 160 / 120 / 80 BPM) */}
+              {[200, 160, 120, 80].map((refBpm) => (
+                <div
+                  key={refBpm}
+                  className="absolute left-0 right-0 border-t border-dashed border-amber-400/12 pointer-events-none flex items-center"
+                  style={{ top: bpmToTempoY(refBpm) }}
+                >
+                  <span className="text-[8px] font-mono text-amber-300/45 pl-1 -mt-2">{refBpm}</span>
+                </div>
+              ))}
+
+              {/* SVG Step/Ramp Tempo Curve */}
+              <svg className="absolute inset-0 w-full h-full pointer-events-none" width={timelineWidth} height={68}>
+                {(() => {
+                  const baseY = bpmToTempoY(project.transport.bpm);
+                  let d = `M 0 ${baseY.toFixed(1)}`;
+                  let prevY = baseY;
+                  let prevCurve: 'step' | 'ramp' = 'step';
+                  for (const pt of tempoPoints) {
+                    const x = pt.beat * pxPerBeat;
+                    const y = bpmToTempoY(pt.bpm);
+                    if (prevCurve === 'ramp') {
+                      d += ` L ${x.toFixed(1)} ${y.toFixed(1)}`;
+                    } else {
+                      d += ` L ${x.toFixed(1)} ${prevY.toFixed(1)} L ${x.toFixed(1)} ${y.toFixed(1)}`;
+                    }
+                    prevY = y;
+                    prevCurve = pt.curve;
+                  }
+                  d += ` L ${timelineWidth.toFixed(1)} ${prevY.toFixed(1)}`;
+                  return (
+                    <>
+                      <path d={`${d} L ${timelineWidth.toFixed(1)} 68 L 0 68 Z`} fill="rgba(251,191,36,0.12)" />
+                      <path d={d} fill="none" stroke="#fbbf24" strokeWidth={2} />
+                    </>
+                  );
+                })()}
+              </svg>
+
+              {/* Draggable Tempo Breakpoints */}
+              {tempoPoints.map((pt, idx) => {
+                const leftPx = pt.beat * pxPerBeat;
+                const topPx = bpmToTempoY(pt.bpm);
+                return (
+                  <div
+                    key={`${idx}_${pt.beat}`}
+                    onMouseDown={(e) => handleTempoPointMouseDown(e, idx, e.currentTarget.parentElement as HTMLDivElement)}
+                    onDoubleClick={(e) => {
+                      e.stopPropagation();
+                      toggleTempoPointCurve(idx);
+                    }}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                    }}
+                    className="absolute -ml-2 -mt-2 z-20 cursor-grab active:cursor-grabbing group/tp"
+                    style={{ left: leftPx, top: topPx }}
+                    title={`${pt.bpm} BPM (${pt.curve.toUpperCase()}) @ beat ${pt.beat.toFixed(2)} — Drag to move · Dbl-click to toggle Step/Ramp · Right-click to delete`}
+                  >
+                    <div
+                      className={`w-3.5 h-3.5 rounded-full border-2 border-[#0a0f18] shadow ${
+                        pt.curve === 'ramp' ? 'bg-amber-400' : 'bg-sky-400'
+                      }`}
+                    />
+                    <span className="absolute left-4 -top-1 px-1 rounded bg-[#0a0d14]/90 border border-amber-400/40 text-[8.5px] font-mono text-amber-200 whitespace-nowrap pointer-events-none">
+                      {Math.round(pt.bpm)} {pt.curve === 'ramp' ? '↗' : '┐'}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
           {/* Alternating Bar Background Bands (behind all track lanes) */}
-          <div className="relative flex-1" style={{ width: timelineWidth }}>
+          <div ref={lanesContainerRef} className="relative flex-1" style={{ width: timelineWidth }}>
             {/* Subtle alternating 2-bar shading for immediate visual musical phrasing */}
             <div className="absolute inset-0 pointer-events-none z-0">
               {Array.from({ length: totalBars }).map((_, barIdx) => (
@@ -1738,6 +2761,14 @@ export const ArrangementView: React.FC = () => {
                     backgroundColor: barIdx % 2 === 0 ? 'rgba(255,255,255,0.018)' : 'rgba(0,0,0,0.14)',
                     borderColor: barIdx % 4 === 0 ? 'rgba(148,163,184,0.18)' : 'rgba(148,163,184,0.08)',
                   }}
+                />
+              ))}
+              {/* Vertical Section Marker Guide Lines */}
+              {markers.map((m) => (
+                <div
+                  key={m.id}
+                  className="absolute top-0 bottom-0 border-l border-dashed"
+                  style={{ left: m.beat * pxPerBeat, borderColor: `${m.color}4d` }}
                 />
               ))}
               {/* Dim area past loop end when loop is enabled */}
@@ -1763,9 +2794,7 @@ export const ArrangementView: React.FC = () => {
                       if (arrangementTool === 'paint') {
                         startClipPaint(e, track);
                       } else {
-                        // Clicking empty track lane space jumps playhead immediately!
-                        const rect = e.currentTarget.getBoundingClientRect();
-                        seek(snapBeat((e.clientX - rect.left) / pxPerBeat));
+                        startClipMarqueeOrSeek(e);
                       }
                     }}
                     onDoubleClick={(e) => {
@@ -1782,6 +2811,10 @@ export const ArrangementView: React.FC = () => {
                       backgroundImage: `repeating-linear-gradient(to right, rgba(148,163,184,0.05) 0 1px, transparent 1px ${pxPerBeat}px)`,
                     }}
                   >
+                    {/* Frozen Track Visual Frost Ribbon */}
+                    {track.frozen && (
+                      <div className="absolute inset-0 pointer-events-none bg-cyan-500/[0.06] border-y border-cyan-400/20 z-[1]" />
+                    )}
                     {/* Step sequencer visual block hint for drum tracks */}
                     {track.type === 'drums' && track.step_sequencer && track.clips.length === 0 && (
                       <div
@@ -1806,7 +2839,8 @@ export const ArrangementView: React.FC = () => {
 
                     {/* Studio-Grade Clips & Stems */}
                     {track.clips.map((clip) => {
-                      const isSel = clip.id === selectedClipId;
+                      const isSel = clip.id === selectedClipId || selectedClipIds.includes(clip.id);
+                      const isMultiSel = selectedClipIds.length > 1 && selectedClipIds.includes(clip.id);
                       const clipColor = clip.color || track.color;
                       const left = clip.start_beat * pxPerBeat;
                       const width = Math.max(28, clip.duration_beats * pxPerBeat);
@@ -1832,8 +2866,14 @@ export const ArrangementView: React.FC = () => {
                             left,
                             width,
                             background: `linear-gradient(180deg, ${clipColor}26 0%, rgba(12,16,24,0.9) 100%)`,
-                            border: isSel ? `1.5px solid ${clipColor}` : `1px solid ${clipColor}55`,
-                            boxShadow: isSel
+                            border: isMultiSel
+                              ? '2px solid #38bdf8'
+                              : isSel
+                              ? `1.5px solid ${clipColor}`
+                              : `1px solid ${clipColor}55`,
+                            boxShadow: isMultiSel
+                              ? '0 0 0 1px rgba(56,189,248,0.6), 0 6px 18px -4px rgba(56,189,248,0.45)'
+                              : isSel
                               ? `0 0 0 1px rgba(255,255,255,0.28), 0 6px 20px -4px ${clipColor}55`
                               : '0 2px 8px rgba(0,0,0,0.45)',
                           }}
@@ -1937,43 +2977,195 @@ export const ArrangementView: React.FC = () => {
                     })}
                   </div>
 
-                  {/* Interactive Automation Lane */}
-                  {autoOpen && (
-                    <div
-                      onClick={(e) => addAutomationPoint(track, e)}
-                      className="h-14 bg-[#090d15] relative cursor-crosshair border-t border-white/10"
-                      style={{ width: timelineWidth }}
-                      title="Click anywhere to add/move an automation point"
-                    >
-                      <svg className="w-full h-full pointer-events-none">
-                        <line x1="0" y1="28" x2={timelineWidth} y2="28" stroke="rgba(167,139,250,0.16)" strokeDasharray="4 4" />
-                        {autoLane && autoLane.points.length > 0 && (
-                          <polyline
-                            fill="none"
-                            stroke="#c084fc"
-                            strokeWidth="2"
-                            points={autoLane.points
-                              .map((pt) => `${pt.beat * pxPerBeat},${(1 - pt.value) * 48 + 4}`)
-                              .join(' ')}
-                          />
-                        )}
-                        {autoLane?.points.map((pt, i) => (
-                          <circle
-                            key={i}
-                            cx={pt.beat * pxPerBeat}
-                            cy={(1 - pt.value) * 48 + 4}
-                            r={4}
-                            fill="#facc15"
-                            stroke="#0a0d14"
-                            strokeWidth="1.5"
+                  {/* Inline Expandable Take Lanes Timeline */}
+                  {expandedTakesTrackId === track.id && (() => {
+                    const compClip = track.clips.find((c) => (c.takes?.length || 0) > 0);
+                    if (!compClip || !compClip.takes?.length) return null;
+                    const compLeft = compClip.start_beat * pxPerBeat;
+                    const compWidth = Math.max(28, compClip.duration_beats * pxPerBeat);
+                    return (
+                      <div className="bg-[#080d15] border-t border-emerald-500/25" style={{ width: timelineWidth }}>
+                        <div className="h-7 border-b border-white/5 relative flex items-center">
+                          <div
+                            className="absolute top-1 bottom-1 rounded bg-emerald-500/15 border border-emerald-400/35 px-2 flex items-center text-[9px] font-mono text-emerald-200 truncate"
+                            style={{ left: compLeft, width: compWidth }}
+                          >
+                            Composite: {compClip.name} ({(compClip.comp_regions || []).length} region(s))
+                          </div>
+                        </div>
+                        {compClip.takes.map((tk, idx) => {
+                          const isActiveFull =
+                            !(compClip.comp_regions?.length) && compClip.raw_audio_path === tk.raw_audio_path;
+                          const matchingRegions = (compClip.comp_regions || []).filter((r) => r.take_id === tk.id);
+                          return (
+                            <div
+                              key={tk.id}
+                              onMouseDown={(e) => {
+                                if (e.button !== 0) return;
+                                e.stopPropagation();
+                                const rowRect = e.currentTarget.getBoundingClientRect();
+                                const startRel = Math.max(0, Math.min(compClip.duration_beats, snapBeat((e.clientX - rowRect.left) / pxPerBeat - compClip.start_beat)));
+                                let dragged = false;
+                                let endRel = startRel;
+                                const onMove = (me: MouseEvent) => {
+                                  const curRel = Math.max(0, Math.min(compClip.duration_beats, snapBeat((me.clientX - rowRect.left) / pxPerBeat - compClip.start_beat)));
+                                  if (Math.abs(curRel - startRel) >= 0.25) {
+                                    dragged = true;
+                                    endRel = curRel;
+                                  }
+                                };
+                                const onUp = () => {
+                                  window.removeEventListener('mousemove', onMove);
+                                  window.removeEventListener('mouseup', onUp);
+                                  const sBeat = dragged ? Math.min(startRel, endRel) : 0;
+                                  const eBeat = dragged ? Math.max(startRel, endRel) : compClip.duration_beats;
+                                  const clampedEnd = Math.max(sBeat + 0.25, eBeat);
+                                  const next = structuredClone(project);
+                                  const nt = next.tracks.find((t) => t.id === track.id);
+                                  const nc = nt?.clips.find((c) => c.id === compClip.id);
+                                  if (!nc) return;
+                                  const existing = (nc.comp_regions || []).filter(
+                                    (r) => r.end_beat <= sBeat + 0.01 || r.start_beat >= clampedEnd - 0.01
+                                  );
+                                  existing.push({
+                                    id: `cmp_${Math.random().toString(16).slice(2, 10)}`,
+                                    take_id: tk.id,
+                                    start_beat: sBeat,
+                                    end_beat: clampedEnd,
+                                    crossfade_ms: 15,
+                                  });
+                                  existing.sort((a, b) => a.start_beat - b.start_beat);
+                                  nc.comp_regions = existing;
+                                  if (!dragged) nc.raw_audio_path = tk.raw_audio_path;
+                                  void commitProject(
+                                    next,
+                                    dragged
+                                      ? `Comp selected ${tk.name || `Take ${idx + 1}`} (${sBeat.toFixed(1)}–${clampedEnd.toFixed(1)}b)`
+                                      : `Activated full ${tk.name || `Take ${idx + 1}`}`,
+                                    true
+                                  );
+                                };
+                                window.addEventListener('mousemove', onMove);
+                                window.addEventListener('mouseup', onUp);
+                              }}
+                              className="h-[34px] border-b border-white/5 relative cursor-crosshair hover:bg-white/[0.03]"
+                              title={`Click to use ${tk.name || `Take ${idx + 1}`}, or drag across a beat range to comp`}
+                            >
+                              <div
+                                className={`absolute top-1 bottom-1 rounded border overflow-hidden ${
+                                  isActiveFull
+                                    ? 'bg-emerald-500/25 border-emerald-400/75'
+                                    : 'bg-slate-800/50 border-slate-600/40'
+                                }`}
+                                style={{ left: compLeft, width: compWidth }}
+                              >
+                                <span className="px-1.5 text-[9px] font-mono text-slate-300 leading-[24px]">
+                                  {tk.name || `Take ${idx + 1}`}
+                                </span>
+                                {matchingRegions.map((reg, ri) => (
+                                  <div
+                                    key={ri}
+                                    className="absolute top-0 bottom-0 bg-emerald-400/35 border-x border-emerald-300 pointer-events-none"
+                                    style={{
+                                      left: reg.start_beat * pxPerBeat,
+                                      width: Math.max(8, (reg.end_beat - reg.start_beat) * pxPerBeat),
+                                    }}
+                                  />
+                                ))}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    );
+                  })()}
+
+                  {/* Interactive Universal Curved Automation Lane */}
+                  {autoOpen && (() => {
+                    const sortedPts = [...(autoLane?.points || [])].sort((a, b) => a.beat - b.beat);
+                    const { lineD, areaD } = buildCurvedAutomationPath(sortedPts, pxPerBeat, timelineWidth, 64);
+                    const toY = (v: number) => 5 + (1 - Math.max(0, Math.min(1, v))) * 54;
+                    return (
+                      <div
+                        onMouseDown={(e) => {
+                          if (e.target === e.currentTarget) addAutomationPoint(track, e);
+                        }}
+                        onContextMenu={(e) => e.preventDefault()}
+                        className="h-16 bg-[#090d15] relative cursor-crosshair border-t border-white/10"
+                        style={{ width: timelineWidth }}
+                        title="Click to add point · Drag dot to move · Right-click dot to delete · Drag diamond midpoint vertically to curve"
+                      >
+                        <svg className="w-full h-full pointer-events-none">
+                          <line x1="0" y1="32" x2={timelineWidth} y2="32" stroke="rgba(167,139,250,0.16)" strokeDasharray="4 4" />
+                          {areaD && <path d={areaD} fill="rgba(192,132,252,0.14)" />}
+                          {lineD && <path d={lineD} fill="none" stroke="#c084fc" strokeWidth="2" />}
+                        </svg>
+
+                        {/* Draggable Midpoint Curve-Tension Diamonds */}
+                        {sortedPts.slice(0, -1).map((p0, segIdx) => {
+                          const p1 = sortedPts[segIdx + 1];
+                          const midX = ((p0.beat + p1.beat) * 0.5) * pxPerBeat;
+                          const shaped = evaluateAutomationCurve(0.5, p0.curve ?? 0);
+                          const midY = toY(p0.value + (p1.value - p0.value) * shaped);
+                          return (
+                            <div
+                              key={`seg_${segIdx}`}
+                              onMouseDown={(e) => handleAutoCurveDrag(e, track, segIdx, p0.curve ?? 0)}
+                              onDoubleClick={(e) => {
+                                e.stopPropagation();
+                                const next = structuredClone(project);
+                                const trk = next.tracks.find((t) => t.id === track.id);
+                                const ln = trk?.automation.find((l) => l.target === autoTarget);
+                                if (ln && ln.points[segIdx]) {
+                                  ln.points[segIdx].curve = 0;
+                                  commitProject(next, `Reset ${autoTarget} curve to linear`);
+                                }
+                              }}
+                              className="absolute w-2.5 h-2.5 -ml-[5px] -mt-[5px] rotate-45 bg-violet-400/80 border border-white/80 hover:scale-125 cursor-ns-resize z-20 transition-transform"
+                              style={{ left: midX, top: midY }}
+                              title={`Curve tension: ${(p0.curve ?? 0).toFixed(2)} — Drag up/down to bend · Double-click for linear`}
+                            />
+                          );
+                        })}
+
+                        {/* Draggable Automation Points */}
+                        {sortedPts.map((pt, i) => (
+                          <div
+                            key={`pt_${i}_${pt.beat}`}
+                            onMouseDown={(e) =>
+                              handleAutoPointDrag(e, track, i, e.currentTarget.parentElement as HTMLDivElement)
+                            }
+                            onContextMenu={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                            }}
+                            className="absolute w-3 h-3 -ml-1.5 -mt-1.5 rounded-full bg-amber-300 border-2 border-[#0a0d14] hover:scale-125 cursor-grab active:cursor-grabbing z-30 transition-transform shadow"
+                            style={{
+                              left: pt.beat * pxPerBeat,
+                              top: toY(pt.value),
+                            }}
+                            title={`${autoTarget}: ${Math.round(pt.value * 100)}% @ beat ${pt.beat.toFixed(2)} — Drag to move · Right-click to delete`}
                           />
                         ))}
-                      </svg>
-                    </div>
-                  )}
+                      </div>
+                    );
+                  })()}
                 </div>
               );
             })}
+
+            {/* Multi-Clip Rubber-Band Marquee Box */}
+            {clipMarquee && (
+              <div
+                className="absolute pointer-events-none z-40 border border-sky-400 bg-sky-400/15 rounded-sm"
+                style={{
+                  left: Math.min(clipMarquee.x1, clipMarquee.x2),
+                  top: Math.min(clipMarquee.y1, clipMarquee.y2),
+                  width: Math.abs(clipMarquee.x2 - clipMarquee.x1),
+                  height: Math.abs(clipMarquee.y2 - clipMarquee.y1),
+                }}
+              />
+            )}
           </div>
 
           {/* Crisp Full-Height Vertical Playhead Laser (spans entire expanded Arrangement & all tracks) */}
@@ -2127,7 +3319,18 @@ export const ArrangementView: React.FC = () => {
               <button
                 key={sw}
                 onClick={() => {
-                  patchClip(ctxTrack.id, ctxClip.id, { color: sw }, `Recolored '${ctxClip.name}'`);
+                  if (selectedClipIds.length > 1 && selectedClipIds.includes(ctxClip.id)) {
+                    const selSet = new Set(selectedClipIds);
+                    const next = structuredClone(project);
+                    for (const t of next.tracks) {
+                      for (const c of t.clips) {
+                        if (selSet.has(c.id)) c.color = sw;
+                      }
+                    }
+                    commitProject(next, `Recolored ${selSet.size} selected clips`, true);
+                  } else {
+                    patchClip(ctxTrack.id, ctxClip.id, { color: sw }, `Recolored '${ctxClip.name}'`);
+                  }
                   setCtxMenu(null);
                 }}
                 className="w-4 h-4 rounded-full border border-white/30 hover:scale-110 transition-transform"
@@ -2195,6 +3398,7 @@ export const ArrangementView: React.FC = () => {
           </div>
         </div>
       )}
+      {automateMenuPortal}
     </div>
   );
 };

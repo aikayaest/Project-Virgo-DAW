@@ -243,6 +243,7 @@ pub fn build_mid_bytes(project: &ProjectState) -> Result<Vec<u8>, MediaError> {
         pan_cc: u8,
         program: u8,
         notes: Vec<CollectedNote>,
+        ccs: Vec<(f64, u8, u8)>,
     }
 
     let mut owned_tracks = Vec::new();
@@ -276,6 +277,21 @@ pub fn build_mid_bytes(project: &ProjectState) -> Result<Vec<u8>, MediaError> {
             0
         };
 
+        let mut ccs = Vec::new();
+        for clip in &trk.clips {
+            if clip.clip_type == "midi" && !clip.muted {
+                for ev in &clip.cc_events {
+                    if ev.beat.is_finite() && ev.beat >= 0.0 && ev.beat <= clip.duration_beats + 0.01 {
+                        ccs.push((
+                            (clip.start_beat + ev.beat).max(0.0),
+                            ev.cc.min(127),
+                            ev.value.min(127),
+                        ));
+                    }
+                }
+            }
+        }
+
         owned_tracks.push(OwnedTrackMeta {
             track_name: truncate_utf8_bytes(&trk.name, 120),
             instrument_name: truncate_utf8_bytes(&trk.instrument.preset_name, 120),
@@ -285,6 +301,7 @@ pub fn build_mid_bytes(project: &ProjectState) -> Result<Vec<u8>, MediaError> {
             pan_cc,
             program,
             notes: collect_track_midi_events(trk, total_beats),
+            ccs,
         });
     }
 
@@ -432,6 +449,23 @@ pub fn build_mid_bytes(project: &ProjectState) -> Result<Vec<u8>, MediaError> {
                     channel: ch,
                     message: MidiMessage::ProgramChange {
                         program: u7::new(meta.program),
+                    },
+                },
+            ));
+        }
+
+        for &(cc_beat, cc_num, cc_val) in &meta.ccs {
+            let tick = (cc_beat * f64::from(PPQ))
+                .round()
+                .clamp(0.0, f64::from(u32::MAX - 24)) as u32;
+            timed.push((
+                tick,
+                15,
+                TrackEventKind::Midi {
+                    channel: ch,
+                    message: MidiMessage::Controller {
+                        controller: u7::new(cc_num.min(127)),
+                        value: u7::new(cc_val.min(127)),
                     },
                 },
             ));

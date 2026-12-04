@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 
 export type WorkspacePresetId = 'beginner' | 'producer';
-export type LeftRailTab = 'instruments' | 'sfx' | 'vault';
+export type LeftRailTab = 'instruments' | 'plugins' | 'sfx' | 'vault';
 export type SettingsTabId =
   | 'audio'
   | 'workspace'
@@ -99,7 +99,10 @@ function sanitizeModeLayout(
     modules: { ...fallback.modules, ...(raw.modules || {}) },
     leftRailOpen: typeof raw.leftRailOpen === 'boolean' ? raw.leftRailOpen : fallback.leftRailOpen,
     leftRailTab:
-      raw.leftRailTab === 'sfx' || raw.leftRailTab === 'vault' || raw.leftRailTab === 'instruments'
+      raw.leftRailTab === 'sfx' ||
+      raw.leftRailTab === 'vault' ||
+      raw.leftRailTab === 'plugins' ||
+      raw.leftRailTab === 'instruments'
         ? raw.leftRailTab
         : fallback.leftRailTab,
     leftRailWidth:
@@ -169,8 +172,9 @@ interface WorkspaceStore extends ModeLayoutPrefs {
   reducedMotion: boolean;
   layouts: Record<WorkspacePresetId, ModeLayoutPrefs>;
 
-  // Unified modal/overlay state
+  // Unified modal/overlay & docked AI sidebar state
   showAiProducer: boolean;
+  aiSidebarDocked: boolean;
   showFirstSongMission: boolean;
   showCompTempoModal: boolean;
   showCommandPalette: boolean;
@@ -178,6 +182,7 @@ interface WorkspaceStore extends ModeLayoutPrefs {
   settingsInitialTab: SettingsTabId;
   audioStartupWarning: string | null;
   presetAppliedTick: number;
+  automationFocus: { trackId: string; target: string; seedValue?: number; tick: number } | null;
 
   applyPreset: (preset: WorkspacePresetId) => void;
   toggleToolbarModule: (key: keyof ToolbarModules) => void;
@@ -195,12 +200,14 @@ interface WorkspaceStore extends ModeLayoutPrefs {
   resetLayout: () => void;
 
   setShowAiProducer: (v: boolean) => void;
+  setAiSidebarDocked: (v: boolean) => void;
   setShowFirstSongMission: (v: boolean) => void;
   setShowCompTempoModal: (v: boolean) => void;
   setShowCommandPalette: (v: boolean) => void;
   setShowChangelogModal: (v: boolean) => void;
   setSettingsInitialTab: (tab: SettingsTabId) => void;
   setAudioStartupWarning: (msg: string | null) => void;
+  requestAutomateParam: (trackId: string, target: string, seedValue?: number) => void;
 }
 
 const initialPersisted = loadPersistedWorkspace();
@@ -266,6 +273,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
     ...initialActive,
 
     showAiProducer: false,
+    aiSidebarDocked: true,
     showFirstSongMission: false,
     showCompTempoModal: false,
     showCommandPalette: false,
@@ -273,6 +281,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
     settingsInitialTab: 'audio',
     audioStartupWarning: null,
     presetAppliedTick: 0,
+    automationFocus: null,
 
     // Switch between Essential & Producer while preserving each mode's customized preferences!
     applyPreset: (nextPreset) => {
@@ -365,11 +374,21 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
     },
 
     setShowAiProducer: (showAiProducer) => set({ showAiProducer }),
+    setAiSidebarDocked: (aiSidebarDocked) => set({ aiSidebarDocked }),
     setShowFirstSongMission: (showFirstSongMission) => set({ showFirstSongMission }),
     setShowCompTempoModal: (showCompTempoModal) => set({ showCompTempoModal }),
     setShowCommandPalette: (showCommandPalette) => set({ showCommandPalette }),
     setShowChangelogModal: (showChangelogModal) => set({ showChangelogModal }),
     setSettingsInitialTab: (settingsInitialTab) => set({ settingsInitialTab }),
     setAudioStartupWarning: (audioStartupWarning) => set({ audioStartupWarning }),
+    requestAutomateParam: (trackId, target, seedValue) =>
+      set((s) => ({
+        automationFocus: {
+          trackId,
+          target,
+          seedValue,
+          tick: (s.automationFocus?.tick || 0) + 1,
+        },
+      })),
   };
 });

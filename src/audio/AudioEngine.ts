@@ -3,6 +3,14 @@ import { buildFXChain, BuiltFXChain, createReverbIR } from './FXChain';
 import { WebSF2Font } from './SF2Parser';
 import { virgoBridge } from '../ipc/virgoBridge';
 
+export interface CapturedMidiNote {
+  pitch: number;
+  velocity: number;
+  timeMs: number;
+  durationSec: number;
+  trackId: string;
+}
+
 export interface MeterSnapshot {
   masterPeakL: number;
   masterPeakR: number;
@@ -89,6 +97,8 @@ class VirgoAudioEngine {
   private previewSource: AudioBufferSourceNode | null = null;
   private sf2Cache = new Map<string, WebSF2Font>();
   private activeVoices = new Set<{ src: AudioBufferSourceNode; env?: GainNode }>();
+  // Retrospective MIDI capture ring buffer (last ~30 seconds of live auditioned / QWERTY / piano-key notes)
+  private recentLiveNotes: CapturedMidiNote[] = [];
 
   // Transport state
   private isPlaying = false;
@@ -521,9 +531,39 @@ class VirgoAudioEngine {
     }
   }
 
+  // --- Retrospective MIDI Capture Buffer ---
+
+  public recordLiveNote(trackId: string, pitch: number, velocity = 105, durationSec = 0.45) {
+    const now = performance.now();
+    this.recentLiveNotes.push({
+      trackId,
+      pitch: Math.max(0, Math.min(127, Math.round(pitch))),
+      velocity: Math.max(1, Math.min(127, Math.round(velocity))),
+      timeMs: now,
+      durationSec: Math.max(0.08, Math.min(8, durationSec)),
+    });
+    const cutoff = now - 30_000;
+    while (this.recentLiveNotes.length > 256 || (this.recentLiveNotes.length > 0 && this.recentLiveNotes[0].timeMs < cutoff)) {
+      this.recentLiveNotes.shift();
+    }
+  }
+
+  public getCapturedMidiNotes(maxAgeMs = 25_000): CapturedMidiNote[] {
+    const cutoff = performance.now() - maxAgeMs;
+    this.recentLiveNotes = this.recentLiveNotes.filter((n) => n.timeMs >= cutoff);
+    return [...this.recentLiveNotes];
+  }
+
+  public clearCapturedMidiNotes() {
+    this.recentLiveNotes = [];
+  }
+
   // --- Live Audition for Piano Roll & Drum Pads ---
 
-  public async previewNote(track: Track, pitch: number, velocity = 105, durationSec = 0.45) {
+  public async previewNote(track: Track, pitch: number, velocity = 105, durationSec = 0.45, capture = true) {
+    if (capture) {
+      this.recordLiveNote(track.id, pitch, velocity, durationSec);
+    }
     if (virgoBridge.isDesktop()) {
       try {
         await virgoBridge.audioLiveMidi({

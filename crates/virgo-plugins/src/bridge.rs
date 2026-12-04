@@ -47,6 +47,23 @@ impl PluginSlotProcessor for ManagedPluginProcessor {
             .map_or(0, |info| info.latency_samples as usize)
     }
 
+    fn set_slot_param(&self, slot_id: &str, param_id: u32, value: f64, realtime: bool) {
+        let mut guard = if realtime {
+            let Ok(g) = self.manager.try_lock() else {
+                return;
+            };
+            g
+        } else {
+            let Ok(g) = self.manager.lock() else {
+                return;
+            };
+            g
+        };
+        if guard.slot_info(slot_id).is_some() {
+            let _ = guard.set_param(slot_id, param_id, value);
+        }
+    }
+
     fn process_slot_block(
         &self,
         slot_id: &str,
