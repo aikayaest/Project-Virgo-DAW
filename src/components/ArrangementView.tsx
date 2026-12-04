@@ -395,28 +395,70 @@ export const ArrangementView: React.FC = () => {
     setPxPerBeat(ideal);
   };
 
-  /** Smooth click-and-drag scrubbing on ruler with instant zero-delay audio seek! */
+  /** Smooth click-and-drag scrubbing on ruler with edge auto-scrolling & instant zero-delay audio seek! */
   const handleRulerMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
     const rulerEl = e.currentTarget;
-    const computeBeat = (clientX: number) => {
+    const computeBeat = (clientX: number, altKey = false) => {
       const rect = rulerEl.getBoundingClientRect();
       const raw = Math.max(0, (clientX - rect.left) / pxPerBeat);
-      return e.altKey ? raw : snapBeat(raw);
+      return altKey ? raw : snapBeat(raw);
     };
-    seek(computeBeat(e.clientX));
+    seek(computeBeat(e.clientX, e.altKey));
 
+    let latestClientX = e.clientX;
+    let latestAlt = e.altKey;
     let lastSeek = performance.now();
+    let rafId: number | null = null;
+    const EDGE_ZONE_PX = 64;
+    const TRACK_HEADER_W = 268;
+
+    const autoScrollStep = () => {
+      const sc = scrollContainerRef.current;
+      if (sc) {
+        const scRect = sc.getBoundingClientRect();
+        const leftEdge = scRect.left + TRACK_HEADER_W + EDGE_ZONE_PX;
+        const rightEdge = scRect.right - EDGE_ZONE_PX;
+        let delta = 0;
+
+        if (latestClientX > rightEdge) {
+          const overshoot = latestClientX - rightEdge;
+          delta = Math.min(32, Math.max(4, overshoot * 0.24));
+        } else if (latestClientX < leftEdge && sc.scrollLeft > 0) {
+          const overshoot = leftEdge - latestClientX;
+          delta = -Math.min(32, Math.max(4, overshoot * 0.24));
+        }
+
+        if (delta !== 0) {
+          const maxScroll = Math.max(0, sc.scrollWidth - sc.clientWidth);
+          const nextScroll = Math.max(0, Math.min(maxScroll, sc.scrollLeft + delta));
+          if (nextScroll !== sc.scrollLeft) {
+            sc.scrollLeft = nextScroll;
+            const now = performance.now();
+            if (now - lastSeek >= 35) {
+              lastSeek = now;
+              seek(computeBeat(latestClientX, latestAlt));
+            }
+          }
+        }
+      }
+      rafId = window.requestAnimationFrame(autoScrollStep);
+    };
+    rafId = window.requestAnimationFrame(autoScrollStep);
+
     const onMove = (me: MouseEvent) => {
+      latestClientX = me.clientX;
+      latestAlt = me.altKey;
       const now = performance.now();
       if (now - lastSeek < 35) return; // smooth scrub throttle so audio stays crisp
       lastSeek = now;
-      seek(computeBeat(me.clientX));
+      seek(computeBeat(me.clientX, me.altKey));
     };
     const onUp = (ue: MouseEvent) => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
-      seek(computeBeat(ue.clientX));
+      seek(computeBeat(ue.clientX, ue.altKey));
     };
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
