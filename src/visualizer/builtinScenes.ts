@@ -1,25 +1,30 @@
 import type { LyricFontId, VisualizerFrame } from './visualizerTypes';
 import type { VirgoWebGLRenderer } from './webglRenderer';
 
+// Accurate astronomical Virgo constellation strictly in upper sky (y = 0.10..0.37, zero building overlap!)
 const VIRGO_STARS = [
-  { x: 0.17, y: 0.44, r: 2.8, name: 'Zavijava' },
-  { x: 0.29, y: 0.36, r: 3.2, name: 'Porrima' },
-  { x: 0.41, y: 0.42, r: 2.9, name: 'Auva' },
-  { x: 0.37, y: 0.21, r: 3.0, name: 'Vindemiatrix' },
-  { x: 0.54, y: 0.34, r: 3.2, name: 'Heze' },
-  { x: 0.65, y: 0.50, r: 4.8, name: 'Spica' },
-  { x: 0.72, y: 0.30, r: 2.9, name: 'Syrma' },
-  { x: 0.83, y: 0.38, r: 2.7, name: 'Khambalia' },
+  { x: 0.22, y: 0.25, r: 2.4, name: 'Zavijava' },      // 0: beta Vir
+  { x: 0.30, y: 0.30, r: 2.2, name: 'Zaniah' },        // 1: eta Vir
+  { x: 0.38, y: 0.27, r: 3.1, name: 'Porrima' },       // 2: gamma Vir
+  { x: 0.48, y: 0.20, r: 2.7, name: 'Auva' },          // 3: delta Vir
+  { x: 0.44, y: 0.10, r: 3.0, name: 'Vindemiatrix' },  // 4: epsilon Vir
+  { x: 0.58, y: 0.25, r: 2.8, name: 'Heze' },          // 5: zeta Vir
+  { x: 0.56, y: 0.36, r: 4.6, name: 'Spica' },         // 6: alpha Vir (brightest!)
+  { x: 0.67, y: 0.17, r: 2.2, name: 'Tau Vir' },       // 7: tau Vir
+  { x: 0.70, y: 0.30, r: 2.5, name: 'Syrma' },         // 8: iota Vir
+  { x: 0.78, y: 0.26, r: 2.3, name: 'Rijl al Awwa' },  // 9: mu Vir
 ];
 const VIRGO_EDGES: Array<[number, number]> = [
-  [0, 1],
-  [1, 2],
-  [2, 3],
-  [2, 4],
-  [4, 5],
-  [4, 6],
-  [6, 7],
-  [5, 6],
+  [0, 1], // Zavijava -> Zaniah
+  [1, 2], // Zaniah -> Porrima
+  [2, 3], // Porrima -> Auva
+  [3, 4], // Auva -> Vindemiatrix (upper arm)
+  [3, 5], // Auva -> Heze
+  [2, 6], // Porrima -> Spica (diamond bottom)
+  [5, 6], // Heze -> Spica (diamond right)
+  [5, 7], // Heze -> Tau Vir
+  [6, 8], // Spica -> Syrma
+  [8, 9], // Syrma -> Rijl al Awwa
 ];
 
 const LYRIC_FONT_STACK: Record<LyricFontId, string> = {
@@ -66,16 +71,16 @@ function drawStarFlare(
   ctx.restore();
 }
 
-/** HiDPI Foreground Layer 1: Cyber Rain & Virgo Star Constellation (persistent smooth meteors!) */
+/** HiDPI Foreground Layer 1: Accurate Virgo Constellation + Uninterrupted Shooting Stars */
 function renderNeonRainForeground(ctx: CanvasRenderingContext2D, frame: VisualizerFrame) {
-  const { width: w, height: h, kickPulse, particles, palette, bloom } = frame;
+  const { width: w, height: h, loopPhase, kickPulse, particles, palette, bloom } = frame;
   const scale = Math.max(0.75, Math.min(w, h) / 720);
 
   ctx.save();
   ctx.globalCompositeOperation = 'lighter';
-  ctx.strokeStyle = `${palette.primary}4d`;
-  ctx.lineWidth = 1.4 * scale;
-  ctx.shadowBlur = 12 * bloom * scale;
+  ctx.strokeStyle = `${palette.primary}52`;
+  ctx.lineWidth = 1.3 * scale;
+  ctx.shadowBlur = 10 * bloom * scale;
   ctx.shadowColor = palette.primary;
   ctx.beginPath();
   for (const [a, b] of VIRGO_EDGES) {
@@ -85,12 +90,11 @@ function renderNeonRainForeground(ctx: CanvasRenderingContext2D, frame: Visualiz
   ctx.stroke();
   ctx.restore();
 
-  // Persistent decaying starlight boosts (smooth release, never pops!)
-  const starBoost = VIRGO_STARS.map(() => kickPulse * 0.38);
+  const starBoost = VIRGO_STARS.map(() => kickPulse * 0.35);
   for (const p of particles) {
     const idx = Math.abs(p.pitch) % VIRGO_STARS.length;
     const decay = Math.pow(1 - p.age, 1.8);
-    starBoost[idx] = Math.min(1.5, starBoost[idx] + p.velocity * decay);
+    starBoost[idx] = Math.min(1.4, starBoost[idx] + p.velocity * decay);
   }
   for (let i = 0; i < VIRGO_STARS.length; i++) {
     const s = VIRGO_STARS[i];
@@ -98,39 +102,75 @@ function renderNeonRainForeground(ctx: CanvasRenderingContext2D, frame: Visualiz
       ctx,
       s.x * w,
       s.y * h,
-      s.r * scale * (1 + starBoost[i] * 0.35),
-      i === 5 ? palette.accent : palette.primary,
+      s.r * scale * (1 + starBoost[i] * 0.32),
+      i === 6 ? palette.accent : palette.primary,
       starBoost[i],
     );
   }
 
-  // Persistent ease-out shooting meteors (always finish their full graceful arc!)
-  ctx.save();
-  ctx.globalCompositeOperation = 'lighter';
-  for (const p of particles) {
-    const t = easeOutCubic(p.age);
-    const alpha = Math.sin(p.age * Math.PI) * 0.9; // smooth fade-in AND fade-out
-    if (alpha <= 0.02) continue;
-
-    const startX = w * (0.08 + p.normPitch * 0.72);
-    const startY = h * (0.06 + p.seed * 0.28);
-    const headX = startX + w * 0.18 * t;
-    const headY = startY + h * 0.11 * t;
-    const tailLen = 0.075 * (1 - p.age * 0.55);
-    const tailX = headX - w * tailLen;
-    const tailY = headY - h * tailLen * 0.62;
+  const drawMeteor = (
+    startX: number,
+    startY: number,
+    spanX: number,
+    spanY: number,
+    progress: number,
+    color: string,
+    widthPx: number,
+  ) => {
+    if (progress <= 0 || progress >= 1) return;
+    const alpha = Math.pow(Math.sin(progress * Math.PI), 0.75);
+    if (alpha <= 0.02) return;
+    const headX = startX + spanX * progress;
+    const headY = startY + spanY * progress;
+    const tailFrac = Math.min(progress, 0.24) * (1 - progress * 0.35);
+    const tailX = headX - spanX * tailFrac;
+    const tailY = headY - spanY * tailFrac;
 
     const g = ctx.createLinearGradient(headX, headY, tailX, tailY);
     g.addColorStop(0, `rgba(255,255,255,${alpha})`);
-    g.addColorStop(0.35, `${p.color || palette.accent}bb`);
+    g.addColorStop(0.28, `${color}cc`);
     g.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.strokeStyle = g;
-    ctx.lineWidth = (1.8 + p.velocity * 2.2) * scale;
+    ctx.lineWidth = widthPx;
     ctx.lineCap = 'round';
     ctx.beginPath();
     ctx.moveTo(headX, headY);
     ctx.lineTo(tailX, tailY);
     ctx.stroke();
+
+    ctx.fillStyle = `rgba(255,255,255,${alpha})`;
+    ctx.beginPath();
+    ctx.arc(headX, headY, widthPx * 0.75, 0, Math.PI * 2);
+    ctx.fill();
+  };
+
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+
+  // 2 seamless ambient periodic shooting stars in the upper sky (always alive & looping!)
+  const amb1 = (loopPhase * 2.0) % 1;
+  if (amb1 < 0.32) {
+    drawMeteor(w * 0.14, h * 0.08, w * 0.30, h * 0.16, amb1 / 0.32, palette.primary, 2.2 * scale);
+  }
+  const amb2 = (loopPhase * 2.0 + 0.54) % 1;
+  if (amb2 < 0.30) {
+    drawMeteor(w * 0.56, h * 0.06, w * 0.26, h * 0.14, amb2 / 0.30, palette.accent, 2.0 * scale);
+  }
+
+  // Note-triggered shooting stars (capped to 10 cleanest arcs, strictly in upper sky!)
+  const meteorNotes = particles.slice(0, 10);
+  for (const p of meteorNotes) {
+    const startX = w * (0.06 + p.normPitch * 0.62);
+    const startY = h * (0.05 + p.seed * 0.20);
+    drawMeteor(
+      startX,
+      startY,
+      w * 0.24,
+      h * 0.13,
+      p.age,
+      p.color || palette.accent,
+      (1.7 + p.velocity * 1.8) * scale,
+    );
   }
   ctx.restore();
 }
@@ -260,33 +300,171 @@ function renderVinylForeground(
   ctx.restore();
 }
 
-/** HiDPI Foreground Layer 3: Solar Eclipse Persistent Laser Beams */
-function renderHorizonForeground(ctx: CanvasRenderingContext2D, frame: VisualizerFrame) {
-  const { width: w, height: h, particles, palette, bloom } = frame;
-  const horizonY = h * 0.46;
-  const scale = Math.max(0.75, Math.min(w, h) / 720);
-
+function drawPineTree(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  baseY: number,
+  height: number,
+  width: number,
+  fill: string,
+  snowTint: string,
+) {
+  const tiers = 5;
   ctx.save();
-  ctx.globalCompositeOperation = 'lighter';
-  for (const p of particles) {
-    const fade = Math.pow(1 - p.age, 1.5);
-    if (fade <= 0.03) continue;
-    const nx = w * (0.08 + p.normPitch * 0.84);
-    const beamH = h * (0.12 + p.velocity * 0.30) * easeOutCubic(Math.min(1, p.age * 4)) * fade;
-    const g = ctx.createLinearGradient(nx, horizonY, nx, horizonY - beamH);
-    g.addColorStop(0, `${p.color || palette.accent}cc`);
-    g.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.globalAlpha = fade;
-    ctx.strokeStyle = g;
-    ctx.lineWidth = (2.2 + p.velocity * 3.2) * scale;
-    ctx.shadowBlur = 16 * bloom * scale;
-    ctx.shadowColor = p.color || palette.accent;
+  ctx.fillStyle = fill;
+  ctx.fillRect(x - width * 0.07, baseY - height * 0.14, width * 0.14, height * 0.14);
+
+  for (let i = 0; i < tiers; i++) {
+    const t = i / tiers;
+    const ty = baseY - height * (0.14 + t * 0.78);
+    const tierH = height * (0.30 - t * 0.03);
+    const tierW = width * (1.0 - t * 0.68);
+
+    ctx.fillStyle = fill;
     ctx.beginPath();
-    ctx.moveTo(nx, horizonY);
-    ctx.lineTo(nx, horizonY - beamH);
-    ctx.stroke();
+    ctx.moveTo(x, ty - tierH);
+    ctx.lineTo(x - tierW * 0.5, ty);
+    ctx.lineTo(x + tierW * 0.5, ty);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = snowTint;
+    ctx.beginPath();
+    ctx.moveTo(x, ty - tierH);
+    ctx.lineTo(x - tierW * 0.24, ty - tierH * 0.44);
+    ctx.lineTo(x + tierW * 0.18, ty - tierH * 0.52);
+    ctx.closePath();
+    ctx.fill();
   }
   ctx.restore();
+}
+
+/** HiDPI Foreground Layer 3: Moody December Winter Pine Forest & Glowing Cozy Cabin */
+function renderWinterCabinForeground(ctx: CanvasRenderingContext2D, frame: VisualizerFrame) {
+  const { width: w, height: h, loopPhase, bass, energy, kickPulse, bloom } = frame;
+  const scale = Math.max(0.75, Math.min(w, h) / 720);
+  const groundY = h * 0.70;
+
+  const backTrees = [
+    { x: 0.05, h: 0.34, w: 0.085 },
+    { x: 0.13, h: 0.28, w: 0.075 },
+    { x: 0.21, h: 0.31, w: 0.08 },
+    { x: 0.29, h: 0.23, w: 0.065 },
+    { x: 0.37, h: 0.20, w: 0.055 },
+    { x: 0.66, h: 0.22, w: 0.06 },
+    { x: 0.74, h: 0.29, w: 0.075 },
+    { x: 0.82, h: 0.35, w: 0.09 },
+    { x: 0.91, h: 0.31, w: 0.085 },
+    { x: 0.97, h: 0.38, w: 0.095 },
+  ];
+  for (const t of backTrees) {
+    drawPineTree(
+      ctx,
+      t.x * w,
+      groundY + h * 0.02,
+      t.h * h,
+      t.w * w,
+      '#0b1422',
+      'rgba(186, 214, 245, 0.18)',
+    );
+  }
+
+  const cx = w * 0.52;
+  const cabinW = Math.min(w * 0.18, h * 0.30);
+  const cabinH = cabinW * 0.62;
+  const cabinY = groundY + h * 0.015;
+  const roofPeakY = cabinY - cabinH * 1.48;
+
+  // Gently rising chimney smoke puffs (seamlessly periodic in loopPhase!)
+  const chimX = cx + cabinW * 0.27;
+  const chimTopY = roofPeakY + cabinH * 0.22;
+  ctx.save();
+  for (let i = 0; i < 8; i++) {
+    const p = (loopPhase * 3.0 + i / 8) % 1;
+    const sx = chimX + Math.sin(p * Math.PI * 3 + i) * 14 * scale + p * 34 * scale;
+    const sy = chimTopY - p * h * 0.22;
+    const sr = (7 + p * 26) * scale;
+    const alpha = Math.sin(p * Math.PI) * (0.20 + energy * 0.08);
+    const sg = ctx.createRadialGradient(sx, sy, 0, sx, sy, sr);
+    sg.addColorStop(0, `rgba(215, 228, 245, ${alpha})`);
+    sg.addColorStop(1, 'rgba(215, 228, 245, 0)');
+    ctx.fillStyle = sg;
+    ctx.beginPath();
+    ctx.arc(sx, sy, sr, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+
+  ctx.fillStyle = '#151c28';
+  ctx.fillRect(chimX - cabinW * 0.055, chimTopY, cabinW * 0.11, cabinH * 0.62);
+
+  ctx.fillStyle = '#131620';
+  ctx.fillRect(cx - cabinW * 0.5, cabinY - cabinH, cabinW, cabinH);
+
+  ctx.fillStyle = '#0e131e';
+  ctx.beginPath();
+  ctx.moveTo(cx, roofPeakY);
+  ctx.lineTo(cx - cabinW * 0.64, cabinY - cabinH * 0.84);
+  ctx.lineTo(cx + cabinW * 0.64, cabinY - cabinH * 0.84);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.strokeStyle = 'rgba(218, 232, 248, 0.82)';
+  ctx.lineWidth = Math.max(4, cabinW * 0.045);
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.beginPath();
+  ctx.moveTo(cx - cabinW * 0.63, cabinY - cabinH * 0.85);
+  ctx.lineTo(cx, roofPeakY);
+  ctx.lineTo(cx + cabinW * 0.63, cabinY - cabinH * 0.85);
+  ctx.stroke();
+
+  const warmth = 0.78 + bass * 0.25 + kickPulse * 0.18;
+  const drawWindow = (wx: number, wy: number, ww: number, wh: number) => {
+    ctx.save();
+    ctx.shadowBlur = 28 * bloom * warmth;
+    ctx.shadowColor = '#ff9838';
+    const wg = ctx.createLinearGradient(wx, wy, wx, wy + wh);
+    wg.addColorStop(0, '#ffe8a8');
+    wg.addColorStop(0.55, '#ffb44c');
+    wg.addColorStop(1, '#e67822');
+    ctx.fillStyle = wg;
+    ctx.fillRect(wx, wy, ww, wh);
+    ctx.shadowBlur = 0;
+    ctx.strokeStyle = '#1d1614';
+    ctx.lineWidth = Math.max(1.2, ww * 0.09);
+    ctx.beginPath();
+    ctx.moveTo(wx + ww * 0.5, wy);
+    ctx.lineTo(wx + ww * 0.5, wy + wh);
+    ctx.moveTo(wx, wy + wh * 0.5);
+    ctx.lineTo(wx + ww, wy + wh * 0.5);
+    ctx.stroke();
+    ctx.restore();
+  };
+
+  const winW = cabinW * 0.21;
+  const winH = cabinH * 0.36;
+  drawWindow(cx - cabinW * 0.34, cabinY - cabinH * 0.64, winW, winH);
+  drawWindow(cx + cabinW * 0.13, cabinY - cabinH * 0.64, winW, winH);
+  drawWindow(cx - winW * 0.38, roofPeakY + cabinH * 0.36, winW * 0.76, winW * 0.76);
+
+  const frontTrees = [
+    { x: 0.02, h: 0.50, w: 0.13 },
+    { x: 0.11, h: 0.40, w: 0.105 },
+    { x: 0.89, h: 0.42, w: 0.11 },
+    { x: 0.98, h: 0.52, w: 0.135 },
+  ];
+  for (const t of frontTrees) {
+    drawPineTree(
+      ctx,
+      t.x * w,
+      h * 0.86,
+      t.h * h,
+      t.w * w,
+      '#060b14',
+      'rgba(180, 210, 240, 0.12)',
+    );
+  }
 }
 
 /** HiDPI Foreground Layer 4: Liquid Aurora Persistent Prismatic Shockwaves */
@@ -596,8 +774,9 @@ export function renderBuiltinOverlay(
     case 'vinyl_stage':
       renderVinylForeground(ctx, frame, coverImg);
       break;
+    case 'winter_cabin':
     case 'horizon_grid':
-      renderHorizonForeground(ctx, frame);
+      renderWinterCabinForeground(ctx, frame);
       break;
     case 'prism_ribbons':
       renderPrismForeground(ctx, frame);
@@ -641,8 +820,9 @@ export function renderBuiltinScene(
     case 'vinyl_stage':
       renderVinylForeground(ctx, frame, coverImg);
       break;
+    case 'winter_cabin':
     case 'horizon_grid':
-      renderHorizonForeground(ctx, frame);
+      renderWinterCabinForeground(ctx, frame);
       break;
     case 'prism_ribbons':
       renderPrismForeground(ctx, frame);

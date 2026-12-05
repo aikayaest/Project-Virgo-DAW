@@ -18,6 +18,7 @@ export interface FrameBuildOptions {
   height: number;
   beat: number;
   timeSec: number;
+  idleLoopOffset?: number;
   meters?: MeterSnapshot | null;
   offlineEnergy?: number;
   offlineBass?: number;
@@ -112,25 +113,56 @@ export function resolveEffectiveSceneAndPalette(
   return { sceneId, palette, cueIntensity, activeSection };
 }
 
-/** Build word-synced phrase from Vocal Studio / MIDI lyrics (or optional custom lyric text). */
+/** Build word-synced phrase from Vocal Studio / MIDI lyrics, LRC/plain custom lyrics, or live preview. */
 function buildSyncedLyricPhrase(
   rawWords: Array<{ word: string; startBeat: number; endBeat: number }>,
   beat: number,
+  bpm: number,
   customLyricsText: string | undefined,
   songBeats: number,
+  showLyrics: boolean,
+  timeSec: number,
+  projectTitle: string,
 ): SyncedLyricPhrase | null {
   let tokens = rawWords;
 
-  // Fallback: if no Vocal Studio syllables exist yet, allow user-pasted lines timed evenly across the song
+  // Support both [mm:ss.xx] LRC timestamps and plain multi-line lyrics
   if (tokens.length === 0 && customLyricsText && customLyricsText.trim()) {
-    const lines = customLyricsText
+    const rawLines = customLyricsText
       .split(/\r?\n/)
       .map((l) => l.trim())
       .filter(Boolean);
-    if (lines.length > 0) {
-      const beatsPerLine = Math.max(4, songBeats / lines.length);
+    const lrcRegex = /^\[(\d{1,2}):(\d{2}(?:\.\d{1,3})?)\]\s*(.*)$/;
+    const lrcParsed: Array<{ startBeat: number; text: string }> = [];
+    for (const line of rawLines) {
+      const m = line.match(lrcRegex);
+      if (m) {
+        const sec = Number(m[1]) * 60 + Number(m[2]);
+        const txt = (m[3] || '').trim();
+        if (txt) lrcParsed.push({ startBeat: (sec * bpm) / 60, text: txt });
+      }
+    }
+
+    if (lrcParsed.length > 0) {
+      lrcParsed.sort((a, b) => a.startBeat - b.startBeat);
       tokens = [];
-      lines.forEach((line, li) => {
+      lrcParsed.forEach((entry, idx) => {
+        const nextBeat = lrcParsed[idx + 1]?.startBeat ?? entry.startBeat + 8;
+        const lineDur = Math.max(1.5, Math.min(12, nextBeat - entry.startBeat - 0.15));
+        const words = entry.text.split(/\s+/).filter(Boolean);
+        const wDur = lineDur / Math.max(1, words.length);
+        words.forEach((w, wi) => {
+          tokens.push({
+            word: w,
+            startBeat: entry.startBeat + wi * wDur,
+            endBeat: entry.startBeat + (wi + 1) * wDur,
+          });
+        });
+      });
+    } else if (rawLines.length > 0) {
+      const beatsPerLine = Math.max(4, Math.min(12, songBeats / rawLines.length));
+      tokens = [];
+      rawLines.forEach((line, li) => {
         const lineStart = li * beatsPerLine;
         const words = line.split(/\s+/).filter(Boolean);
         const wDur = (beatsPerLine * 0.85) / Math.max(1, words.length);
@@ -145,7 +177,31 @@ function buildSyncedLyricPhrase(
     }
   }
 
-  if (tokens.length === 0) return null;
+  // Live Style Preview when Word-Synced Lyrics is ON and song has no lyrics yet
+  if (tokens.length === 0) {
+    if (!showLyrics) return null;
+    const demoWords = (projectTitle.trim() ? `${projectTitle.trim()} — Live Word Sync` : 'Live Word Synced Lyrics Preview')
+      .split(/\s+/)
+      .slice(0, 6);
+    const cyclePos = ((timeSec * 1.45) % demoWords.length);
+    const activeIndex = Math.floor(cyclePos);
+    const frac = cyclePos - activeIndex;
+    const wordTokens: LyricWordToken[] = demoWords.map((w, i) => ({
+      word: w,
+      startBeat: i,
+      endBeat: i + 1,
+      progress: i === activeIndex ? frac : i < activeIndex ? 1 : 0,
+      active: i === activeIndex,
+      sung: i < activeIndex,
+    }));
+    return {
+      line: demoWords.join(' '),
+      words: wordTokens,
+      activeIndex,
+      startBeat: 0,
+      endBeat: demoWords.length,
+    };
+  }
 
   // Group into natural musical phrases (split on rest gap > 1.5 beats or max 7 words)
   const phrases: Array<Array<{ word: string; startBeat: number; endBeat: number }>> = [];
@@ -162,15 +218,18 @@ function buildSyncedLyricPhrase(
   }
   if (cur.length > 0) phrases.push(cur);
 
-  // Find active phrase (show slightly early by 0.35 beat for anticipation, linger 0.65 beat after last word)
+  // Find active phrase (show slightly early by 0.45 beat, linger 0.75 beat; if at beat 0 preview first phrase)
   let chosen: Array<{ word: string; startBeat: number; endBeat: number }> | null = null;
   for (const ph of phrases) {
-    const pStart = ph[0].startBeat - 0.35;
-    const pEnd = ph[ph.length - 1].endBeat + 0.65;
+    const pStart = ph[0].startBeat - 0.45;
+    const pEnd = ph[ph.length - 1].endBeat + 0.75;
     if (beat >= pStart && beat <= pEnd) {
       chosen = ph;
       break;
     }
+  }
+  if (!chosen && beat < 0.05 && phrases.length > 0) {
+    chosen = phrases[0];
   }
   if (!chosen) return null;
 
@@ -178,8 +237,8 @@ function buildSyncedLyricPhrase(
   const wordTokens: LyricWordToken[] = chosen.map((w, idx) => {
     const dur = Math.max(0.12, w.endBeat - w.startBeat);
     const prog = (beat - w.startBeat) / dur;
-    const active = beat >= w.startBeat - 0.04 && beat <= w.endBeat + 0.06;
-    const sung = beat > w.endBeat + 0.06;
+    const active = beat >= w.startBeat - 0.05 && beat <= w.endBeat + 0.08;
+    const sung = beat > w.endBeat + 0.08;
     if (active) activeIndex = idx;
     return {
       word: w.word,
@@ -192,7 +251,6 @@ function buildSyncedLyricPhrase(
   });
 
   if (activeIndex < 0) {
-    // Between two words in the same phrase: highlight the most recently sung word
     for (let i = wordTokens.length - 1; i >= 0; i--) {
       if (wordTokens[i].sung) {
         activeIndex = i;
@@ -222,14 +280,15 @@ export function buildVisualizerFrame(opts: FrameBuildOptions): {
   const beatPhase = ((beat % 1) + 1) % 1;
   const bar = Math.floor(beat / tsNum) + 1;
 
-  // Exact seamless musical loop phase (honors active loop range, otherwise exact 8-bar loop!)
+  // Exact seamless musical loop phase (honors active loop range, otherwise exact 8-bar loop; drifts smoothly when paused!)
   const loopLenBeats =
     project.transport.loop_enabled &&
     project.transport.loop_end_beat > project.transport.loop_start_beat + 0.5
       ? project.transport.loop_end_beat - project.transport.loop_start_beat
       : tsNum * 8;
   const loopOffset = project.transport.loop_enabled ? project.transport.loop_start_beat : 0;
-  const loopPhase = ((((beat - loopOffset) / loopLenBeats) % 1) + 1) % 1;
+  const rawLoop = (beat - loopOffset) / loopLenBeats + (opts.idleLoopOffset || 0);
+  const loopPhase = ((rawLoop % 1) + 1) % 1;
 
   const { sceneId, palette, cueIntensity, activeSection } = resolveEffectiveSceneAndPalette(
     project,
@@ -377,9 +436,21 @@ export function buildVisualizerFrame(opts: FrameBuildOptions): {
   }
 
   rawLyricWords.sort((a, b) => a.startBeat - b.startBeat);
+  // Sort particles youngest-first so active shooting stars never get dropped mid-flight!
+  particles.sort((a, b) => a.age - b.age);
+
   const customLyricsText =
     typeof settings.params?.lyrics_text === 'string' ? settings.params.lyrics_text : undefined;
-  const syncedPhrase = buildSyncedLyricPhrase(rawLyricWords, beat, customLyricsText, songBeats);
+  const syncedPhrase = buildSyncedLyricPhrase(
+    rawLyricWords,
+    beat,
+    bpm,
+    customLyricsText,
+    songBeats,
+    settings.show_lyrics,
+    timeSec,
+    settings.title_override?.trim() || project.name || '',
+  );
   const activeLyric = syncedPhrase
     ? {
         line: syncedPhrase.line,
@@ -516,7 +587,7 @@ export function buildVisualizerFrame(opts: FrameBuildOptions): {
     transient,
     spectrum: spectrum.slice(),
     activeNotes,
-    particles: particles.slice(-48),
+    particles: particles.slice(0, 48),
     activeLyric,
     syncedPhrase,
     lyricStyle: resolveLyricStyle(settings.params),

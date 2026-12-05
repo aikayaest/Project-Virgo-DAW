@@ -26,9 +26,9 @@ pub const BUILTIN_VISUALIZER_SCENES: &[(&str, &str, &str)] = &[
         "Spinning cover art disc, reactive harmonic halo, and synced Vocal Studio lyrics.",
     ),
     (
-        "horizon_grid",
-        "Synthwave Horizon Grid",
-        "3D perspective neon sun, bass-reactive grid terrain, and floating MIDI pitch ribbons.",
+        "winter_cabin",
+        "Winter Forest & Cabin",
+        "Moody December twilight pine forest, warm glowing cabin windows, curling chimney smoke, aurora mist, and 3-layer snowfall.",
     ),
     (
         "prism_ribbons",

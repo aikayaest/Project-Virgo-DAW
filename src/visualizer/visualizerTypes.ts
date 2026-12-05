@@ -91,10 +91,10 @@ export const BUILTIN_SCENES: BuiltinSceneMeta[] = [
     badge: 'Cover Art',
   },
   {
-    id: 'horizon_grid',
-    name: 'Solar Eclipse Outrun',
-    description: 'Raymarched 3D mountain valley, plasma solar eclipse, infinite BPM-locked neon highway & laser beams.',
-    badge: '3D Raymarch',
+    id: 'winter_cabin',
+    name: 'Winter Forest & Cabin',
+    description: 'Moody December twilight pines, warm glowing cabin windows, chimney smoke, aurora mist & 3-layer snowfall.',
+    badge: 'December',
   },
   {
     id: 'prism_ribbons',

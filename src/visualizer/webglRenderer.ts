@@ -46,12 +46,6 @@ float hash21(vec2 p) {
   return fract(p.x * p.y);
 }
 
-vec2 hash22(vec2 p) {
-  vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
-  p3 += dot(p3, p3.yzx + 33.33);
-  return fract((p3.xx + p3.yz) * p3.zy);
-}
-
 float noise(vec2 p) {
   vec2 i = floor(p);
   vec2 f = fract(p);
@@ -89,117 +83,120 @@ vec3 aces(vec3 x) {
 }
 
 vec3 finishGrade(vec3 col, vec2 uv) {
-  // Cinematic vignette
   vec2 q = uv - 0.5;
-  float vig = 1.0 - dot(q, q) * 0.72;
-  col *= clamp(vig, 0.25, 1.0);
-  // Subtle organic film grain
-  float grain = (hash21(uv * uRes + fract(uTime * 17.3)) - 0.5) * 0.032;
-  col = aces(col * (0.95 + uBloom * 0.22));
+  float vig = 1.0 - dot(q, q) * 0.68;
+  col *= clamp(vig, 0.3, 1.0);
+  float grain = (hash21(uv * uRes + fract(uTime * 17.3)) - 0.5) * 0.024;
+  col = aces(col * (0.96 + uBloom * 0.20));
   col += grain;
   return clamp(col, 0.0, 1.0);
 }
 `;
 
-// 1. Cyber Rain & Virgo Sky — Volumetric night nebula, bokeh skyline, wet puddle reflections & rain streaks
+// 1. Cyber Rain & Virgo Sky — Lower skyline strictly below 60% from top, vivid pouring 3-layer rain, wet reflections
 const FRAG_NEON_RAIN = COMMON_GLSL + `
 void main() {
   vec2 uv = vUv;
   float aspect = uRes.x / max(1.0, uRes.y);
   vec2 p = (uv - 0.5) * vec2(aspect, 1.0);
+  p /= (1.0 + uKick * 0.018);
 
-  // Subtle camera punch on kick
-  p /= (1.0 + uKick * 0.025);
-
-  float horizon = -0.14;
+  // Horizon low in frame so upper 58% sky stays 100% open for Virgo constellation & shooting stars
+  float horizon = -0.22;
   bool isWater = p.y < horizon;
   vec2 rp = p;
 
-  // Wet puddle ripple distortion below horizon (seamlessly periodic in uLoopPhase)
   float tau = uLoopPhase * 6.2831853;
   float rippleGlow = 0.0;
   if (isWater) {
-    float depth = max(0.01, horizon - p.y);
-    vec2 wuv = vec2(p.x / (depth + 0.16), 0.24 / (depth + 0.04));
-    float wave = sin(wuv.y * 8.0 - tau * 8.0 + fbm(wuv * 0.7) * 4.5) * 0.012 * (1.0 + uBass * 0.7);
-    // Concentric raindrop puddle ripples (integer cycles per loop -> zero seam!)
+    float depth = max(0.008, horizon - p.y);
+    vec2 wuv = vec2(p.x / (depth + 0.18), 0.22 / (depth + 0.04));
+    float wave = sin(wuv.y * 8.0 - tau * 10.0 + fbm(wuv * 0.7) * 4.0) * 0.011 * (1.0 + uBass * 0.6);
     for (int i = 0; i < 6; i++) {
       float fi = float(i);
-      float tCycle = fract(uLoopPhase * (4.0 + floor(mod(fi, 3.0)) * 2.0) + fi * 0.29);
-      vec2 center = vec2((hash11(fi * 19.1) - 0.5) * aspect * 1.4, horizon - 0.05 - hash11(fi * 7.3) * 0.28);
-      vec2 d = (p - center) * vec2(1.0, 3.4);
+      float tCycle = fract(uLoopPhase * (6.0 + floor(mod(fi, 3.0)) * 2.0) + fi * 0.29);
+      vec2 center = vec2((hash11(fi * 19.1) - 0.5) * aspect * 1.4, horizon - 0.04 - hash11(fi * 7.3) * 0.20);
+      vec2 d = (p - center) * vec2(1.0, 3.6);
       float dist = length(d);
-      float ring = exp(-abs(dist - tCycle * 0.34) * 52.0) * (1.0 - tCycle);
-      rippleGlow += ring * 0.45;
-      wave += ring * 0.01;
+      float ring = exp(-abs(dist - tCycle * 0.30) * 56.0) * (1.0 - tCycle);
+      rippleGlow += ring * 0.48;
+      wave += ring * 0.009;
     }
     rp.y = horizon + depth + wave;
-    rp.x += wave * 1.5;
+    rp.x += wave * 1.4;
   }
 
   // Deep atmospheric sky + circularly-looping FBM nebula
-  float skyT = clamp((rp.y - horizon) / 0.72, 0.0, 1.0);
-  vec3 col = mix(uBgBot, uBgTop, pow(skyT, 0.75));
-  vec2 drift = vec2(cos(tau), sin(tau)) * 0.42;
-  float neb = fbm(rp * 2.6 + drift);
-  float neb2 = fbm(rp * 4.6 - drift * 1.2);
-  col += uSecondary * neb * 0.22 * (0.6 + uMid * 0.8) * smoothstep(0.0, 0.8, skyT);
-  col += uPrimary * pow(neb2, 2.2) * 0.25 * (0.5 + uHigh * 0.9);
+  float skyT = clamp((rp.y - horizon) / 0.78, 0.0, 1.0);
+  vec3 col = mix(uBgBot, uBgTop, pow(skyT, 0.72));
+  vec2 drift = vec2(cos(tau), sin(tau)) * 0.45;
+  float neb = fbm(rp * 2.4 + drift);
+  float neb2 = fbm(rp * 4.4 - drift * 1.2);
+  col += uSecondary * neb * 0.20 * (0.6 + uMid * 0.7) * smoothstep(0.0, 0.85, skyT);
+  col += uPrimary * pow(neb2, 2.2) * 0.22 * (0.5 + uHigh * 0.8);
 
-  // Volumetric horizon bloom & spectrum silhouette skyline
+  // Subtle background starfield dust in upper sky
+  if (!isWater && p.y > -0.04) {
+    vec2 suv = floor(p * 170.0);
+    float st = step(0.994, hash21(suv)) * (0.45 + 0.55 * sin(tau * 3.0 + suv.x * 1.7));
+    col += vec3(0.85, 0.92, 1.0) * st * smoothstep(-0.04, 0.25, p.y) * 0.55;
+  }
+
+  // Volumetric horizon bloom
   float hDist = abs(rp.y - horizon);
   float sBand = spec(clamp(rp.x * 0.42 + 0.5, 0.0, 1.0));
-  col += mix(uPrimary, uAccent, 0.4 + 0.4 * sin(tau + rp.x)) * exp(-hDist * 11.0) * (0.45 + uBass * 0.85 + sBand * 0.45);
+  col += mix(uPrimary, uAccent, 0.4 + 0.4 * sin(tau + rp.x)) * exp(-hDist * 13.0) * (0.42 + uBass * 0.75 + sBand * 0.4);
 
-  // Out-of-focus neon city bokeh orbs near horizon (periodic pulse)
-  for (int i = 0; i < 14; i++) {
+  // Out-of-focus neon city bokeh strictly near horizon
+  for (int i = 0; i < 12; i++) {
     float fi = float(i);
     float bx = (hash11(fi * 13.7 + 1.1) - 0.5) * aspect * 1.65;
-    float by = horizon + 0.03 + hash11(fi * 29.3 + 2.7) * 0.24;
-    float rad = 0.016 + hash11(fi * 5.9) * 0.038;
-    float pulse = 0.65 + 0.35 * sin(tau * (2.0 + floor(mod(fi, 3.0))) + fi) + spec(fi / 14.0) * 0.65;
+    float by = horizon + 0.02 + hash11(fi * 29.3 + 2.7) * 0.12;
+    float rad = 0.014 + hash11(fi * 5.9) * 0.026;
+    float pulse = 0.65 + 0.35 * sin(tau * (2.0 + floor(mod(fi, 3.0))) + fi) + spec(fi / 12.0) * 0.55;
     float d = length(rp - vec2(bx, by));
-    float bokeh = smoothstep(rad, rad * 0.25, d) * 0.22 * pulse;
-    float rim = exp(-abs(d - rad * 0.78) * 140.0) * 0.18 * pulse;
+    float bokeh = smoothstep(rad, rad * 0.25, d) * 0.20 * pulse;
+    float rim = exp(-abs(d - rad * 0.78) * 140.0) * 0.16 * pulse;
     vec3 bCol = mod(fi, 3.0) < 1.0 ? uPrimary : (mod(fi, 3.0) < 2.0 ? uAccent : uSecondary);
     col += bCol * (bokeh + rim);
   }
 
-  // Distant cyberpunk skyline towers driven by spectrum
-  float bxCell = floor((rp.x + 2.0) * 18.0);
-  float towerH = 0.02 + hash11(bxCell * 3.17) * 0.13 + spec(fract(bxCell * 0.07)) * 0.09;
+  // Distant low skyline towers strictly capped below p.y = -0.08 (never clips Virgo constellation!)
+  float bxCell = floor((rp.x + 2.0) * 20.0);
+  float towerH = 0.015 + hash11(bxCell * 3.17) * 0.085 + spec(fract(bxCell * 0.07)) * 0.038;
   if (rp.y > horizon && rp.y < horizon + towerH) {
-    col *= 0.28;
-    vec2 win = fract(vec2(rp.x * 18.0, (rp.y - horizon) * 58.0));
-    float wOn = step(0.68, hash21(vec2(bxCell, floor((rp.y - horizon) * 58.0))));
+    col *= 0.26;
+    vec2 win = fract(vec2(rp.x * 20.0, (rp.y - horizon) * 68.0));
+    float wOn = step(0.68, hash21(vec2(bxCell, floor((rp.y - horizon) * 68.0))));
     float wMask = step(0.25, win.x) * step(win.x, 0.75) * step(0.3, win.y) * step(win.y, 0.7);
-    col += mix(uPrimary, uAccent, hash11(bxCell * 9.1)) * wOn * wMask * 0.45 * (0.6 + uEnergy * 0.6);
+    col += mix(uPrimary, uAccent, hash11(bxCell * 9.1)) * wOn * wMask * 0.45 * (0.65 + uEnergy * 0.55);
   }
 
-  // Darken & add specular shimmer on wet reflection surface
+  // Wet asphalt reflection plane
   if (isWater) {
-    float fade = exp(-(horizon - p.y) * 2.6);
-    col = mix(uBgTop * 0.45, col * 0.78, fade);
-    col += uPrimary * rippleGlow * (0.4 + uEnergy * 0.8);
+    float fade = exp(-(horizon - p.y) * 2.8);
+    col = mix(uBgTop * 0.42, col * 0.78, fade);
+    col += uPrimary * rippleGlow * (0.42 + uEnergy * 0.75);
   }
 
-  // Multi-layer slanted neon rain streaks (integer cycles per loop -> seamless loop!)
-  for (int layer = 0; layer < 2; layer++) {
+  // 3 vivid pouring rain layers (fast downward motion, seamless periodic wrap!)
+  for (int layer = 0; layer < 3; layer++) {
     float fl = float(layer);
-    vec2 ruv = p * vec2(26.0 + fl * 18.0, 4.2 + fl * 2.5);
-    ruv.x += ruv.y * 0.22;
+    float scaleX = 24.0 + fl * 16.0;
+    float scaleY = 3.2 + fl * 1.8;
+    vec2 ruv = vec2(p.x * scaleX + p.y * (4.5 + fl * 2.0), p.y * scaleY);
     float colId = floor(ruv.x);
-    float cycles = 12.0 + floor(hash11(colId * 11.3 + fl * 5.0) * 10.0);
-    ruv.y += uLoopPhase * cycles + hash11(colId * 7.1) * 10.0;
+    // High integer cycle counts so rain visibly pours down continuously
+    float cycles = 26.0 + floor(hash11(colId * 11.3 + fl * 7.0) * 18.0);
+    ruv.y += uLoopPhase * cycles + hash11(colId * 5.7 + fl) * 17.0;
     vec2 gv = fract(ruv) - 0.5;
-    float streak = smoothstep(0.08, 0.0, abs(gv.x)) * smoothstep(0.45, -0.35, gv.y) * smoothstep(-0.5, -0.1, gv.y);
-    float vis = step(0.58 + fl * 0.14, hash21(vec2(colId, mod(floor(ruv.y), cycles))));
-    col += mix(uPrimary, vec3(1.0), 0.35) * streak * vis * (0.28 - fl * 0.1) * (0.7 + uHigh * 0.7);
+    float streak = smoothstep(0.085, 0.0, abs(gv.x)) * smoothstep(0.46, -0.36, gv.y) * smoothstep(-0.5, -0.05, gv.y);
+    float vis = step(0.52 + fl * 0.12, hash21(vec2(colId, mod(floor(ruv.y), cycles))));
+    col += mix(uPrimary, vec3(0.92, 0.96, 1.0), 0.45) * streak * vis * (0.34 - fl * 0.08) * (0.75 + uHigh * 0.6);
   }
 
-  // Chromatic aberration edge punch on transients
-  col.r += uTransient * 0.045 * smoothstep(0.2, 0.9, length(p));
-  col.b += uTransient * 0.035 * smoothstep(0.2, 0.9, length(p));
+  col.r += uTransient * 0.038 * smoothstep(0.25, 0.9, length(p));
+  col.b += uTransient * 0.030 * smoothstep(0.25, 0.9, length(p));
 
   gl_FragColor = vec4(finishGrade(col, uv), 1.0);
 }
@@ -214,9 +211,8 @@ void main() {
   float r = length(p);
   float angle = atan(p.y, p.x);
 
-  // Circularly-looping domain-warped cosmic nebula backdrop (seamless in uLoopPhase)
   float tau = uLoopPhase * 6.2831853;
-  vec2 orbit = vec2(cos(tau), sin(tau)) * 0.55;
+  vec2 orbit = vec2(cos(tau), sin(tau)) * 0.58;
   vec2 q = vec2(fbm(p * 2.2 + orbit), fbm(p * 2.2 - orbit + 4.1));
   float f = fbm(p * 2.8 + q * 1.9 + orbit * 0.6);
 
@@ -224,14 +220,12 @@ void main() {
   col += uSecondary * pow(f, 1.8) * 0.55 * (0.55 + uMid * 0.85);
   col += uPrimary * pow(fbm(p * 4.5 - q * 1.5), 2.4) * 0.45 * (0.5 + uHigh * 0.9);
 
-  // Radial volumetric caustic rays behind the vinyl disc
   float rayVal = pow(0.5 + 0.5 * sin(angle * 8.0 + tau * 2.0 + f * 3.0), 3.0);
   float raySpec = spec(fract(angle / 6.28318 + 0.5));
   float halo = exp(-abs(r - 0.26) * 7.5) * (0.55 + uBass * 1.1 + raySpec * 0.75);
   col += mix(uPrimary, uAccent, 0.5 + 0.5 * sin(angle * 2.0 - tau)) * rayVal * exp(-r * 2.4) * (0.4 + uEnergy * 0.75);
   col += uGlow * halo * 0.9;
 
-  // Expanding bass-locked sonic shockwave rings
   for (int i = 0; i < 3; i++) {
     float fi = float(i);
     float phase = fract(uLoopPhase * 8.0 + fi * 0.333);
@@ -240,7 +234,6 @@ void main() {
     col += mix(uPrimary, uSecondary, phase) * ring;
   }
 
-  // Floating luminous dust embers (integer orbital periods -> zero seam!)
   for (int i = 0; i < 18; i++) {
     float fi = float(i);
     float a = fi * 2.39996 + tau * (1.0 + floor(mod(fi, 2.0)));
@@ -254,97 +247,113 @@ void main() {
 }
 `;
 
-// 3. Solar Eclipse Outrun — 3D mountain valley, plasma solar eclipse & infinite BPM-locked neon highway
-const FRAG_HORIZON_GRID = COMMON_GLSL + `
+// 3. Moody December Winter Forest & Cabin — Twilight alpine ridges, crescent moon, northern aurora, warm cabin snow glow & 3-layer snowfall
+const FRAG_WINTER_CABIN = COMMON_GLSL + `
+float snowLayer(vec2 p, float scale, float speedCycles, float wind, float phase, float size) {
+  vec2 uv = p * scale;
+  uv.x += sin(phase * 6.2831853 + uv.y * 0.45) * wind - phase * speedCycles * 0.32;
+  uv.y += phase * speedCycles;
+  vec2 id = floor(uv);
+  vec2 gv = fract(uv) - 0.5;
+  vec2 rnd = vec2(hash21(id), hash21(id + 47.2));
+  vec2 pos = (rnd - 0.5) * 0.72;
+  float d = length(gv - pos);
+  float flake = smoothstep(size, size * 0.18, d);
+  float alpha = 0.45 + 0.55 * hash21(id + 13.7);
+  return flake * alpha;
+}
+
 void main() {
   vec2 uv = vUv;
   float aspect = uRes.x / max(1.0, uRes.y);
   vec2 p = (uv - 0.5) * vec2(aspect, 1.0);
+  float tau = uLoopPhase * 6.2831853;
 
-  // Subtle vertical kick camera bounce
-  p.y += uKick * 0.012;
-  float horizon = 0.04;
+  // Deep moody December winter twilight sky
+  vec3 skyDeep = mix(vec3(0.025, 0.045, 0.095), uBgTop, 0.35);
+  vec3 skyHorizon = mix(vec3(0.08, 0.14, 0.22), uBgBot, 0.35);
+  float skyGrad = clamp(uv.y * 1.15, 0.0, 1.0);
+  vec3 col = mix(skyHorizon, skyDeep, pow(skyGrad, 0.85));
 
-  vec3 col = mix(uBgBot, uBgTop, smoothstep(horizon, 0.55, p.y));
+  // Subtle winter northern aurora ribbons dancing softly in the upper sky
+  vec2 aUv = vec2(p.x * 1.7 + cos(tau) * 0.35, p.y * 2.4 - sin(tau) * 0.18);
+  float aurWave = fbm(aUv + vec2(fbm(aUv * 1.4), 0.0));
+  float aurCurtain = smoothstep(0.04, 0.45, p.y) * smoothstep(0.55, 0.18, p.y) * pow(aurWave, 2.3);
+  vec3 aurCol = mix(vec3(0.20, 0.78, 0.68), uPrimary, 0.55);
+  col += aurCol * aurCurtain * (0.38 + uMid * 0.55 + uHigh * 0.45);
 
-  // Starry upper night sky
-  if (p.y > horizon) {
-    vec2 suv = floor(p * 180.0);
-    float star = step(0.994, hash21(suv)) * (0.5 + 0.5 * sin(uTime * 3.0 + suv.x));
-    col += vec3(0.9, 0.95, 1.0) * star * smoothstep(horizon, 0.35, p.y) * (0.6 + uHigh * 0.7);
+  // Soft winter starfield in upper sky
+  if (p.y > 0.05) {
+    vec2 stId = floor(p * 165.0);
+    float st = step(0.993, hash21(stId)) * (0.45 + 0.55 * sin(tau * 2.0 + stId.x));
+    col += vec3(0.86, 0.93, 1.0) * st * smoothstep(0.05, 0.38, p.y) * 0.65;
   }
 
-  // Plasma Solar Eclipse sitting on the horizon
-  vec2 sunPos = vec2(0.0, horizon + 0.16);
-  float sunD = length(p - sunPos);
-  float sunR = 0.205 + uBass * 0.018;
-  float corona = exp(-abs(sunD - sunR) * 18.0) * (0.85 + uEnergy * 0.9);
-  float sunGlow = exp(-sunD * 3.8) * (0.55 + uBass * 0.7);
-  col += mix(uAccent, uSecondary, 0.5) * sunGlow;
-  col += mix(uPrimary, uAccent, 0.65) * corona * (0.7 + 0.3 * fbm(vec2(atan(p.y - sunPos.y, p.x) * 4.0, uTime * 1.4)));
+  // Luminous winter crescent moon + atmospheric ice halo (upper left)
+  vec2 moonPos = vec2(-aspect * 0.31, 0.30);
+  float md = length(p - moonPos);
+  float moonGlow = exp(-md * 5.8) * (0.42 + uHigh * 0.25);
+  float iceHalo = exp(-abs(md - 0.145) * 42.0) * 0.12;
+  col += vec3(0.75, 0.88, 1.0) * (moonGlow + iceHalo);
+  float moonDisc = smoothstep(0.048, 0.044, md);
+  float moonCut = smoothstep(0.044, 0.040, length(p - (moonPos + vec2(0.017, 0.008))));
+  col = mix(col, vec3(0.96, 0.98, 1.0), clamp(moonDisc - moonCut * 0.92, 0.0, 1.0));
 
-  if (sunD < sunR && p.y > horizon) {
-    float sg = clamp((p.y - horizon) / (sunR * 1.85), 0.0, 1.0);
-    vec3 sunCol = mix(uAccent, mix(uSecondary, uPrimary, sg), sg);
-    // Crisp retro atmospheric slices near bottom of sun
-    float stripe = step(0.18, fract(p.y * 28.0 - uTime * 0.4)) + smoothstep(0.28, 0.55, sg);
-    col = mix(col, sunCol * 1.35, clamp(stripe, 0.0, 1.0));
+  // Distant misty alpine mountain ridges (2 layers)
+  float ridge1 = -0.02 + fbm(vec2(p.x * 1.9 + 2.1, 0.7)) * 0.24;
+  float ridge2 = -0.10 + fbm(vec2(p.x * 3.1 + 6.4, 1.8)) * 0.17;
+  if (p.y < ridge1) {
+    float mist = smoothstep(-0.22, ridge1, p.y);
+    col = mix(vec3(0.06, 0.10, 0.17), vec3(0.11, 0.17, 0.26), mist);
+  }
+  if (p.y < ridge2) {
+    float mist2 = smoothstep(-0.26, ridge2, p.y);
+    col = mix(vec3(0.035, 0.06, 0.11), vec3(0.075, 0.12, 0.19), mist2);
   }
 
-  // Procedural 3D-layered mountain silhouettes flanking the valley
-  if (p.y > horizon) {
-    float valley = smoothstep(0.14, 0.62, abs(p.x));
-    float m1 = (fbm(vec2(p.x * 3.2, 1.5)) * 0.26 + spec(clamp(abs(p.x), 0.0, 1.0)) * 0.07) * valley;
-    float m2 = (fbm(vec2(p.x * 6.4 + 4.2, 3.1)) * 0.16) * valley;
-    if (p.y < horizon + m1) {
-      float edge = exp(-abs(p.y - (horizon + m1)) * 90.0);
-      col = uBgTop * 0.45 + uSecondary * edge * (0.8 + uMid * 0.9);
-    }
-    if (p.y < horizon + m2) {
-      float edge2 = exp(-abs(p.y - (horizon + m2)) * 110.0);
-      col = uBgTop * 0.25 + uPrimary * edge2 * (0.9 + uBass * 0.8);
-    }
+  // Snow-covered forest clearing ground (bottom 32% of frame)
+  float snowHill = -0.18 + sin(p.x * 2.2 + 0.5) * 0.025 + fbm(vec2(p.x * 3.5, 4.2)) * 0.03;
+  if (p.y < snowHill) {
+    float snowDepth = clamp((snowHill - p.y) / 0.34, 0.0, 1.0);
+    vec3 coldSnow = mix(vec3(0.14, 0.21, 0.32), vec3(0.07, 0.11, 0.18), snowDepth);
+    // Subtle moonlit snow sheen
+    float sparkle = step(0.985, hash21(floor(p * 240.0))) * (0.4 + 0.6 * sin(tau * 4.0 + p.x * 30.0));
+    col = coldSnow + vec3(0.65, 0.82, 1.0) * sparkle * 0.22;
+
+    // Warm golden light spill from the cozy cabin windows onto the snow clearing!
+    vec2 cabinSpillPos = vec2(0.04, snowHill - 0.02);
+    vec2 sd = (p - cabinSpillPos) * vec2(1.0, 2.4);
+    float warmSpill = exp(-length(sd) * 4.8) * (0.72 + uBass * 0.55 + uEnergy * 0.35);
+    col += vec3(1.0, 0.62, 0.24) * warmSpill * 0.85;
   }
 
-  // Infinite 3D perspective neon highway grid locked to BPM
-  if (p.y <= horizon) {
-    float depth = max(0.006, horizon - p.y);
-    float z = 0.55 / depth;
-    float x = p.x * z;
-    float zScroll = z + uBeat * 2.0;
+  // Warm atmospheric hearth glow behind the cabin
+  vec2 hearthPos = vec2(0.04, -0.12);
+  float hearthGlow = exp(-length(p - hearthPos) * 4.6) * (0.42 + uBass * 0.45 + uKick * 0.25);
+  col += vec3(1.0, 0.58, 0.20) * hearthGlow * 0.65;
 
-    // Perspective grid lines with anti-aliased glow
-    float gx = abs(fract(x * 0.75 + 0.5) - 0.5);
-    float gz = abs(fract(zScroll * 0.5 + 0.5) - 0.5);
-    float lineX = exp(-gx * 26.0 * (1.0 / max(0.6, z * 0.18)));
-    float lineZ = exp(-gz * 22.0);
-    float grid = max(lineX, lineZ);
+  // Low valley ground mist drifting smoothly
+  float valleyMist = exp(-abs(p.y - (-0.16)) * 12.0) * fbm(vec2(p.x * 2.8 + cos(tau) * 0.5, p.y * 4.0));
+  col += vec3(0.28, 0.42, 0.58) * valleyMist * 0.26;
 
-    // Center highway specular sun reflection
-    float roadRefl = exp(-abs(p.x) * (5.0 + depth * 12.0)) * (0.45 + uBass * 0.7);
-    float fog = exp(-z * 0.075);
-
-    vec3 floorCol = uBgTop * 0.35;
-    floorCol += mix(uPrimary, uAccent, clamp(abs(p.x) * 1.4, 0.0, 1.0)) * grid * fog * (0.85 + uEnergy * 0.9);
-    floorCol += mix(uAccent, uSecondary, 0.4) * roadRefl * fog;
-    col = floorCol;
-  }
-
-  // Horizon plasma seam
-  col += mix(uAccent, vec3(1.0), 0.35) * exp(-abs(p.y - horizon) * 95.0) * (0.9 + uBass * 1.1);
+  // 3-layer depth-of-field falling winter snow (seamless periodic loop!)
+  float snowFar = snowLayer(p, 22.0, 6.0, 0.55, uLoopPhase, 0.14) * 0.42;
+  float snowMid = snowLayer(p + vec2(3.1, 1.7), 12.0, 9.0, 0.75, uLoopPhase, 0.18) * 0.70;
+  float snowNear = snowLayer(p + vec2(7.4, 4.3), 6.2, 14.0, 0.95, uLoopPhase, 0.26) * 0.45;
+  col += vec3(0.88, 0.94, 1.0) * (snowFar + snowMid + snowNear) * (0.8 + uHigh * 0.35);
 
   gl_FragColor = vec4(finishGrade(col, uv), 1.0);
 }
 `;
 
-// 4. Liquid Aurora Silk — Multi-octave domain-warped FBM fluid with prismatic spectral dispersion
+// 4. Liquid Aurora Silk — Triple domain-warped FBM fluid with prismatic spectral dispersion
 const FRAG_PRISM_RIBBONS = COMMON_GLSL + `
 void main() {
   vec2 uv = vUv;
   float aspect = uRes.x / max(1.0, uRes.y);
   vec2 p = (uv - 0.5) * vec2(aspect, 1.0);
   float tau = uLoopPhase * 6.2831853;
-  // Triple domain-warped fluid silk (circularly periodic in tau -> 100% seamless loop!)
+
   vec2 orbit1 = vec2(cos(tau), sin(tau)) * 0.75;
   vec2 orbit2 = vec2(cos(tau * 2.0 + 1.4), sin(tau * 2.0 + 1.4)) * 0.45;
   vec2 q = vec2(
@@ -357,7 +366,6 @@ void main() {
   );
   float f = fbm(p * 2.2 + 2.2 * r);
 
-  // Chromatic dispersion across R/G/B samples driven by bass + transient
   float disp = 0.03 + uBass * 0.055 + uTransient * 0.04;
   float fR = fbm((p + vec2(disp, 0.0)) * 2.2 + 2.2 * r);
   float fB = fbm((p - vec2(disp, 0.0)) * 2.2 + 2.2 * r);
@@ -368,15 +376,13 @@ void main() {
   silk += uSecondary * smoothstep(0.32, 0.88, f) * (0.7 + uMid * 0.85);
   silk += uAccent * smoothstep(0.38, 0.92, fB) * (0.75 + uHigh * 0.95);
 
-  // Luminous silk fold ridges driven by audio spectrum
   float ridge = pow(1.0 - abs(f * 2.0 - 1.0), 5.0);
   float sVal = spec(clamp(uv.x, 0.0, 1.0));
   col = mix(col, silk, 0.82);
   col += mix(uGlow, vec3(1.0), 0.35) * ridge * (0.45 + uEnergy * 0.95 + sVal * 0.7);
 
-  // Cosmic dust sparkle
   vec2 st = floor(p * 140.0 + q * 4.0);
-  float spark = step(0.995, hash21(st)) * (0.4 + 0.6 * sin(uTime * 4.0 + st.x));
+  float spark = step(0.995, hash21(st)) * (0.4 + 0.6 * sin(tau * 4.0 + st.x));
   col += vec3(1.0) * spark * (0.4 + uHigh * 0.9);
 
   gl_FragColor = vec4(finishGrade(col, uv), 1.0);
@@ -401,13 +407,11 @@ void main() {
   vec2 uv = vUv;
   float aspect = uRes.x / max(1.0, uRes.y);
   vec2 p = (uv - 0.5) * vec2(aspect, 1.0);
-
   float tau = uLoopPhase * 6.2831853;
-  // Atmospheric stage haze (circularly periodic in tau)
+
   float haze = fbm(p * 2.5 + vec2(cos(tau), sin(tau)) * 0.5);
   vec3 col = mix(uBgBot, uBgTop, clamp(uv.y, 0.0, 1.0)) * (0.75 + haze * 0.45);
 
-  // 4 sweeping volumetric concert spotlights from stage truss (seamless integer cycles)
   float a1 = -1.25 + sin(tau * 2.0) * 0.48;
   float a2 = -1.62 + cos(tau * 2.0 + 1.2) * 0.42;
   float a3 = -1.52 + sin(tau * 3.0 + 2.4) * 0.42;
@@ -422,11 +426,9 @@ void main() {
   col += uPrimary * (b1 + b3) * dust * (0.42 + uBass * 0.75);
   col += uSecondary * (b2 + b4) * dust * (0.42 + uMid * 0.75);
 
-  // Anamorphic horizontal concert lens flare pulsing on kick
   float flare = exp(-abs(p.y) * (36.0 - uKick * 14.0)) * exp(-abs(p.x) * 1.45);
   col += mix(uAccent, vec3(1.0), 0.4) * flare * (0.28 + uKick * 0.85 + uTransient * 0.5);
 
-  // Bottom spectrum stage floor wash
   float sBand = spec(clamp(uv.x, 0.0, 1.0));
   float floorWash = exp(-uv.y * 5.2) * (0.25 + sBand * 0.85 + uBass * 0.5);
   col += mix(uPrimary, uAccent, uv.x) * floorWash * 0.65;
@@ -438,7 +440,8 @@ void main() {
 const SHADERS: Record<string, string> = {
   neon_rain: FRAG_NEON_RAIN,
   vinyl_stage: FRAG_VINYL_STAGE,
-  horizon_grid: FRAG_HORIZON_GRID,
+  winter_cabin: FRAG_WINTER_CABIN,
+  horizon_grid: FRAG_WINTER_CABIN, // legacy alias seamlessly upgraded to Winter Forest & Cabin
   prism_ribbons: FRAG_PRISM_RIBBONS,
   kinetic_lyrics: FRAG_KINETIC_LYRICS,
 };
@@ -511,8 +514,8 @@ export class VirgoWebGLRenderer {
     const existing = this.programs.get(key);
     if (existing) return existing;
 
-    const vs = this.compileShader(gl.VERTEX_SHADER, VERT_SRC);
-    const fs = this.compileShader(gl.FRAGMENT_SHADER, SHADERS[key]);
+    const vs = this.compileShader(gl.VERTEX_SHADER, VERT_SRC, `${key}:vs`);
+    const fs = this.compileShader(gl.FRAGMENT_SHADER, SHADERS[key], `${key}:fs`);
     if (!vs || !fs) return null;
 
     const prog = gl.createProgram();
@@ -524,6 +527,7 @@ export class VirgoWebGLRenderer {
     gl.deleteShader(fs);
 
     if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+      console.warn('[VirgoWebGL] Program link failed:', key, gl.getProgramInfoLog(prog));
       gl.deleteProgram(prog);
       return null;
     }
@@ -531,13 +535,14 @@ export class VirgoWebGLRenderer {
     return prog;
   }
 
-  private compileShader(type: number, src: string): WebGLShader | null {
+  private compileShader(type: number, src: string, label: string): WebGLShader | null {
     const gl = this.gl!;
     const sh = gl.createShader(type);
     if (!sh) return null;
     gl.shaderSource(sh, src);
     gl.compileShader(sh);
     if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+      console.warn('[VirgoWebGL] Shader compile failed:', label, gl.getShaderInfoLog(sh));
       gl.deleteShader(sh);
       return null;
     }
@@ -560,7 +565,6 @@ export class VirgoWebGLRenderer {
     gl.viewport(0, 0, w, h);
     gl.useProgram(prog);
 
-    // Upload 64-band smoothed audio/MIDI spectrum into 1D texture
     for (let i = 0; i < 64; i++) {
       const v = Math.max(0, Math.min(255, Math.round((frame.spectrum[i] || 0) * 255)));
       const idx = i * 4;

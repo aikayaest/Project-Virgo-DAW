@@ -294,13 +294,14 @@ export const VisualizerModeView: React.FC = () => {
         } else {
           clk.lastIpcBeat = ipcBeat;
           clk.smoothBeat = ipcBeat;
-          clk.idleOffsetSec += dtSec * 0.25;
+          clk.idleOffsetSec += dtSec;
         }
 
         const beat = Math.max(0, clk.smoothBeat);
         const timeSec = playing
           ? beatToSeconds(project, beat)
           : beatToSeconds(project, beat) + clk.idleOffsetSec;
+        const idleLoopOffset = playing ? 0 : clk.idleOffsetSec / 16.0;
 
         const { frame, effectiveSceneId } = buildVisualizerFrame({
           project,
@@ -309,6 +310,7 @@ export const VisualizerModeView: React.FC = () => {
           height: previewDims.h,
           beat,
           timeSec,
+          idleLoopOffset,
           meters: pb.meters,
           state: animStateRef.current,
         });
@@ -1004,14 +1006,14 @@ export const VisualizerModeView: React.FC = () => {
                   </label>
 
                   <textarea
-                    rows={2}
+                    rows={3}
                     value={typeof settings.params?.lyrics_text === 'string' ? settings.params.lyrics_text : ''}
                     onChange={(e) =>
                       patchVisualizer({
                         params: { ...settings.params, lyrics_text: e.target.value },
                       })
                     }
-                    placeholder="Optional lyrics (auto-uses Vocal Studio syllables if empty)…"
+                    placeholder="Paste lyrics or [00:12.50] LRC lines (auto-uses Vocal Studio syllables if empty)…"
                     className="w-full studio-input px-2 py-1 text-[10.5px] resize-none"
                   />
                 </div>
