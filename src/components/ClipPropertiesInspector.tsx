@@ -152,6 +152,7 @@ export const ClipPropertiesInspector: React.FC<{ embeddedInDock?: boolean }> = (
   );
   const { lang } = useI18n();
   const tr = lang === 'tr';
+  const rightWidth = useWorkspaceStore((s) => s.rightInspectorWidth);
 
   const track = useMemo(
     () => project?.tracks.find((t) => t.id === selectedTrackId) || project?.tracks[0] || null,
@@ -226,7 +227,7 @@ export const ClipPropertiesInspector: React.FC<{ embeddedInDock?: boolean }> = (
     });
   };
 
-  if (!showInspector) return null;
+  if (!embeddedInDock && !showInspector) return null;
 
   // Always show all 38 presets (server catalog if loaded, built-in fallback otherwise)
   const presets: VoiceChangerPresetMeta[] =
@@ -413,10 +414,6 @@ export const ClipPropertiesInspector: React.FC<{ embeddedInDock?: boolean }> = (
   const satMod = getFx('saturation');
   const compMod = getFx('compressor');
   const activeFxCount = (track?.fx || []).filter((m) => m.enabled).length;
-
-  const rightWidth = useWorkspaceStore((s) => s.rightInspectorWidth);
-
-  if (!embeddedInDock && !showInspector) return null;
 
   return (
     <aside
