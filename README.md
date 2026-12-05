@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-2.0.0-4ade80?style=flat-square&logo=github" alt="Version 2.0.0" /></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-2.0.1-4ade80?style=flat-square&logo=github" alt="Version 2.0.1" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-facc15?style=flat-square" alt="MIT License" /></a>
   <img src="https://img.shields.io/badge/platform-Windows%2010%2F11-38bdf8?style=flat-square&logo=windows" alt="Windows 10/11" />
   <img src="https://img.shields.io/badge/plugins-Isolated%20CLAP%20%2B%20VST3-ec4899?style=flat-square" alt="Isolated CLAP + VST3" />
