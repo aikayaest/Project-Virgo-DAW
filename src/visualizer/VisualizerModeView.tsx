@@ -27,12 +27,12 @@ import {
   CustomVisualizerSummary,
   CustomVisualizerTemplate,
   DetectedLyricPhraseMeta,
-  LyricAnimId,
   LyricFontId,
   LyricPhraseOverride,
   LyricPositionId,
   LyricStyleConfig,
   LyricStyleId,
+  LyricWordOverride,
   normalizeVisualizerSettings,
   PerSceneConfig,
   resolveEffectiveSettingsForScene,
@@ -103,6 +103,8 @@ export const VisualizerModeView: React.FC = () => {
   });
   const [detectedPhrases, setDetectedPhrases] = useState<DetectedLyricPhraseMeta[]>([]);
   const [showTimingTuner, setShowTimingTuner] = useState(false);
+  const [expandedPhraseKey, setExpandedPhraseKey] = useState<string | null>(null);
+  const [tapSyncState, setTapSyncState] = useState<{ phraseKey: string; wordIndex: number } | null>(null);
 
   // Export MP4 state
   const [exportRes, setExportRes] = useState<'720p' | '1080p'>('720p');
@@ -371,8 +373,14 @@ export const VisualizerModeView: React.FC = () => {
             prev.every(
               (p, i) =>
                 p.key === frame.allPhrases[i].key &&
+                p.words.length === frame.allPhrases[i].words.length &&
                 Math.abs(p.startBeat - frame.allPhrases[i].startBeat) < 0.001 &&
-                Math.abs(p.endBeat - frame.allPhrases[i].endBeat) < 0.001,
+                Math.abs(p.endBeat - frame.allPhrases[i].endBeat) < 0.001 &&
+                p.words.every(
+                  (w, wi) =>
+                    Math.abs(w.startBeat - frame.allPhrases[i].words[wi].startBeat) < 0.001 &&
+                    Math.abs(w.endBeat - frame.allPhrases[i].words[wi].endBeat) < 0.001,
+                ),
             )
           ) {
             return prev;
@@ -1044,51 +1052,35 @@ export const VisualizerModeView: React.FC = () => {
                     </span>
                   </div>
 
-                  {/* 8 Pro Fonts + 6 Visual Text Styles */}
+                  {/* 6 Distinct Typography Looks + 6 Radically Different Caption Engines */}
                   <div className="grid grid-cols-2 gap-1.5">
                     <select
-                      aria-label="Lyric font"
+                      aria-label="Lyric typography"
                       value={ls.font}
                       onChange={(e) => updateLyricStyle({ font: e.target.value as LyricFontId })}
                       className="studio-input py-1 px-1.5 text-[10.5px]"
                     >
-                      <option value="editorial">Editorial Serif</option>
-                      <option value="cinema_light">Cinema Thin</option>
-                      <option value="sans">Modern Clean</option>
-                      <option value="geometric">Geometric Bold</option>
-                      <option value="classic">Classic Garamond</option>
-                      <option value="script">Handwritten Script</option>
-                      <option value="mono">Studio Mono</option>
-                      <option value="poster">Heavy Poster</option>
+                      <option value="editorial_italic">Editorial Italic</option>
+                      <option value="cinema_wide">Cinema Wide Thin</option>
+                      <option value="bold_grotesk">Bold Poster Grotesk</option>
+                      <option value="handwritten">Handwritten Script</option>
+                      <option value="studio_mono">Studio Monospace</option>
+                      <option value="classic_serif">Classic Garamond</option>
                     </select>
                     <select
-                      aria-label="Lyric text style"
+                      aria-label="Lyric caption engine"
                       value={ls.style}
                       onChange={(e) => updateLyricStyle({ style: e.target.value as LyricStyleId })}
                       className="studio-input py-1 px-1.5 text-[10.5px]"
                     >
-                      <option value="karaoke_glow">Karaoke Glow</option>
-                      <option value="cinema_clean">Cinema Minimal</option>
-                      <option value="gradient_gold">Metallic Gold</option>
-                      <option value="frosted_glass">Frosted Glass</option>
-                      <option value="pop_word">Kinetic Pop Word</option>
-                      <option value="outline_neon">Hollow Neon</option>
+                      <option value="blur_focus">Rack-Focus Blur</option>
+                      <option value="highlight_box">Sliding Highlight Box</option>
+                      <option value="karaoke_wipe">Pixel Karaoke Wipe</option>
+                      <option value="kinetic_impact">Kinetic RGB Slam</option>
+                      <option value="typewriter_cursor">Typewriter Cursor</option>
+                      <option value="spotlight_beam">Stage Spotlight Sweep</option>
                     </select>
                   </div>
-
-                  {/* 5 Pro Motion Animations */}
-                  <select
-                    aria-label="Lyric motion animation"
-                    value={ls.anim}
-                    onChange={(e) => updateLyricStyle({ anim: e.target.value as LyricAnimId })}
-                    className="w-full studio-input py-1 px-1.5 text-[10.5px]"
-                  >
-                    <option value="smooth_fade">Motion: Cinematic Fade & Float</option>
-                    <option value="slide_up">Motion: Masked Slide-Up Reveal</option>
-                    <option value="spring_pop">Motion: Elastic Word Pop</option>
-                    <option value="typewriter_wave">Motion: Ripple Wave Lift</option>
-                    <option value="minimal_static">Motion: Locked Cinema Subtitle</option>
-                  </select>
 
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1">
@@ -1196,95 +1188,209 @@ export const VisualizerModeView: React.FC = () => {
                         </button>
 
                         {showTimingTuner && (
-                          <div className="max-h-48 overflow-y-auto space-y-1.5 pr-0.5">
+                          <div className="max-h-72 overflow-y-auto space-y-1.5 pr-0.5">
                             {detectedPhrases.map((ph, idx) => {
                               const ov = phraseOverrides[ph.key] || {
                                 startOffsetBeats: 0,
                                 durationScale: 1.0,
+                                words: {},
                               };
+                              const isExpanded = expandedPhraseKey === ph.key;
+                              const isTapSyncing = tapSyncState?.phraseKey === ph.key;
+
+                              const updateWord = (wordIdx: number, nextWord: LyricWordOverride) => {
+                                const nextWords = { ...(ov.words || {}), [wordIdx]: nextWord };
+                                updatePhraseOverride(ph.key, { ...ov, words: nextWords });
+                              };
+
+                              const handleTapNextWord = () => {
+                                const curIdx = tapSyncState?.phraseKey === ph.key ? tapSyncState.wordIndex : 0;
+                                const pbBeat = Math.round((usePlaybackStore.getState().currentBeat || 0) * 100) / 100;
+                                const nextWords: Record<number, LyricWordOverride> = { ...(ov.words || {}) };
+                                const curMeta = ph.words[curIdx];
+                                if (!curMeta) {
+                                  setTapSyncState(null);
+                                  return;
+                                }
+                                const origDur = Math.max(0.25, curMeta.endBeat - curMeta.startBeat);
+                                nextWords[curIdx] = { startBeat: pbBeat, endBeat: Math.round((pbBeat + origDur) * 100) / 100 };
+                                // Tighten previous word's endBeat cleanly to this word's startBeat
+                                if (curIdx > 0) {
+                                  const prevMeta = ph.words[curIdx - 1];
+                                  const prevStart = nextWords[curIdx - 1]?.startBeat ?? prevMeta.startBeat;
+                                  nextWords[curIdx - 1] = {
+                                    startBeat: prevStart,
+                                    endBeat: Math.max(prevStart + 0.1, pbBeat),
+                                  };
+                                }
+                                updatePhraseOverride(ph.key, { ...ov, words: nextWords });
+                                if (curIdx + 1 < ph.words.length) {
+                                  setTapSyncState({ phraseKey: ph.key, wordIndex: curIdx + 1 });
+                                } else {
+                                  setTapSyncState(null);
+                                  notify(`Word-synced all ${ph.words.length} words in phrase ${idx + 1}`, 'ui');
+                                }
+                              };
+
                               return (
                                 <div
                                   key={ph.key}
-                                  className="p-1.5 rounded bg-black/30 border border-white/10 space-y-1 text-[10px]"
+                                  className="p-1.5 rounded bg-black/30 border border-white/10 space-y-1.5 text-[10px]"
                                 >
                                   <div className="flex items-center justify-between gap-1">
                                     <button
                                       type="button"
-                                      onClick={() => void seek(ph.startBeat)}
+                                      onClick={() => {
+                                        setExpandedPhraseKey(isExpanded ? null : ph.key);
+                                        void seek(ph.startBeat);
+                                      }}
                                       className="text-left truncate font-medium text-[var(--v-text)] hover:text-[var(--v-primary-yellow)] flex-1"
-                                      title="Jump playhead to this phrase"
+                                      title="Click to expand word-by-word timing & jump playhead"
                                     >
-                                      {idx + 1}. {ph.line}
+                                      {isExpanded ? '▾' : '▸'} {idx + 1}. {ph.line}
                                     </button>
                                     <button
                                       type="button"
                                       onClick={() => {
-                                        const pbBeat = usePlaybackStore.getState().currentBeat || 0;
-                                        const needed = Math.round((pbBeat - ph.baseStartBeat - globalOffset) * 100) / 100;
-                                        updatePhraseOverride(ph.key, { ...ov, startOffsetBeats: needed });
+                                        if (isTapSyncing) {
+                                          setTapSyncState(null);
+                                        } else {
+                                          setExpandedPhraseKey(ph.key);
+                                          setTapSyncState({ phraseKey: ph.key, wordIndex: 0 });
+                                          void seek(Math.max(0, ph.startBeat - 1.5));
+                                          if (!isPlaying) void play();
+                                        }
                                       }}
-                                      className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30 font-mono text-[9px] shrink-0"
-                                      title="Snap this phrase start to current playhead beat"
+                                      className={`px-1.5 py-0.5 rounded font-mono text-[9px] shrink-0 ${
+                                        isTapSyncing
+                                          ? 'bg-rose-500/30 text-rose-200 border border-rose-400/50'
+                                          : 'bg-sky-500/20 text-sky-300 hover:bg-sky-500/30'
+                                      }`}
+                                      title="Live Tap-to-Sync each word as the song plays"
                                     >
-                                      Snap
+                                      {isTapSyncing ? 'Stop Tap' : 'Tap Sync'}
                                     </button>
                                   </div>
-                                  <div className="flex items-center justify-between gap-1 text-[9.5px] font-mono text-[var(--v-muted)]">
-                                    <div className="flex items-center gap-0.5">
-                                      <span>Beat {ph.startBeat.toFixed(2)}</span>
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          updatePhraseOverride(ph.key, {
-                                            ...ov,
-                                            startOffsetBeats: Math.round((ov.startOffsetBeats - 0.1) * 100) / 100,
-                                          })
-                                        }
-                                        className="px-1 rounded bg-white/5 hover:bg-white/15 text-[var(--v-text)]"
-                                      >
-                                        -
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          updatePhraseOverride(ph.key, {
-                                            ...ov,
-                                            startOffsetBeats: Math.round((ov.startOffsetBeats + 0.1) * 100) / 100,
-                                          })
-                                        }
-                                        className="px-1 rounded bg-white/5 hover:bg-white/15 text-[var(--v-text)]"
-                                      >
-                                        +
-                                      </button>
+
+                                  {isTapSyncing && (
+                                    <button
+                                      type="button"
+                                      onClick={handleTapNextWord}
+                                      className="w-full py-1.5 px-2 rounded bg-emerald-500/25 hover:bg-emerald-500/35 border border-emerald-400/60 text-emerald-100 font-semibold text-[10.5px]"
+                                    >
+                                      TAP ON WORD: &ldquo;{ph.words[tapSyncState.wordIndex]?.word}&rdquo; ({tapSyncState.wordIndex + 1}/{ph.words.length})
+                                    </button>
+                                  )}
+
+                                  {isExpanded && (
+                                    <div className="space-y-1 pt-1 border-t border-white/10">
+                                      <div className="flex items-center justify-between text-[9px] font-mono text-[var(--v-muted)]">
+                                        <span>Word-by-Word Timing (beats)</span>
+                                        <button
+                                          type="button"
+                                          onClick={() => updatePhraseOverride(ph.key, null)}
+                                          className="text-rose-300 hover:text-rose-200"
+                                        >
+                                          Reset Phrase
+                                        </button>
+                                      </div>
+                                      {ph.words.map((w) => (
+                                        <div
+                                          key={w.index}
+                                          className={`flex items-center justify-between gap-1 px-1.5 py-1 rounded ${
+                                            isTapSyncing && tapSyncState.wordIndex === w.index
+                                              ? 'bg-emerald-500/20 border border-emerald-400/40'
+                                              : 'bg-white/[0.04]'
+                                          }`}
+                                        >
+                                          <button
+                                            type="button"
+                                            onClick={() => void seek(w.startBeat)}
+                                            className="truncate font-semibold text-[10px] text-[var(--v-text)] hover:text-[var(--v-primary-yellow)] w-16 text-left"
+                                            title="Jump playhead to this word"
+                                          >
+                                            {w.word}
+                                          </button>
+                                          <div className="flex items-center gap-0.5 font-mono text-[9px] text-[var(--v-muted)]">
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                updateWord(w.index, {
+                                                  startBeat: Math.max(0, Math.round((w.startBeat - 0.05) * 100) / 100),
+                                                  endBeat: Math.max(w.startBeat + 0.05, w.endBeat),
+                                                })
+                                              }
+                                              className="px-1 rounded bg-white/10 hover:bg-white/20 text-[var(--v-text)]"
+                                              title="Start 0.05 beats earlier"
+                                            >
+                                              -
+                                            </button>
+                                            <span className="w-9 text-center text-[var(--v-text)]">
+                                              {w.startBeat.toFixed(2)}
+                                            </span>
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                updateWord(w.index, {
+                                                  startBeat: Math.round((w.startBeat + 0.05) * 100) / 100,
+                                                  endBeat: Math.max(w.startBeat + 0.15, w.endBeat),
+                                                })
+                                              }
+                                              className="px-1 rounded bg-white/10 hover:bg-white/20 text-[var(--v-text)]"
+                                              title="Start 0.05 beats later"
+                                            >
+                                              +
+                                            </button>
+                                            <span className="opacity-40">→</span>
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                updateWord(w.index, {
+                                                  startBeat: w.startBeat,
+                                                  endBeat: Math.max(w.startBeat + 0.1, Math.round((w.endBeat - 0.05) * 100) / 100),
+                                                })
+                                              }
+                                              className="px-1 rounded bg-white/10 hover:bg-white/20 text-[var(--v-text)]"
+                                              title="End 0.05 beats earlier"
+                                            >
+                                              -
+                                            </button>
+                                            <span className="w-9 text-center">
+                                              {w.endBeat.toFixed(2)}
+                                            </span>
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                updateWord(w.index, {
+                                                  startBeat: w.startBeat,
+                                                  endBeat: Math.round((w.endBeat + 0.05) * 100) / 100,
+                                                })
+                                              }
+                                              className="px-1 rounded bg-white/10 hover:bg-white/20 text-[var(--v-text)]"
+                                              title="End 0.05 beats later"
+                                            >
+                                              +
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                const pbBeat = Math.round((usePlaybackStore.getState().currentBeat || 0) * 100) / 100;
+                                                const dur = Math.max(0.2, w.endBeat - w.startBeat);
+                                                updateWord(w.index, {
+                                                  startBeat: pbBeat,
+                                                  endBeat: Math.round((pbBeat + dur) * 100) / 100,
+                                                });
+                                              }}
+                                              className="px-1 rounded bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/35"
+                                              title="Stamp this word start to current playhead"
+                                            >
+                                              Set
+                                            </button>
+                                          </div>
+                                        </div>
+                                      ))}
                                     </div>
-                                    <div className="flex items-center gap-0.5">
-                                      <span>Len {Math.round(ov.durationScale * 100)}%</span>
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          updatePhraseOverride(ph.key, {
-                                            ...ov,
-                                            durationScale: Math.max(0.5, Math.round((ov.durationScale - 0.05) * 100) / 100),
-                                          })
-                                        }
-                                        className="px-1 rounded bg-white/5 hover:bg-white/15 text-[var(--v-text)]"
-                                      >
-                                        -
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          updatePhraseOverride(ph.key, {
-                                            ...ov,
-                                            durationScale: Math.min(2.0, Math.round((ov.durationScale + 0.05) * 100) / 100),
-                                          })
-                                        }
-                                        className="px-1 rounded bg-white/5 hover:bg-white/15 text-[var(--v-text)]"
-                                      >
-                                        +
-                                      </button>
-                                    </div>
-                                  </div>
+                                  )}
                                 </div>
                               );
                             })}

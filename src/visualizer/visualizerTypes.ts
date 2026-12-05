@@ -139,22 +139,20 @@ export interface SyncedLyricPhrase {
 }
 
 export type LyricFontId =
-  | 'sans'
-  | 'editorial'
-  | 'cinema_light'
-  | 'geometric'
-  | 'script'
-  | 'mono'
-  | 'poster'
-  | 'classic';
+  | 'cinema_wide'
+  | 'editorial_italic'
+  | 'bold_grotesk'
+  | 'handwritten'
+  | 'studio_mono'
+  | 'classic_serif';
 
 export type LyricStyleId =
-  | 'karaoke_glow'
-  | 'cinema_clean'
-  | 'frosted_glass'
-  | 'pop_word'
-  | 'outline_neon'
-  | 'gradient_gold';
+  | 'karaoke_wipe'
+  | 'highlight_box'
+  | 'blur_focus'
+  | 'kinetic_impact'
+  | 'typewriter_cursor'
+  | 'spotlight_beam';
 
 export type LyricAnimId =
   | 'smooth_fade'
@@ -174,9 +172,15 @@ export interface LyricStyleConfig {
   uppercase: boolean;
 }
 
+export interface LyricWordOverride {
+  startBeat: number;
+  endBeat: number;
+}
+
 export interface LyricPhraseOverride {
   startOffsetBeats: number;
   durationScale: number; // 0.5..2.0
+  words?: Record<number, LyricWordOverride>;
 }
 
 export interface DetectedLyricPhraseMeta {
@@ -186,6 +190,15 @@ export interface DetectedLyricPhraseMeta {
   baseEndBeat: number;
   startBeat: number;
   endBeat: number;
+  words: Array<{
+    index: number;
+    word: string;
+    baseStartBeat: number;
+    baseEndBeat: number;
+    startBeat: number;
+    endBeat: number;
+    overridden: boolean;
+  }>;
 }
 
 export interface PerSceneConfig {
@@ -199,8 +212,8 @@ export interface PerSceneConfig {
 }
 
 export const DEFAULT_LYRIC_STYLE: LyricStyleConfig = {
-  font: 'editorial',
-  style: 'karaoke_glow',
+  font: 'editorial_italic',
+  style: 'blur_focus',
   anim: 'smooth_fade',
   position: 'bottom',
   size: 1.0,
@@ -208,22 +221,20 @@ export const DEFAULT_LYRIC_STYLE: LyricStyleConfig = {
 };
 
 const VALID_FONTS: LyricFontId[] = [
-  'sans',
-  'editorial',
-  'cinema_light',
-  'geometric',
-  'script',
-  'mono',
-  'poster',
-  'classic',
+  'cinema_wide',
+  'editorial_italic',
+  'bold_grotesk',
+  'handwritten',
+  'studio_mono',
+  'classic_serif',
 ];
 const VALID_STYLES: LyricStyleId[] = [
-  'karaoke_glow',
-  'cinema_clean',
-  'frosted_glass',
-  'pop_word',
-  'outline_neon',
-  'gradient_gold',
+  'karaoke_wipe',
+  'highlight_box',
+  'blur_focus',
+  'kinetic_impact',
+  'typewriter_cursor',
+  'spotlight_beam',
 ];
 const VALID_ANIMS: LyricAnimId[] = [
   'smooth_fade',
@@ -243,12 +254,33 @@ export function resolveLyricStyle(
       : null;
   const globalRaw = params?.lyrics && typeof params.lyrics === 'object' ? params.lyrics : {};
   const raw = { ...globalRaw, ...(sceneRaw || {}) };
-  // Map legacy ids gracefully
-  const rawFont = raw.font === 'display' ? 'geometric' : raw.font === 'serif' ? 'editorial' : raw.font;
-  const rawStyle = raw.style === 'cinema_pill' ? 'frosted_glass' : raw.style;
+  // Map any legacy font/style ids cleanly to the new distinct engines
+  const fontMap: Record<string, LyricFontId> = {
+    sans: 'cinema_wide',
+    cinema_light: 'cinema_wide',
+    editorial: 'editorial_italic',
+    serif: 'editorial_italic',
+    geometric: 'bold_grotesk',
+    display: 'bold_grotesk',
+    poster: 'bold_grotesk',
+    script: 'handwritten',
+    mono: 'studio_mono',
+    classic: 'classic_serif',
+  };
+  const styleMap: Record<string, LyricStyleId> = {
+    karaoke_glow: 'karaoke_wipe',
+    cinema_clean: 'blur_focus',
+    frosted_glass: 'highlight_box',
+    cinema_pill: 'highlight_box',
+    pop_word: 'kinetic_impact',
+    outline_neon: 'typewriter_cursor',
+    gradient_gold: 'spotlight_beam',
+  };
+  const mappedFont = (fontMap[raw.font] || raw.font) as LyricFontId;
+  const mappedStyle = (styleMap[raw.style] || raw.style) as LyricStyleId;
   return {
-    font: (VALID_FONTS.includes(rawFont) ? rawFont : DEFAULT_LYRIC_STYLE.font) as LyricFontId,
-    style: (VALID_STYLES.includes(rawStyle) ? rawStyle : DEFAULT_LYRIC_STYLE.style) as LyricStyleId,
+    font: VALID_FONTS.includes(mappedFont) ? mappedFont : DEFAULT_LYRIC_STYLE.font,
+    style: VALID_STYLES.includes(mappedStyle) ? mappedStyle : DEFAULT_LYRIC_STYLE.style,
     anim: (VALID_ANIMS.includes(raw.anim) ? raw.anim : DEFAULT_LYRIC_STYLE.anim) as LyricAnimId,
     position: (['bottom', 'center', 'top'].includes(raw.position)
       ? raw.position

@@ -333,13 +333,23 @@ function buildSyncedLyricPhrase(
       ? Math.max(0.4, Math.min(2.5, ov.durationScale))
       : 1.0;
 
-    const adj = ph.map((w) => {
+    const adj = ph.map((w, wi) => {
+      const wordOv = ov?.words?.[wi];
+      if (wordOv && Number.isFinite(wordOv.startBeat) && Number.isFinite(wordOv.endBeat)) {
+        return {
+          word: w.word,
+          startBeat: Math.max(0, wordOv.startBeat),
+          endBeat: Math.max(wordOv.startBeat + 0.08, wordOv.endBeat),
+          overridden: true,
+        };
+      }
       const relStart = (w.startBeat - baseStart) * durScale;
       const relEnd = (w.endBeat - baseStart) * durScale;
       return {
         word: w.word,
         startBeat: Math.max(0, baseStart + startShift + relStart),
         endBeat: Math.max(0.05, baseStart + startShift + relEnd),
+        overridden: false,
       };
     });
     adjustedPhrases.push(adj);
@@ -348,8 +358,17 @@ function buildSyncedLyricPhrase(
       line,
       baseStartBeat: baseStart,
       baseEndBeat: baseEnd,
-      startBeat: adj[0].startBeat,
-      endBeat: adj[adj.length - 1].endBeat,
+      startBeat: Math.min(...adj.map((x) => x.startBeat)),
+      endBeat: Math.max(...adj.map((x) => x.endBeat)),
+      words: adj.map((aw, wi) => ({
+        index: wi,
+        word: aw.word,
+        baseStartBeat: ph[wi].startBeat,
+        baseEndBeat: ph[wi].endBeat,
+        startBeat: aw.startBeat,
+        endBeat: aw.endBeat,
+        overridden: aw.overridden,
+      })),
     });
   });
 
