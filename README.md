@@ -16,9 +16,10 @@
 </p>
 
 <p align="center">
-  <a href="#download">Download</a> ·
-  <a href="#what-you-can-make">What You Can Make</a> ·
-  <a href="#key-features">Features</a> ·
+  <a href="#download--get-started">Download</a> ·
+  <a href="#four-integrated-studio-modes">Studio Modes</a> ·
+  <a href="#ai-co-production-editable-not-black-box">AI Co-Production</a> ·
+  <a href="#sounds-plugins--interoperability">Sounds &amp; Plugins</a> ·
   <a href="#for-developers--ai-agents">Developers &amp; AI Agents</a> ·
   <a href="CHANGELOG.md">Changelog</a>
 </p>
@@ -29,59 +30,101 @@
 
 ---
 
-## What You Can Make
+## Why Virgo Studio?
 
-Whether you've never touched a DAW before or you've been producing for years, Virgo Studio gives you four connected workspaces inside one project:
+Most music software forces a trade-off: traditional DAWs bury beginners under dense menus, while prompt-only AI music generators spit out flat audio files where you can't fix a single note or instrument.
 
-- **Play Mode — Jam Without Music Theory:** Tap out beats on live drum pads (`1–8`), play scale-locked melodies that never hit a wrong note, and drop full chord progressions with one click. When you like what you hear, send it straight into Pro Studio.
-- **Pro Studio — Full Multi-Track Production:** Arrange instruments, vocals, and drums on a fast, customizable timeline. Shape notes in the Piano Roll, sculpt your sound with built-in synths, SoundFonts, effects, and your favorite 64-bit plugins, and balance everything in the Console Mixer.
-- **Vocal Studio — Sing Without a Microphone:** Draw a melody, type your lyrics, and generate expressive local AI singing vocals with live pitch and vibrato curves, voice controls, and 1-click multi-part harmonies — completely free and offline.
-- **Visualizer Studio — Turn Songs Into Music Videos:** Pair your track with reactive animated scenes, custom fonts, kinetic lyric animations, and live **Tap-to-Sync** timing, then export a ready-to-share **MP4** video directly from your song.
+**Virgo Studio bridges both worlds.** It is a full multi-track desktop DAW inspired by the familiar workflows of beloved DAWs and creative apps — welcoming enough to jam on in your first 5 minutes, deep enough to mix and master full songs with 64-bit plugins and curved automation, and built from the ground up so AI can edit real tracks, notes, vocals, and mixes alongside you with single-click `Ctrl+Z` undo.
 
 ---
 
-## Key Features
+## Four Integrated Studio Modes
 
-- **Familiar & Beginner-Friendly by Design:** Inspired by the workflows of beloved DAWs and creative apps so switching feels natural and first-time musicians never feel lost — with a clean **Home** hub, **6 workspace layout presets** (*Default Studio*, *Sound Design*, *Beatmaker*, *Vocal Booth*, *Mixing*, *Minimal*), customizable collapsible/floating docks, plain-English hover tooltips with shortcuts, interactive walkthroughs, a searchable **Beginner's Guide**, and 6 studio themes (*Cosmic Temple*, *Botanical Sanctuary*, *Neon Mythwave*, *Alabaster Light*, *Carbon Gray*, *Pitch Black*).
-- **Real Editable Tracks (Not Black-Box AI):** Use the built-in **AI Producer** to brainstorm chords, drums, arrangements, or mix polish — preview before/after audio, then keep or undo everything in one click. Every single note and knob stays 100% yours to edit.
-- **Bring Your Own Sounds & Plugins:** Load your own **64-bit CLAP & VST3 plugins** (crash-isolated so a bad plugin never crashes your song), import **`.sf2` SoundFonts**, custom drum kits, and community DiffSinger voicebanks, or import existing projects from **`.dawproject`**, **`.mid`**, **Ableton `.als`**, and **FL Studio `.flp`**.
-- **Pro Tools When You're Ready:** Curved automation on any knob or fader, section markers, tempo & time-signature maps, compound clips, multi-take vocal comping, 1-click track freeze, track presets, and a built-in **Mix Doctor** to check loudness and clean up your mix.
-- **Export Anywhere:** Export studio-quality **WAV**, **FLAC**, **320 kbps MP3**, individual track stems, MIDI, `.dawproject`, or **MP4** lyric videos.
+Every project gives you four connected modes in the top bar — move smoothly from a rough chord idea to a mastered track and finished music video without leaving the app.
+
+### 1. Play Mode — Jam Without Music Theory
+Designed for instant inspiration and beginners:
+- **Live Drum Pads (`1–8`):** Tap beats on your keyboard or mouse with built-in drum kits.
+- **Scale-Locked Piano & 7-Chord Picker:** Pick a key and scale so every note you play sounds musical, and drop rich chord progressions with a single click.
+- **Seamless Handoff:** Your sketch auto-saves as you switch modes, and exports directly into Pro Studio with **Append** or **Replace** control.
+
+### 2. Pro Studio — Full Multi-Track Production
+A fast, customizable workspace that adapts to how you work:
+- **Modular Docks & 6 Layout Presets:** Switch instantly between *Default Studio*, *Sound Design*, *Beatmaker*, *Vocal Booth*, *Mixing*, and *Minimal* layouts. Collapse, resize, split-stack, or float panels into separate windows, lock your dock layout, and keep common editing tools at hand on the **Quick-Tools Rail**.
+- **Arrangement Timeline:** Direct-object clip dragging, marquee multi-select, **Section Markers**, **Time-Range Operations** (*Insert Silence*, *Ripple Delete*, *Duplicate Range*), **Compound Clips** with an inline sub-timeline editor, graphical **Tempo & Time-Signature Maps**, **Inline Take Lanes** with automatic equal-power crossfades and swipe-comp flattening, and **1-Click Track Freeze** to save CPU.
+- **Piano Roll Pro:** Marquee multi-note editing, **Ghost Notes** from other tracks, **Fold Modes** (*All / Scale / Used*), **Legato** & **Strum** tools, bottom **Velocity + MIDI CC Lanes** (*Sustain CC64*, *Expression CC11*, *Mod CC1*), and **30-second Retrospective Capture MIDI** so you never lose an improvised take.
+- **Curved Universal Automation:** Right-click any mixer fader, pan, send, synth knob, insert FX parameter, or CLAP/VST3 plugin parameter to automate it with smooth `-1..+1` tension curves and draggable midpoint handles.
+- **Console Mixer & Mix Doctor:** Full channel strips, track grouping (group mute/solo and `Alt+Click` exclusive solo), send/bus FX with external sidechain compression, and a calibrated **Mix Analyzer + Auto-Fix Mix Doctor** to measure loudness (LUFS), true peak, and 6-band tonal balance.
+
+### 3. Vocal Studio — Local Neural Singing Without a Microphone
+Write expressive vocal lines directly inside your song — 100% free and offline:
+- **Interactive Vocal Note & Syllable Canvas:** Draw vocal notes, drag pitch and timing, double-click to type lyrics inline (with `Enter`/`Tab` auto-advance), and inspect live Pitch + Vibrato curves.
+- **Local DiffSinger ONNX Singing:** Synthesizes realistic vocals locally on your GPU or CPU (auto-detecting NVIDIA CUDA 12, DirectML, or CPU) with an automatic SHA-256 phrase cache so unchanged lines render instantaneously.
+- **Expression, Harmonies & Polish:** Dial in vibrato depth/rate, breathiness, gender/formant, and brightness; generate **1-Click Diatonic Harmonies & 4-Part Choir Stacks**; and refine vocals with built-in Auto-Tune, spectral denoiser, vocal FX chains, and 38 voice changer presets.
+- **Direct Routing:** Audition in place, **Save to Sound Library**, or **Send to Pro Studio** directly into your active session.
+
+### 4. Visualizer Studio — Turn Your Song Into a Music Video
+Create ready-to-share lyric videos and audio-reactive visuals right from your DAW session:
+- **Reactive WebGL Shader Scenes:** Built-in high-DPI animated scenes (including painterly *Winter Forest & Cabin*, *Virgo Constellation*, rain, and meteor scenes) driven by 64-band per-bus audio physics, plus support for **custom sandboxed visual scenes**.
+- **Kinetic Lyrics & Timing:** Choose from **26+ fonts** (or import your own custom fonts), **12 word-level and whole-line lyric animation engines**, a word-by-word timing fine-tuner, live **Tap-to-Sync**, and a visual **Beat Timeline**.
+- **Direct MP4 Export:** Render your finished music video straight to **MP4** synced to your song's master mix.
 
 ---
 
-## Download
+## AI Co-Production (Editable, Not Black-Box)
 
-1. Go to **[GitHub Releases](https://github.com/aikayaest/Project-Virgo-Studio/releases)** and download the latest Windows installer (`.exe` or `.msi`).
-2. Run the installer and open **Virgo Studio**.
-3. Start in **Play Mode** to jam right away, or open a starter template from **Home**.
+Virgo Studio gives you two ways to co-produce with AI while keeping 100% creative ownership:
 
-Automatic in-app updates keep you up to date without ever touching your projects, custom sounds, or voicebanks.
+1. **In-App AI Producer (Dry/Wet Sandbox):** Docked in the right sidebar (or popped out as a window), powered by the **Built-in Offline Producer** (no API key needed), **Local Ollama**, or your own **OpenAI API key** (stored securely in Windows Credential Manager). Every AI suggestion runs inside a safe sandbox that renders before/after **Dry & Wet audio previews** with loudness and note-count diff cards — click **Apply** (1 `Ctrl+Z` undo step) or **Discard** for instant rollback.
+2. **External AI Agents via MCP:** Connect **Claude Code, Antigravity, Codex, Cursor**, or any MCP-capable agent directly to your running Virgo Studio window. Your agent can inspect your tracks, write chords/melodies/drums, tweak synth & mixer settings, configure Visualizer scenes, and run multi-step atomic transactions — all gated by an in-app **Allow / Deny** consent prompt.
 
-### Handy Shortcuts
+---
+
+## Sounds, Plugins & Interoperability
+
+- **Crash-Isolated 64-bit CLAP & VST3 Plugins:** Load third-party instruments and effects inside isolated worker processes (`ByBinary`, `ByVendor`, or `PerInstance` grouping) with a 24-hour crash-quarantine scanner, native floating plugin editor windows, and **automatic `< 1.5 s` crash recovery** so a misbehaving plugin never crashes your session.
+- **Built-In Instruments & Custom Libraries:** Includes a 23-archetype synthesizer, SoundFont 2 (`.sf2`) player, drum kits, and starter voicebank — plus 1-click import for your own `.sf2` SoundFonts, WAV/MP3/FLAC drum kits, DiffSinger/OpenUtau `.zip` voicebanks, and portable full-track **Track Presets**.
+- **Import From Other DAWs:** Open projects from **`.dawproject`**, **Standard MIDI (`.mid`)**, **Ableton Live (`.als`)**, and **FL Studio (`.flp`)** with clear reports for any third-party devices.
+- **Home Hub & Themes:** Manage sessions from a full-screen **Home** gallery with custom Cover Art, Scratch Pad notes, Custom Templates, a 30-day auto-expiring Trashcan, plain-English hover tooltips, interactive Spotlight tutorials, a searchable **Beginner's Guide**, and **6 Studio Themes** (*Cosmic Temple*, *Botanical Sanctuary*, *Neon Mythwave*, *Alabaster Light*, *Carbon Gray*, *Pitch Black*).
+- **Export Formats:** Export 16/24/32-bit **WAV**, lossless **FLAC**, **320 kbps MP3**, individual bus stems, **`.mid`**, **`.dawproject`**, portable **`.virgodaw`** archives, or **MP4** visualizer videos.
+
+---
+
+## Download & Get Started
+
+1. Download the latest Windows installer (`.exe` or `.msi`) from **[GitHub Releases](https://github.com/aikayaest/Project-Virgo-Studio/releases)**.
+2. Run the installer and launch **Virgo Studio**.
+3. Open a starter template from **Home** or switch to **Play Mode** to start jamming right away.
+
+Automatic signed in-app updates keep Virgo Studio current without touching your projects, custom sounds, voicebanks, or settings.
+
+### Essential Shortcuts
 
 | Shortcut | Action |
 | --- | --- |
-| `Ctrl+K` | Quick Search / Command Palette |
-| `Tab` | Switch between **Pro Studio** and **Play Mode** |
-| `Space` / `Home` / `L` | Play-Pause / Jump to Bar 1 / Loop |
-| `F5` / `F6` / `F7` / `F9` | Arrangement / Channel Rack / Piano Roll / Mixer |
-| `Ctrl+Z` / `Ctrl+Y` | Undo / Redo (including AI edits) |
-| `F1` | Open the Beginner's Guide |
+| `Ctrl+K` | Fuzzy Command Palette |
+| `Tab` / `Alt+B` | Switch Pro Studio ↔ Play Mode / Toggle Left Browser Rail |
+| `Space` / `Home` / `L` | Play-Pause / Jump to Bar 1 / Toggle Loop |
+| `F5` / `F6` / `F7` / `F9` | Arrangement / Floating Channel Rack / Piano Roll / Mixer |
+| `B` / `Ctrl+Scroll` | Select ↔ Clip Paint Brush / Cursor-Anchored Horizontal Zoom |
+| `Ctrl+Z` / `Ctrl+Y` / `F1` | Undo / Redo (including AI & MCP edits) / Beginner's Guide |
 
 ---
 
 ## For Developers & AI Agents
 
-> Technical overview for contributors, power users, and MCP agent workflows. See **[AGENTS.md](AGENTS.md)** and **[SETUP.md](SETUP.md)** for full documentation.
+> Technical reference for contributors, CLI automation, and AI agent integration. See **[AGENTS.md](AGENTS.md)** for the full agent playbook and **[SETUP.md](SETUP.md)** for detailed build flags and troubleshooting.
 
-### Architecture
-- **Core:** Native Rust + Tauri v2 desktop shell + React 19 / TypeScript UI (100% MIT licensed).
-- **Audio & Plugins:** Real-time WASAPI Shared/Exclusive audio engine, unified live/offline DSP graph, out-of-process 64-bit CLAP & VST3 plugin hosting (`virgo-plugin-host.exe`) over lock-free shared memory with `< 1.5 s` crash auto-recovery, and local DiffSinger ONNX synthesis (`CUDA 12` / `DirectML` / `CPU`).
-- **Project Format:** Human- and agent-readable split-folder workspaces (`MySong.virgo/`) with live hot-reload, content-addressed blobs, `problems.txt` validation, and SQLite revision history.
+### Architecture Overview
+Virgo Studio v2 is a **100% MIT**, **14-crate Rust workspace** (`unsafe_code = "forbid"`) paired with a **Tauri v2** native desktop shell and **React 19 / TypeScript** UI:
 
-### Live AI Agent Control (MCP)
-Virgo Studio ships a local Windows **named-pipe MCP server** (`app/virgo-cli.exe`, zero open TCP ports) with interactive in-app Allow/Deny consent, **61 typed commands** exposed through **8 compact meta-tools**, atomic multi-step transactions (1 `Ctrl+Z` undo step), and optional Markdown/Obsidian Vault memory (`VIRGO_VAULT`).
+- **Audio & DSP:** Real-time **WASAPI Shared & Exclusive** audio (`virgo-engine`), unified live = offline `GraphRenderer` (`virgo-media`), PolyBLEP synth + `rustysynth` SF2 + WSOLA time-stretch + sidechain FX + lead-based PDC + BS.1770-4 LUFS analyzer (`virgo-dsp`), and `ort` v2 DiffSinger ONNX synthesis (`virgo-vocals`).
+- **Out-of-Process Plugin Hosting:** Lock-free shared-memory audio rings + Postcard control pipes (`virgo-ipc`), parallel quarantine scanner & crash supervisor (`virgo-plugins`), and 64-bit `clack-host` CLAP + `vst3` worker (`virgo-plugin-host`).
+- **Split-Folder Projects & History:** Projects save atomically as human- and agent-readable `MySong.virgo/` folders (`project.json`, `tracks/`, `clips/`, `automation/`, content-addressed `assets/blobs/<sha256>.bin`, `problems.txt` diagnostics, and `.virgo/history.sqlite` WAL revision history) with live filesystem hot-reload (`virgo-project`).
+- **Unified Command Engine & Named-Pipe MCP:** Every UI, CLI, and MCP edit routes through **61 typed commands** in `virgo-session` with optimistic concurrency (`expected_revision`), scoped agent permissions (`read_only`, `mix_only`, `selected_track`, `full_arrangement`), atomic transactions, and a local Windows named-pipe MCP server (`virgo-mcp` + `virgo-cli`, zero open TCP ports).
+
+### Connect an AI Agent via MCP
+Add `virgo-cli.exe` to your MCP client config (using forward slashes):
 
 ```json
 {
@@ -94,6 +137,16 @@ Virgo Studio ships a local Windows **named-pipe MCP server** (`app/virgo-cli.exe
 }
 ```
 
+**Using Claude Code, Antigravity, Codex, or Cursor?** Paste this prompt to let your agent set up and connect Virgo Studio for you:
+
+```text
+Inspect https://github.com/aikayaest/Project-Virgo-Studio (start with README.md and AGENTS.md).
+1. Explain what Virgo Studio is and what I can build with it.
+2. Install it on Windows via setup.ps1 -NoLaunch (or check my existing install).
+3. Wire its named-pipe MCP server (`app/virgo-cli.exe mcp --attach`) into my MCP config, and ask if I want to connect a local Markdown/Obsidian Vault folder too.
+4. Run `cargo test --workspace` and `npm.cmd run typecheck` to verify, then tell me how to launch Virgo Studio.
+```
+
 ### Build From Source (Windows 10/11)
 Requires **Git**, **Rust (stable MSVC)**, and **Node.js 18+ LTS**:
 
@@ -103,11 +156,11 @@ cd Project-Virgo-Studio
 powershell -ExecutionPolicy Bypass -File .\setup.ps1
 ```
 
-Use `-SkipVoicebank`, `-SkipOrchestra`, `-NoLaunch`, or `-RegisterFileType` as needed (see [SETUP.md](SETUP.md)), and run `.\update.ps1` for incremental updates.
+Optional setup flags: `-SkipVoicebank`, `-SkipOrchestra`, `-NoLaunch`, `-RegisterFileType` (see [SETUP.md](SETUP.md)). Update later with `.\update.ps1`.
 
 ---
 
 ## License & Credits
 
-- **Virgo Studio:** [MIT License](LICENSE) (see [NOTICE](NOTICE) for optional starter asset attributions).
+- **Virgo Studio:** [MIT License](LICENSE) — 100% clean-room Rust + TypeScript (see [NOTICE](NOTICE) for optional starter asset licenses).
 - **Optional Starter Assets:** [CHiAKi DiffSinger](https://huggingface.co/chiakic/chiaki-diffsinger) (`"Vocal: Chiaki"`, `chiaki_vocoder` Apache 2.0), Versilian Studios CC0 Orchestra ([VSCO-2-CE](https://github.com/sgossner/VSCO-2-CE) / [VCSL](https://github.com/sgossner/VCSL)), and [Arianna's Violin](https://musical-artifacts.com/artifacts/1253) (CC0).

@@ -10,10 +10,23 @@ This handbook gives any AI agent (**Antigravity, Claude Code, Codex, Cursor**, e
 
 - **What it is:** An open-source, MIT-licensed Windows desktop DAW built in pure Rust + Tauri v2 + React 19, designed equally for musicians and live AI agent co-production.
 - **Four integrated native studio modes in one session:**
-  1. **Pro Studio:** Modular collapsible/floating dock DAW with Arrangement, Piano Roll Pro, Step Sequencer, Console Mixer, Curved Universal Automation, Compound Clips, Section Markers, Tempo/Meter Maps, Take Lanes, Track Freeze, Track Presets, and a docked AI Producer sidebar.
+  1. **Pro Studio:** Modular collapsible/split-stackable/floating dock DAW with **6 workspace layout presets** (*Default Studio*, *Sound Design*, *Beatmaker*, *Vocal Booth*, *Mixing*, *Minimal*), Quick-Tools Rail, Arrangement, Piano Roll Pro, Step Sequencer, Console Mixer, Curved Universal Automation, Compound Clips, Section Markers, Tempo/Meter Maps, Take Lanes, Track Freeze, Track Presets, and a docked AI Producer sidebar.
   2. **Play Mode:** Guided musical sketchpad with Live Drum Pads (`1–8`), scale-locked Piano, 7-Chord Picker, and Append/Replace export into Pro Studio.
   3. **Vocal Studio:** Native Piano-Roll Vocal Note & Syllable Canvas with Pitch + Vibrato curves, local pure-Rust DiffSinger ONNX synthesis (`CUDA 12` / `DirectML` / `CPU`), expression sliders, and 1-click Diatonic Harmony / 4-Part Choir stacks.
   4. **Visualizer Studio:** Resizable NLE music video studio with pure-GLSL HiDPI shader scenes, 64-band audio physics, 26+ fonts + custom font import, 12 word/whole-line kinetic lyric engines, live Tap-to-Sync, Beat Timeline, custom sandboxed scenes, and MP4 export.
+
+### Workspace Crate Map (14 Crates)
+- `crates/virgo-model` — Schema v2 `ProjectState`, Tempo/Meter Maps, Take Lanes, Compound Clips, `PluginSlot`, presets, music theory
+- `crates/virgo-project` — Split-folder `MySong.virgo/` atomic I/O, SHA-256 blobs, SQLite WAL history, `problems.txt`, live watcher
+- `crates/virgo-session` — 61-command Unified Command Engine, atomic transactions, permissions, Markdown Vault, confined asset loader
+- `crates/virgo-mcp` — Local Windows named-pipe bridge & JSON-RPC 2.0 stdio MCP server (8 compact meta-tools)
+- `crates/virgo-dsp` — 23-archetype PolyBLEP synth, `rustysynth` SF2, WSOLA stretch, sidechain FX + PDC, Auto-Tune/Voice Changer, BS.1770 LUFS + Mix Doctor
+- `crates/virgo-media` — Unified live = offline `GraphRenderer`, Take Comp flattener, WAV/FLAC/320k MP3/`.mid`/`.dawproject`/`.virgodaw` I/O
+- `crates/virgo-engine` — Real-time WASAPI Shared/Exclusive audio, lock-free `rtrb` bridge, atomic `MeterBank`, WinMM MIDI, 24-bit disk recorder
+- `crates/virgo-vocals` — Pure-Rust DiffSinger ONNX singing (`ort` v2 CUDA/DirectML/CPU), EN/JA/TR G2P, SHA-256 phrase cache, harmony stacks
+- `crates/virgo-ipc` / `virgo-plugins` / `apps/virgo-plugin-host` — Shared-memory out-of-process 64-bit CLAP & VST3 hosting with `< 1.5 s` crash recovery
+- `crates/virgo-interop` — Clean-room `.dawproject`, `.mid`, Ableton `.als`, and FL Studio `.flp` importers
+- `apps/virgo-desktop` / `apps/virgo-cli` — Tauri v2 desktop app (`Virgo Studio.exe`) + headless CLI & MCP client (`virgo-cli.exe`)
 - **Why it beats black-box AI music generators:** Every note, drum hit, synth knob, vocal syllable, automation tension curve, FX parameter, and visual cue stays 100% editable in a real multi-track project with atomic `Ctrl+Z` undo.
 - **Plugin & Format Scope:** Out-of-process **64-bit CLAP and VST3** hosting (`virgo-plugin-host.exe` with `ByBinary`/`ByVendor`/`PerInstance` isolation and `< 1.5 s` crash recovery), 23-archetype PolyBLEP synths, SoundFont 2 (`.sf2`), WAV/MP3/FLAC drum kits, DiffSinger ONNX voicebanks, and `.dawproject`/`.mid`/`.als`/`.flp` project import. Legacy 32-bit/VST2 and proprietary Steinberg ASIO SDK are intentionally omitted to remain **100% MIT**.
 
