@@ -181,4 +181,5 @@ Optional setup flags: `-SkipVoicebank`, `-SkipOrchestra`, `-NoLaunch`, `-Registe
 ## License & Credits
 
 - **Virgo Studio:** [MIT License](LICENSE) — 100% clean-room Rust + TypeScript (see [NOTICE](NOTICE) for optional starter asset licenses).
+- **AI Development Partner:** Built with assistance from **Google Antigravity**.
 - **Optional Starter Assets:** [CHiAKi DiffSinger](https://huggingface.co/chiakic/chiaki-diffsinger) (`"Vocal: Chiaki"`, `chiaki_vocoder` Apache 2.0), Versilian Studios CC0 Orchestra ([VSCO-2-CE](https://github.com/sgossner/VSCO-2-CE) / [VCSL](https://github.com/sgossner/VCSL)), and [Arianna's Violin](https://musical-artifacts.com/artifacts/1253) (CC0).
