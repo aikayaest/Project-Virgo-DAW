@@ -1,4 +1,4 @@
-import type { ProjectState, VisualizerSettings } from '../types/daw';
+import type { Clip, ProjectState, VisualizerSettings } from '../types/daw';
 import type { MeterSnapshot } from '../audio/AudioEngine';
 import {
   ActiveVisualizerNote,
@@ -113,21 +113,108 @@ export function resolveEffectiveSceneAndPalette(
   return { sceneId, palette, cueIntensity, activeSection };
 }
 
-/** Build word-synced phrase from Vocal Studio / MIDI lyrics, LRC/plain custom lyrics, or live preview. */
+/**
+ * Extract real timed vocal words from any unmuted clip (including compound children):
+ * 1. Exact per-note `note.lyric` syllables (Vocal Studio / MIDI vocal notes)
+ * 2. `clip.vocaloid_lyrics` aligned directly onto `clip.notes` when notes lack per-note `.lyric`
+ * 3. `clip.vocaloid_lyrics` aligned across active `waveform_peaks` singing envelope on audio clips
+ */
+function extractClipLyricWords(
+  clip: Clip,
+  out: Array<{ word: string; startBeat: number; endBeat: number }>,
+) {
+  if (clip.muted) return;
+
+  // Recurse into compound clips so grouped vocal clips are always captured
+  if (clip.is_compound && clip.compound_children?.length) {
+    for (const child of clip.compound_children) {
+      if (child?.clip) extractClipLyricWords(child.clip, out);
+    }
+    return;
+  }
+
+  const notes = clip.notes || [];
+  const notedWords: Array<{ word: string; startBeat: number; endBeat: number }> = [];
+  for (const n of notes) {
+    if (n.lyric && n.lyric.trim()) {
+      const absStart = clip.start_beat + n.start_beat;
+      const absEnd = absStart + Math.max(0.08, n.duration_beat);
+      notedWords.push({ word: n.lyric.trim(), startBeat: absStart, endBeat: absEnd });
+    }
+  }
+  if (notedWords.length > 0) {
+    out.push(...notedWords);
+    return;
+  }
+
+  // Fallback 2 & 3: clip.vocaloid_lyrics (always populated by Virgo Vocal Studio & DiffSinger!)
+  const rawVocalLyrics = clip.vocaloid_lyrics?.trim();
+  if (!rawVocalLyrics) return;
+  const words = rawVocalLyrics.split(/\s+/).filter(Boolean);
+  if (words.length === 0) return;
+
+  // If clip has melody notes (without individual .lyric), align words 1:1 onto the sung notes!
+  if (notes.length > 0) {
+    const sortedNotes = [...notes].sort((a, b) => a.start_beat - b.start_beat);
+    for (let i = 0; i < words.length; i++) {
+      const noteIdx = Math.min(
+        sortedNotes.length - 1,
+        Math.floor((i * sortedNotes.length) / words.length),
+      );
+      const n = sortedNotes[noteIdx];
+      const absStart = clip.start_beat + n.start_beat;
+      const absEnd = absStart + Math.max(0.12, n.duration_beat);
+      out.push({ word: words[i], startBeat: absStart, endBeat: absEnd });
+    }
+    return;
+  }
+
+  // Audio-only vocal clip: trim leading/trailing silence using waveform_peaks so words lock to actual singing!
+  let activeStartFrac = 0.02;
+  let activeEndFrac = 0.96;
+  const peaks = clip.waveform_peaks;
+  if (peaks && peaks.length >= 8) {
+    const maxP = peaks.reduce((m, v) => Math.max(m, Math.abs(v)), 0);
+    if (maxP > 0.001) {
+      const thresh = maxP * 0.08;
+      const first = peaks.findIndex((v) => Math.abs(v) >= thresh);
+      let last = peaks.length - 1;
+      while (last > first && Math.abs(peaks[last]) < thresh) last--;
+      if (first >= 0 && last > first) {
+        activeStartFrac = first / peaks.length;
+        activeEndFrac = (last + 1) / peaks.length;
+      }
+    }
+  }
+
+  const sungStart = clip.start_beat + clip.duration_beats * activeStartFrac;
+  const sungDur = Math.max(0.5, clip.duration_beats * Math.max(0.15, activeEndFrac - activeStartFrac));
+  const totalChars = words.reduce((acc, w) => acc + Math.max(2, w.length), 0);
+  let cursor = sungStart;
+  for (const w of words) {
+    const wDur = (Math.max(2, w.length) / totalChars) * sungDur;
+    out.push({ word: w, startBeat: cursor, endBeat: cursor + wDur });
+    cursor += wDur;
+  }
+}
+
+/** Build word-synced phrase from real Vocal Studio / clip lyrics or custom/LRC lyrics (never fake demo text!). */
 function buildSyncedLyricPhrase(
   rawWords: Array<{ word: string; startBeat: number; endBeat: number }>,
   beat: number,
   bpm: number,
   customLyricsText: string | undefined,
   songBeats: number,
-  showLyrics: boolean,
-  timeSec: number,
-  projectTitle: string,
-): SyncedLyricPhrase | null {
+): {
+  phrase: SyncedLyricPhrase | null;
+  source: 'vocal_studio' | 'custom' | 'none';
+  wordCount: number;
+} {
   let tokens = rawWords;
+  let source: 'vocal_studio' | 'custom' | 'none' = rawWords.length > 0 ? 'vocal_studio' : 'none';
 
-  // Support both [mm:ss.xx] LRC timestamps and plain multi-line lyrics
-  if (tokens.length === 0 && customLyricsText && customLyricsText.trim()) {
+  // Use custom/LRC lyrics only if user provided them and no Vocal Studio words exist (or override if pasted)
+  if (customLyricsText && customLyricsText.trim()) {
     const rawLines = customLyricsText
       .split(/\r?\n/)
       .map((l) => l.trim())
@@ -159,6 +246,7 @@ function buildSyncedLyricPhrase(
           });
         });
       });
+      source = 'custom';
     } else if (rawLines.length > 0) {
       const beatsPerLine = Math.max(4, Math.min(12, songBeats / rawLines.length));
       tokens = [];
@@ -174,33 +262,12 @@ function buildSyncedLyricPhrase(
           });
         });
       });
+      source = 'custom';
     }
   }
 
-  // Live Style Preview when Word-Synced Lyrics is ON and song has no lyrics yet
   if (tokens.length === 0) {
-    if (!showLyrics) return null;
-    const demoWords = (projectTitle.trim() ? `${projectTitle.trim()} — Live Word Sync` : 'Live Word Synced Lyrics Preview')
-      .split(/\s+/)
-      .slice(0, 6);
-    const cyclePos = ((timeSec * 1.45) % demoWords.length);
-    const activeIndex = Math.floor(cyclePos);
-    const frac = cyclePos - activeIndex;
-    const wordTokens: LyricWordToken[] = demoWords.map((w, i) => ({
-      word: w,
-      startBeat: i,
-      endBeat: i + 1,
-      progress: i === activeIndex ? frac : i < activeIndex ? 1 : 0,
-      active: i === activeIndex,
-      sung: i < activeIndex,
-    }));
-    return {
-      line: demoWords.join(' '),
-      words: wordTokens,
-      activeIndex,
-      startBeat: 0,
-      endBeat: demoWords.length,
-    };
+    return { phrase: null, source: 'none', wordCount: 0 };
   }
 
   // Group into natural musical phrases (split on rest gap > 1.5 beats or max 7 words)
@@ -218,7 +285,7 @@ function buildSyncedLyricPhrase(
   }
   if (cur.length > 0) phrases.push(cur);
 
-  // Find active phrase (show slightly early by 0.45 beat, linger 0.75 beat; if at beat 0 preview first phrase)
+  // Find active phrase (show slightly early by 0.45 beat, linger 0.75 beat)
   let chosen: Array<{ word: string; startBeat: number; endBeat: number }> | null = null;
   for (const ph of phrases) {
     const pStart = ph[0].startBeat - 0.45;
@@ -228,10 +295,9 @@ function buildSyncedLyricPhrase(
       break;
     }
   }
-  if (!chosen && beat < 0.05 && phrases.length > 0) {
-    chosen = phrases[0];
+  if (!chosen) {
+    return { phrase: null, source, wordCount: tokens.length };
   }
-  if (!chosen) return null;
 
   let activeIndex = -1;
   const wordTokens: LyricWordToken[] = chosen.map((w, idx) => {
@@ -260,11 +326,15 @@ function buildSyncedLyricPhrase(
   }
 
   return {
-    line: wordTokens.map((w) => w.word).join(' '),
-    words: wordTokens,
-    activeIndex,
-    startBeat: chosen[0].startBeat,
-    endBeat: chosen[chosen.length - 1].endBeat,
+    phrase: {
+      line: wordTokens.map((w) => w.word).join(' '),
+      words: wordTokens,
+      activeIndex,
+      startBeat: chosen[0].startBeat,
+      endBeat: chosen[chosen.length - 1].endBeat,
+    },
+    source,
+    wordCount: tokens.length,
   };
 }
 
@@ -315,8 +385,10 @@ export function buildVisualizerFrame(opts: FrameBuildOptions): {
   const particleLifeBeats = Math.max(2.0, (1.25 * bpm) / 60); // ~1.25 seconds of smooth decay (never disappears abruptly!)
   const tracksSummary: Array<{ id: string; name: string; color: string; level: number }> = [];
 
+  const anySolo = project.tracks.some((t) => t.solo);
   for (const track of project.tracks) {
-    if (track.mute) {
+    const audible = !track.mute && (!anySolo || track.solo);
+    if (!audible) {
       tracksSummary.push({ id: track.id, name: track.name, color: track.color, level: 0 });
       continue;
     }
@@ -343,18 +415,13 @@ export function buildVisualizerFrame(opts: FrameBuildOptions): {
     for (const clip of track.clips) {
       if (clip.muted) continue;
 
+      // Capture real singing lyrics from Vocal Studio notes, vocaloid_lyrics, or compound children
+      extractClipLyricWords(clip, rawLyricWords);
+
       if (clip.notes && clip.notes.length > 0) {
         for (const n of clip.notes) {
           const absStart = clip.start_beat + n.start_beat;
           const absEnd = absStart + Math.max(0.08, n.duration_beat);
-
-          if (n.lyric && n.lyric.trim()) {
-            rawLyricWords.push({
-              word: n.lyric.trim(),
-              startBeat: absStart,
-              endBeat: absEnd,
-            });
-          }
 
           // Persistent note-onset particle (lives full ~1.25s regardless of short note duration!)
           const beatsSinceStart = beat - absStart;
@@ -441,16 +508,14 @@ export function buildVisualizerFrame(opts: FrameBuildOptions): {
 
   const customLyricsText =
     typeof settings.params?.lyrics_text === 'string' ? settings.params.lyrics_text : undefined;
-  const syncedPhrase = buildSyncedLyricPhrase(
+  const lyricResult = buildSyncedLyricPhrase(
     rawLyricWords,
     beat,
     bpm,
     customLyricsText,
     songBeats,
-    settings.show_lyrics,
-    timeSec,
-    settings.title_override?.trim() || project.name || '',
   );
+  const syncedPhrase = lyricResult.phrase;
   const activeLyric = syncedPhrase
     ? {
         line: syncedPhrase.line,
@@ -590,6 +655,8 @@ export function buildVisualizerFrame(opts: FrameBuildOptions): {
     particles: particles.slice(0, 48),
     activeLyric,
     syncedPhrase,
+    lyricSource: lyricResult.source,
+    lyricWordCount: lyricResult.wordCount,
     lyricStyle: resolveLyricStyle(settings.params),
     activeSection,
     tracks: tracksSummary,

@@ -247,20 +247,53 @@ void main() {
 }
 `;
 
-// 3. Moody December Winter Forest & Cabin — Twilight alpine ridges, crescent moon, northern aurora, warm cabin snow glow & 3-layer snowfall
+// 3. Moody December Winter Forest & Cabin — 100% pure atmospheric GLSL (zero-clip 3x3 bokeh snow, organic serrated pine ridges, misty distant glowing cabin)
 const FRAG_WINTER_CABIN = COMMON_GLSL + `
-float snowLayer(vec2 p, float scale, float speedCycles, float wind, float phase, float size) {
+// Zero-clipping 3x3 neighborhood soft-focus snowfall (flakes never slice at cell edges!)
+float snowLayer(vec2 p, float scale, float speedCycles, float wind, float phase, float radius) {
   vec2 uv = p * scale;
-  uv.x += sin(phase * 6.2831853 + uv.y * 0.45) * wind - phase * speedCycles * 0.32;
+  float tau = phase * 6.2831853;
+  uv.x += sin(tau + uv.y * 0.25) * wind - phase * speedCycles * 0.28;
   uv.y += phase * speedCycles;
-  vec2 id = floor(uv);
-  vec2 gv = fract(uv) - 0.5;
-  vec2 rnd = vec2(hash21(id), hash21(id + 47.2));
-  vec2 pos = (rnd - 0.5) * 0.72;
-  float d = length(gv - pos);
-  float flake = smoothstep(size, size * 0.18, d);
-  float alpha = 0.45 + 0.55 * hash21(id + 13.7);
-  return flake * alpha;
+  vec2 cell = floor(uv);
+  vec2 frac = fract(uv);
+  float acc = 0.0;
+  for (int dy = -1; dy <= 1; dy++) {
+    for (int dx = -1; dx <= 1; dx++) {
+      vec2 nb = vec2(float(dx), float(dy));
+      vec2 id = cell + nb;
+      // Wrap vertical cell id modulo speedCycles for exact seamless loop
+      vec2 wrapId = vec2(id.x, mod(id.y, speedCycles));
+      vec2 rnd = vec2(hash21(wrapId + 3.1), hash21(wrapId + 47.7));
+      vec2 pos = nb + rnd;
+      float d = length(frac - pos);
+      float r = radius * (0.55 + 0.65 * hash21(wrapId + 91.3));
+      float flake = smoothstep(r, r * 0.12, d);
+      float alpha = 0.35 + 0.65 * hash21(wrapId + 19.4);
+      acc += flake * alpha;
+    }
+  }
+  return clamp(acc, 0.0, 1.0);
+}
+
+// Organic serrated conifer forest treeline height (no cartoon triangles!)
+float pineCanopy(float x, float density, float seed) {
+  float gx = x * density;
+  float id = floor(gx);
+  float f = fract(gx) - 0.5;
+  float h = 0.45 + 0.55 * hash11(id * 17.3 + seed);
+  // Tapered pine crown silhouette with irregular organic bough serrations
+  float cone = max(0.0, 1.0 - abs(f) * 2.15);
+  float boughs = 0.82 + 0.18 * sin(cone * 24.0 + hash11(id * 9.7) * 6.28);
+  float tree = pow(cone, 0.72) * boughs * h;
+  // Blend adjacent neighbor trees so crowns overlap naturally
+  float idL = id - 1.0;
+  float fL = f + 1.0;
+  float treeL = pow(max(0.0, 1.0 - abs(fL) * 1.45), 0.75) * (0.45 + 0.55 * hash11(idL * 17.3 + seed));
+  float idR = id + 1.0;
+  float fR = f - 1.0;
+  float treeR = pow(max(0.0, 1.0 - abs(fR) * 1.45), 0.75) * (0.45 + 0.55 * hash11(idR * 17.3 + seed));
+  return max(tree, max(treeL, treeR));
 }
 
 void main() {
@@ -269,78 +302,131 @@ void main() {
   vec2 p = (uv - 0.5) * vec2(aspect, 1.0);
   float tau = uLoopPhase * 6.2831853;
 
-  // Deep moody December winter twilight sky
-  vec3 skyDeep = mix(vec3(0.025, 0.045, 0.095), uBgTop, 0.35);
-  vec3 skyHorizon = mix(vec3(0.08, 0.14, 0.22), uBgBot, 0.35);
-  float skyGrad = clamp(uv.y * 1.15, 0.0, 1.0);
-  vec3 col = mix(skyHorizon, skyDeep, pow(skyGrad, 0.85));
+  // 1. Moody December twilight sky with volumetric backlit clouds
+  vec3 skyTop = mix(vec3(0.018, 0.032, 0.068), uBgTop, 0.28);
+  vec3 skyMid = mix(vec3(0.055, 0.095, 0.165), uBgBot, 0.30);
+  vec3 skyLow = vec3(0.11, 0.17, 0.25);
+  vec3 col = mix(skyLow, mix(skyMid, skyTop, smoothstep(0.0, 0.52, p.y)), smoothstep(-0.22, 0.45, p.y));
 
-  // Subtle winter northern aurora ribbons dancing softly in the upper sky
-  vec2 aUv = vec2(p.x * 1.7 + cos(tau) * 0.35, p.y * 2.4 - sin(tau) * 0.18);
-  float aurWave = fbm(aUv + vec2(fbm(aUv * 1.4), 0.0));
-  float aurCurtain = smoothstep(0.04, 0.45, p.y) * smoothstep(0.55, 0.18, p.y) * pow(aurWave, 2.3);
-  vec3 aurCol = mix(vec3(0.20, 0.78, 0.68), uPrimary, 0.55);
-  col += aurCol * aurCurtain * (0.38 + uMid * 0.55 + uHigh * 0.45);
+  vec2 cloudDrift = vec2(cos(tau), sin(tau) * 0.3) * 0.4;
+  float clouds = fbm(vec2(p.x * 2.0, p.y * 3.2) + cloudDrift);
+  col += vec3(0.10, 0.16, 0.26) * smoothstep(0.35, 0.85, clouds) * smoothstep(-0.1, 0.45, p.y) * 0.55;
 
-  // Soft winter starfield in upper sky
-  if (p.y > 0.05) {
-    vec2 stId = floor(p * 165.0);
-    float st = step(0.993, hash21(stId)) * (0.45 + 0.55 * sin(tau * 2.0 + stId.x));
-    col += vec3(0.86, 0.93, 1.0) * st * smoothstep(0.05, 0.38, p.y) * 0.65;
-  }
+  // Subtle aurora veil dancing softly in upper sky
+  float aurNoise = fbm(vec2(p.x * 1.8 + cos(tau) * 0.35, p.y * 2.6 - sin(tau) * 0.15));
+  float aurMask = smoothstep(0.06, 0.44, p.y) * smoothstep(0.54, 0.22, p.y) * pow(aurNoise, 2.5);
+  col += mix(vec3(0.18, 0.72, 0.65), uPrimary, 0.45) * aurMask * (0.32 + uMid * 0.48 + uHigh * 0.38);
 
-  // Luminous winter crescent moon + atmospheric ice halo (upper left)
-  vec2 moonPos = vec2(-aspect * 0.31, 0.30);
+  // Soft winter moon with volumetric cloud scatter (upper left)
+  vec2 moonPos = vec2(-aspect * 0.28, 0.29);
   float md = length(p - moonPos);
-  float moonGlow = exp(-md * 5.8) * (0.42 + uHigh * 0.25);
-  float iceHalo = exp(-abs(md - 0.145) * 42.0) * 0.12;
-  col += vec3(0.75, 0.88, 1.0) * (moonGlow + iceHalo);
-  float moonDisc = smoothstep(0.048, 0.044, md);
-  float moonCut = smoothstep(0.044, 0.040, length(p - (moonPos + vec2(0.017, 0.008))));
-  col = mix(col, vec3(0.96, 0.98, 1.0), clamp(moonDisc - moonCut * 0.92, 0.0, 1.0));
+  col += vec3(0.68, 0.82, 0.98) * exp(-md * 5.2) * (0.38 + clouds * 0.22 + uHigh * 0.18);
+  float moonDisc = smoothstep(0.044, 0.039, md);
+  float moonShadow = smoothstep(0.040, 0.035, length(p - (moonPos + vec2(0.014, 0.006))));
+  col = mix(col, vec3(0.95, 0.98, 1.0), clamp(moonDisc - moonShadow * 0.85, 0.0, 1.0));
 
-  // Distant misty alpine mountain ridges (2 layers)
-  float ridge1 = -0.02 + fbm(vec2(p.x * 1.9 + 2.1, 0.7)) * 0.24;
-  float ridge2 = -0.10 + fbm(vec2(p.x * 3.1 + 6.4, 1.8)) * 0.17;
-  if (p.y < ridge1) {
-    float mist = smoothstep(-0.22, ridge1, p.y);
-    col = mix(vec3(0.06, 0.10, 0.17), vec3(0.11, 0.17, 0.26), mist);
-  }
-  if (p.y < ridge2) {
-    float mist2 = smoothstep(-0.26, ridge2, p.y);
-    col = mix(vec3(0.035, 0.06, 0.11), vec3(0.075, 0.12, 0.19), mist2);
+  // Crisp upper sky stars
+  if (p.y > 0.08) {
+    vec2 stId = floor(p * 185.0);
+    float st = step(0.994, hash21(stId)) * (0.45 + 0.55 * sin(tau * 2.0 + stId.x));
+    col += vec3(0.88, 0.94, 1.0) * st * smoothstep(0.08, 0.38, p.y) * 0.55;
   }
 
-  // Snow-covered forest clearing ground (bottom 32% of frame)
-  float snowHill = -0.18 + sin(p.x * 2.2 + 0.5) * 0.025 + fbm(vec2(p.x * 3.5, 4.2)) * 0.03;
-  if (p.y < snowHill) {
-    float snowDepth = clamp((snowHill - p.y) / 0.34, 0.0, 1.0);
-    vec3 coldSnow = mix(vec3(0.14, 0.21, 0.32), vec3(0.07, 0.11, 0.18), snowDepth);
-    // Subtle moonlit snow sheen
-    float sparkle = step(0.985, hash21(floor(p * 240.0))) * (0.4 + 0.6 * sin(tau * 4.0 + p.x * 30.0));
-    col = coldSnow + vec3(0.65, 0.82, 1.0) * sparkle * 0.22;
-
-    // Warm golden light spill from the cozy cabin windows onto the snow clearing!
-    vec2 cabinSpillPos = vec2(0.04, snowHill - 0.02);
-    vec2 sd = (p - cabinSpillPos) * vec2(1.0, 2.4);
-    float warmSpill = exp(-length(sd) * 4.8) * (0.72 + uBass * 0.55 + uEnergy * 0.35);
-    col += vec3(1.0, 0.62, 0.24) * warmSpill * 0.85;
+  // 2. Distant misty mountain silhouette
+  float mtn = -0.02 + fbm(vec2(p.x * 1.65 + 3.2, 0.9)) * 0.26;
+  if (p.y < mtn) {
+    float rim = exp(-abs(p.y - mtn) * 65.0) * 0.16;
+    col = mix(vec3(0.055, 0.09, 0.15), vec3(0.12, 0.18, 0.27), smoothstep(-0.22, mtn, p.y)) + vec3(0.5, 0.68, 0.88) * rim;
   }
 
-  // Warm atmospheric hearth glow behind the cabin
-  vec2 hearthPos = vec2(0.04, -0.12);
-  float hearthGlow = exp(-length(p - hearthPos) * 4.6) * (0.42 + uBass * 0.45 + uKick * 0.25);
-  col += vec3(1.0, 0.58, 0.20) * hearthGlow * 0.65;
+  // 3. Far forest ridge + valley fog
+  float ridgeFar = -0.10 + pineCanopy(p.x + 1.3, 14.0, 1.1) * 0.11 + fbm(vec2(p.x * 1.4, 2.0)) * 0.05;
+  if (p.y < ridgeFar) {
+    col = mix(vec3(0.04, 0.072, 0.125), vec3(0.075, 0.12, 0.19), smoothstep(-0.24, ridgeFar, p.y));
+  }
+  // Volumetric blue-silver valley mist between far & mid forest
+  float mist1 = exp(-abs(p.y - (-0.15)) * 14.0) * (0.45 + 0.55 * fbm(vec2(p.x * 2.4 + cos(tau) * 0.4, 1.2)));
+  col += vec3(0.24, 0.36, 0.50) * mist1 * 0.32;
 
-  // Low valley ground mist drifting smoothly
-  float valleyMist = exp(-abs(p.y - (-0.16)) * 12.0) * fbm(vec2(p.x * 2.8 + cos(tau) * 0.5, p.y * 4.0));
-  col += vec3(0.28, 0.42, 0.58) * valleyMist * 0.26;
+  // 4. Midground forest framing a natural clearing around x = 0.06
+  float clearing = smoothstep(0.11, 0.34, abs(p.x - 0.06));
+  float ridgeMid = -0.17 + pineCanopy(p.x + 4.7, 9.5, 5.3) * 0.19 * (0.28 + 0.72 * clearing);
+  if (p.y < ridgeMid) {
+    float crownRim = exp(-abs(p.y - ridgeMid) * 85.0) * 0.18;
+    col = vec3(0.022, 0.042, 0.076) + vec3(0.45, 0.65, 0.88) * crownRim;
+  }
 
-  // 3-layer depth-of-field falling winter snow (seamless periodic loop!)
-  float snowFar = snowLayer(p, 22.0, 6.0, 0.55, uLoopPhase, 0.14) * 0.42;
-  float snowMid = snowLayer(p + vec2(3.1, 1.7), 12.0, 9.0, 0.75, uLoopPhase, 0.18) * 0.70;
-  float snowNear = snowLayer(p + vec2(7.4, 4.3), 6.2, 14.0, 0.95, uLoopPhase, 0.26) * 0.45;
-  col += vec3(0.88, 0.94, 1.0) * (snowFar + snowMid + snowNear) * (0.8 + uHigh * 0.35);
+  // 5. Distant atmospheric cozy cabin nestled in the snowy clearing (x = 0.06, y = -0.19)
+  vec2 cabC = vec2(0.06, -0.195);
+  vec2 cp = p - cabC;
+
+  // Soft translucent chimney smoke rising with FBM curl (seamless in tau!)
+  vec2 smokeOrigin = vec2(0.036, 0.072);
+  vec2 sp = cp - smokeOrigin;
+  if (sp.y > 0.0 && sp.y < 0.28) {
+    float sway = sin(sp.y * 18.0 - tau * 3.0) * 0.015 + sp.y * 0.24;
+    float wSmoke = 0.008 + sp.y * 0.14;
+    float sDist = abs(sp.x - sway);
+    float sNoise = fbm(vec2(sp.x * 16.0, sp.y * 14.0 - uLoopPhase * 6.0));
+    float smoke = exp(-pow(sDist / wSmoke, 2.0)) * smoothstep(0.0, 0.03, sp.y) * smoothstep(0.28, 0.04, sp.y) * sNoise;
+    col += vec3(0.55, 0.66, 0.80) * smoke * 0.36;
+  }
+
+  // Cabin silhouette (roof + timber body + chimney — subtly proportioned to towering forest!)
+  bool inBody = abs(cp.x) < 0.058 && cp.y > -0.024 && cp.y < 0.026;
+  bool inRoof = cp.y >= 0.020 && cp.y < 0.078 && abs(cp.x) < (0.078 * (1.0 - (cp.y - 0.020) / 0.058));
+  bool inChimney = abs(cp.x - 0.034) < 0.007 && cp.y >= 0.035 && cp.y < 0.074;
+  if (inChimney || inBody || inRoof) {
+    col = vec3(0.018, 0.024, 0.042);
+    // Soft moonlit snow along roof ridge
+    if (inRoof && abs(abs(cp.x) - 0.078 * (1.0 - (cp.y - 0.020) / 0.058)) < 0.0065) {
+      col = vec3(0.55, 0.68, 0.84);
+    }
+  }
+
+  // Warm hearth glow radiating from cabin windows into surrounding snow & mist
+  float warmth = 0.82 + uBass * 0.45 + uKick * 0.25;
+  vec2 w1 = cabC + vec2(-0.024, 0.002);
+  vec2 w2 = cabC + vec2(0.024, 0.002);
+  vec2 w3 = cabC + vec2(0.0, 0.040);
+  bool inWin1 = abs(p.x - w1.x) < 0.012 && abs(p.y - w1.y) < 0.013;
+  bool inWin2 = abs(p.x - w2.x) < 0.012 && abs(p.y - w2.y) < 0.013;
+  bool inWin3 = abs(p.x - w3.x) < 0.009 && abs(p.y - w3.y) < 0.009;
+  if (inWin1 || inWin2 || inWin3) {
+    col = vec3(1.0, 0.76, 0.36) * (1.25 + uBass * 0.4);
+  }
+  // Volumetric amber light scatter around the cabin
+  float hearthHalo = exp(-length(p - cabC) * 7.5) * warmth;
+  col += vec3(1.0, 0.56, 0.18) * hearthHalo * 0.55;
+
+  // 6. Rolling snow clearing foreground with warm amber snow spill
+  float snowY = -0.215 + sin(p.x * 2.1 + 0.6) * 0.022 + fbm(vec2(p.x * 3.0, 4.1)) * 0.022;
+  if (p.y < snowY) {
+    float sd = clamp((snowY - p.y) / 0.30, 0.0, 1.0);
+    vec3 snowCol = mix(vec3(0.14, 0.20, 0.30), vec3(0.045, 0.075, 0.125), sd);
+    // Warm hearth reflection stretched softly across the snowdrifts
+    vec2 spillD = (p - vec2(cabC.x, snowY - 0.015)) * vec2(1.0, 2.8);
+    float spill = exp(-length(spillD) * 5.2) * warmth;
+    snowCol += vec3(1.0, 0.58, 0.20) * spill * 0.72;
+    // Subtle moonlit frost glint
+    float glint = step(0.988, hash21(floor(p * 250.0))) * (0.4 + 0.6 * sin(tau * 4.0 + p.x * 25.0));
+    col = snowCol + vec3(0.7, 0.85, 1.0) * glint * 0.18;
+  }
+
+  // 7. Dark foreground framing pines on far left & right edges (cinema vignette depth)
+  float edgeMask = smoothstep(0.45, 0.82, abs(p.x));
+  if (edgeMask > 0.01) {
+    float ridgeFront = -0.26 + pineCanopy(p.x + 8.9, 5.2, 9.7) * 0.52 * edgeMask;
+    if (p.y < ridgeFront) {
+      col = mix(col, vec3(0.010, 0.018, 0.034), 0.92);
+    }
+  }
+
+  // 8. Zero-clip 3-layer depth-of-field falling winter snow (seamless loop!)
+  float sFar = snowLayer(p, 19.0, 6.0, 0.35, uLoopPhase, 0.16) * 0.42;
+  float sMid = snowLayer(p + vec2(3.7, 1.9), 10.5, 9.0, 0.55, uLoopPhase, 0.22) * 0.68;
+  float sNear = snowLayer(p + vec2(8.1, 4.7), 5.2, 13.0, 0.72, uLoopPhase, 0.34) * 0.42;
+  col += vec3(0.90, 0.95, 1.0) * (sFar + sMid + sNear) * (0.78 + uHigh * 0.32);
 
   gl_FragColor = vec4(finishGrade(col, uv), 1.0);
 }

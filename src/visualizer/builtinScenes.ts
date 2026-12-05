@@ -300,171 +300,31 @@ function renderVinylForeground(
   ctx.restore();
 }
 
-function drawPineTree(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  baseY: number,
-  height: number,
-  width: number,
-  fill: string,
-  snowTint: string,
-) {
-  const tiers = 5;
-  ctx.save();
-  ctx.fillStyle = fill;
-  ctx.fillRect(x - width * 0.07, baseY - height * 0.14, width * 0.14, height * 0.14);
-
-  for (let i = 0; i < tiers; i++) {
-    const t = i / tiers;
-    const ty = baseY - height * (0.14 + t * 0.78);
-    const tierH = height * (0.30 - t * 0.03);
-    const tierW = width * (1.0 - t * 0.68);
-
-    ctx.fillStyle = fill;
-    ctx.beginPath();
-    ctx.moveTo(x, ty - tierH);
-    ctx.lineTo(x - tierW * 0.5, ty);
-    ctx.lineTo(x + tierW * 0.5, ty);
-    ctx.closePath();
-    ctx.fill();
-
-    ctx.fillStyle = snowTint;
-    ctx.beginPath();
-    ctx.moveTo(x, ty - tierH);
-    ctx.lineTo(x - tierW * 0.24, ty - tierH * 0.44);
-    ctx.lineTo(x + tierW * 0.18, ty - tierH * 0.52);
-    ctx.closePath();
-    ctx.fill();
-  }
-  ctx.restore();
-}
-
-/** HiDPI Foreground Layer 3: Moody December Winter Pine Forest & Glowing Cozy Cabin */
+/** HiDPI Foreground Layer 3: Subtle warm winter frost dust (pine forest & cabin are rendered in pure atmospheric GLSL!) */
 function renderWinterCabinForeground(ctx: CanvasRenderingContext2D, frame: VisualizerFrame) {
-  const { width: w, height: h, loopPhase, bass, energy, kickPulse, bloom } = frame;
+  const { width: w, height: h, particles, bloom } = frame;
   const scale = Math.max(0.75, Math.min(w, h) / 720);
-  const groundY = h * 0.70;
 
-  const backTrees = [
-    { x: 0.05, h: 0.34, w: 0.085 },
-    { x: 0.13, h: 0.28, w: 0.075 },
-    { x: 0.21, h: 0.31, w: 0.08 },
-    { x: 0.29, h: 0.23, w: 0.065 },
-    { x: 0.37, h: 0.20, w: 0.055 },
-    { x: 0.66, h: 0.22, w: 0.06 },
-    { x: 0.74, h: 0.29, w: 0.075 },
-    { x: 0.82, h: 0.35, w: 0.09 },
-    { x: 0.91, h: 0.31, w: 0.085 },
-    { x: 0.97, h: 0.38, w: 0.095 },
-  ];
-  for (const t of backTrees) {
-    drawPineTree(
-      ctx,
-      t.x * w,
-      groundY + h * 0.02,
-      t.h * h,
-      t.w * w,
-      '#0b1422',
-      'rgba(186, 214, 245, 0.18)',
-    );
-  }
-
-  const cx = w * 0.52;
-  const cabinW = Math.min(w * 0.18, h * 0.30);
-  const cabinH = cabinW * 0.62;
-  const cabinY = groundY + h * 0.015;
-  const roofPeakY = cabinY - cabinH * 1.48;
-
-  // Gently rising chimney smoke puffs (seamlessly periodic in loopPhase!)
-  const chimX = cx + cabinW * 0.27;
-  const chimTopY = roofPeakY + cabinH * 0.22;
+  // Subtle warm floating hearth embers triggered softly by vocal/melody notes
   ctx.save();
-  for (let i = 0; i < 8; i++) {
-    const p = (loopPhase * 3.0 + i / 8) % 1;
-    const sx = chimX + Math.sin(p * Math.PI * 3 + i) * 14 * scale + p * 34 * scale;
-    const sy = chimTopY - p * h * 0.22;
-    const sr = (7 + p * 26) * scale;
-    const alpha = Math.sin(p * Math.PI) * (0.20 + energy * 0.08);
-    const sg = ctx.createRadialGradient(sx, sy, 0, sx, sy, sr);
-    sg.addColorStop(0, `rgba(215, 228, 245, ${alpha})`);
-    sg.addColorStop(1, 'rgba(215, 228, 245, 0)');
-    ctx.fillStyle = sg;
+  ctx.globalCompositeOperation = 'lighter';
+  for (const p of particles.slice(0, 12)) {
+    const alpha = Math.sin(p.age * Math.PI) * 0.42;
+    if (alpha <= 0.02) continue;
+    const ex = w * (0.48 + (p.seed - 0.5) * 0.14) + Math.sin(p.age * Math.PI * 2 + p.seed * 6) * 18 * scale;
+    const ey = h * (0.64 - p.age * 0.26);
+    const r = (2.2 + p.velocity * 2.4) * scale;
+    const g = ctx.createRadialGradient(ex, ey, 0, ex, ey, r * 3.2);
+    g.addColorStop(0, `rgba(255, 224, 150, ${alpha})`);
+    g.addColorStop(0.45, `rgba(255, 148, 56, ${alpha * 0.6})`);
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.shadowBlur = 10 * bloom;
+    ctx.fillStyle = g;
     ctx.beginPath();
-    ctx.arc(sx, sy, sr, 0, Math.PI * 2);
+    ctx.arc(ex, ey, r * 3.2, 0, Math.PI * 2);
     ctx.fill();
   }
   ctx.restore();
-
-  ctx.fillStyle = '#151c28';
-  ctx.fillRect(chimX - cabinW * 0.055, chimTopY, cabinW * 0.11, cabinH * 0.62);
-
-  ctx.fillStyle = '#131620';
-  ctx.fillRect(cx - cabinW * 0.5, cabinY - cabinH, cabinW, cabinH);
-
-  ctx.fillStyle = '#0e131e';
-  ctx.beginPath();
-  ctx.moveTo(cx, roofPeakY);
-  ctx.lineTo(cx - cabinW * 0.64, cabinY - cabinH * 0.84);
-  ctx.lineTo(cx + cabinW * 0.64, cabinY - cabinH * 0.84);
-  ctx.closePath();
-  ctx.fill();
-
-  ctx.strokeStyle = 'rgba(218, 232, 248, 0.82)';
-  ctx.lineWidth = Math.max(4, cabinW * 0.045);
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
-  ctx.beginPath();
-  ctx.moveTo(cx - cabinW * 0.63, cabinY - cabinH * 0.85);
-  ctx.lineTo(cx, roofPeakY);
-  ctx.lineTo(cx + cabinW * 0.63, cabinY - cabinH * 0.85);
-  ctx.stroke();
-
-  const warmth = 0.78 + bass * 0.25 + kickPulse * 0.18;
-  const drawWindow = (wx: number, wy: number, ww: number, wh: number) => {
-    ctx.save();
-    ctx.shadowBlur = 28 * bloom * warmth;
-    ctx.shadowColor = '#ff9838';
-    const wg = ctx.createLinearGradient(wx, wy, wx, wy + wh);
-    wg.addColorStop(0, '#ffe8a8');
-    wg.addColorStop(0.55, '#ffb44c');
-    wg.addColorStop(1, '#e67822');
-    ctx.fillStyle = wg;
-    ctx.fillRect(wx, wy, ww, wh);
-    ctx.shadowBlur = 0;
-    ctx.strokeStyle = '#1d1614';
-    ctx.lineWidth = Math.max(1.2, ww * 0.09);
-    ctx.beginPath();
-    ctx.moveTo(wx + ww * 0.5, wy);
-    ctx.lineTo(wx + ww * 0.5, wy + wh);
-    ctx.moveTo(wx, wy + wh * 0.5);
-    ctx.lineTo(wx + ww, wy + wh * 0.5);
-    ctx.stroke();
-    ctx.restore();
-  };
-
-  const winW = cabinW * 0.21;
-  const winH = cabinH * 0.36;
-  drawWindow(cx - cabinW * 0.34, cabinY - cabinH * 0.64, winW, winH);
-  drawWindow(cx + cabinW * 0.13, cabinY - cabinH * 0.64, winW, winH);
-  drawWindow(cx - winW * 0.38, roofPeakY + cabinH * 0.36, winW * 0.76, winW * 0.76);
-
-  const frontTrees = [
-    { x: 0.02, h: 0.50, w: 0.13 },
-    { x: 0.11, h: 0.40, w: 0.105 },
-    { x: 0.89, h: 0.42, w: 0.11 },
-    { x: 0.98, h: 0.52, w: 0.135 },
-  ];
-  for (const t of frontTrees) {
-    drawPineTree(
-      ctx,
-      t.x * w,
-      h * 0.86,
-      t.h * h,
-      t.w * w,
-      '#060b14',
-      'rgba(180, 210, 240, 0.12)',
-    );
-  }
 }
 
 /** HiDPI Foreground Layer 4: Liquid Aurora Persistent Prismatic Shockwaves */

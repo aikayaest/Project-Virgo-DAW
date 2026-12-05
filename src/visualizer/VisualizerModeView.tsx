@@ -92,6 +92,10 @@ export const VisualizerModeView: React.FC = () => {
 
   // MCP Prompt copy state
   const [copiedPrompt, setCopiedPrompt] = useState(false);
+  const [lyricInfo, setLyricInfo] = useState<{ source: 'vocal_studio' | 'custom' | 'none'; count: number }>({
+    source: 'none',
+    count: 0,
+  });
 
   // Export MP4 state
   const [exportRes, setExportRes] = useState<'720p' | '1080p'>('720p');
@@ -314,6 +318,12 @@ export const VisualizerModeView: React.FC = () => {
           meters: pb.meters,
           state: animStateRef.current,
         });
+
+        setLyricInfo((prev) =>
+          prev.source === frame.lyricSource && prev.count === frame.lyricWordCount
+            ? prev
+            : { source: frame.lyricSource, count: frame.lyricWordCount },
+        );
 
         if (effectiveSceneId.startsWith('custom:')) {
           sandboxRef.current?.renderLiveFrame(frame);
@@ -935,6 +945,24 @@ export const VisualizerModeView: React.FC = () => {
               };
               return (
                 <div className="p-2.5 rounded-lg virgo-surface border border-[var(--v-border)]/70 space-y-2">
+                  <div className="flex items-center justify-between text-[10px] font-mono">
+                    <span className="text-[var(--v-muted)]">Source:</span>
+                    <span
+                      className={
+                        lyricInfo.source === 'vocal_studio'
+                          ? 'text-emerald-300'
+                          : lyricInfo.source === 'custom'
+                          ? 'text-sky-300'
+                          : 'text-amber-300'
+                      }
+                    >
+                      {lyricInfo.source === 'vocal_studio'
+                        ? `Vocal Studio (${lyricInfo.count} words)`
+                        : lyricInfo.source === 'custom'
+                        ? `Custom Lyrics (${lyricInfo.count} words)`
+                        : 'No vocal lyrics yet'}
+                    </span>
+                  </div>
                   <div className="grid grid-cols-2 gap-1.5">
                     <select
                       aria-label="Lyric font"

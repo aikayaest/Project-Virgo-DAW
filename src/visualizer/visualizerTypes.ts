@@ -208,6 +208,8 @@ export interface VisualizerFrame {
   particles: PersistentNoteParticle[];
   activeLyric: { line: string; word: string } | null;
   syncedPhrase: SyncedLyricPhrase | null;
+  lyricSource: 'vocal_studio' | 'custom' | 'none';
+  lyricWordCount: number;
   lyricStyle: LyricStyleConfig;
   activeSection: { name: string; color: string } | null;
   tracks: Array<{ id: string; name: string; color: string; level: number }>;
