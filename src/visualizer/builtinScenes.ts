@@ -1,5 +1,7 @@
-import type { LyricFontId, VisualizerFrame } from './visualizerTypes';
+import type { VisualizerFrame } from './visualizerTypes';
 import type { VirgoWebGLRenderer } from './webglRenderer';
+import { renderRefinedLyrics } from './lyricRenderer';
+import { resolveFontDef } from './lyricCatalog';
 
 // Accurate astronomical Virgo constellation strictly in upper sky (y = 0.10..0.37, zero building overlap!)
 const VIRGO_STARS = [
@@ -26,39 +28,6 @@ const VIRGO_EDGES: Array<[number, number]> = [
   [6, 8], // Spica -> Syrma
   [8, 9], // Syrma -> Rijl al Awwa
 ];
-
-const LYRIC_FONT_STACK: Record<
-  LyricFontId,
-  { family: string; weight: string; italic?: boolean; letterSpace?: string }
-> = {
-  cinema_wide: {
-    family: '"Segoe UI Light", "Helvetica Neue", Arial, sans-serif',
-    weight: '300',
-    letterSpace: '0.14em',
-  },
-  editorial_italic: {
-    family: '"Bodoni MT", Didot, Georgia, "Times New Roman", serif',
-    weight: '700',
-    italic: true,
-  },
-  bold_grotesk: {
-    family: 'Impact, "Arial Black", "Segoe UI Black", sans-serif',
-    weight: '900',
-  },
-  handwritten: {
-    family: '"Segoe Script", Gabriola, "Brush Script MT", cursive',
-    weight: '600',
-    italic: true,
-  },
-  studio_mono: {
-    family: '"Cascadia Code", "JetBrains Mono", Consolas, monospace',
-    weight: '600',
-  },
-  classic_serif: {
-    family: 'Garamond, "Palatino Linotype", "Book Antiqua", Georgia, serif',
-    weight: '600',
-  },
-};
 
 function easeOutCubic(t: number): number {
   const c = Math.max(0, Math.min(1, t));
@@ -563,334 +532,17 @@ function renderPrismForeground(ctx: CanvasRenderingContext2D, frame: VisualizerF
   ctx.restore();
 }
 
-/**
- * 6 Radically Distinct Production-Grade Caption Engines:
- * - highlight_box: gliding colored highlighter pill that morphs & slides behind each active word
- * - blur_focus: real optical rack-focus (unfocused words blurred via ctx.filter, active word razor-sharp)
- * - karaoke_wipe: true pixel-accurate left-to-right clipped fill sweep across each word
- * - kinetic_impact: 2-line editorial split-card with huge tilted hero word & RGB chromatic slam
- * - typewriter_cursor: character-by-character live reveal with blinking glowing block cursor
- * - spotlight_beam: radial stage light beam gliding horizontally across the sentence
- */
-function renderWordSyncedLyrics(
-  ctx: CanvasRenderingContext2D,
-  frame: VisualizerFrame,
-  forceCenter = false,
-) {
-  const { width: w, height: h, time, beat, syncedPhrase, lyricStyle, kickPulse, palette, bloom, state } = frame;
-  if (!syncedPhrase || syncedPhrase.words.length === 0) return;
-
-  const minDim = Math.min(w, h);
-  const pad = Math.round(minDim * 0.065);
-  const fontSpec = LYRIC_FONT_STACK[lyricStyle.font] || LYRIC_FONT_STACK.editorial_italic;
-  const fontPrefix = `${fontSpec.italic ? 'italic ' : ''}${fontSpec.weight}`;
-  const baseFontSize = Math.round(minDim * 0.052 * lyricStyle.size);
-
-  const posY =
-    forceCenter || lyricStyle.position === 'center'
-      ? h * 0.5
-      : lyricStyle.position === 'top'
-      ? pad + baseFontSize * 1.65
-      : h - pad - baseFontSize * 0.85;
-
-  const enterT = Math.max(0, Math.min(1, (beat - (syncedPhrase.startBeat - 0.40)) / 0.45));
-  const exitT = Math.max(0, Math.min(1, ((syncedPhrase.endBeat + 0.65) - beat) / 0.40));
-  const phraseAlpha = Math.min(easeOutCubic(enterT), easeOutCubic(exitT));
-  const formatWord = (txt: string) => (lyricStyle.uppercase ? txt.toUpperCase() : txt);
-
-  // =========================================================================
-  // ENGINE 1: KINETIC IMPACT — 2-Line Split Card + Tilted Huge Word + RGB Slam
-  // =========================================================================
-  if (lyricStyle.style === 'kinetic_impact') {
-    const idx = Math.max(0, syncedPhrase.activeIndex);
-    const activeTok = syncedPhrase.words[idx] || syncedPhrase.words[0];
-    const prog = Math.max(0, Math.min(1, activeTok.progress));
-    const slam = Math.max(0, 1 - prog * 5.0); // crisp 200ms impact decay
-    const scale = 1 + slam * 0.22 + kickPulse * 0.03;
-    const tilt = ((idx % 2 === 0 ? -1 : 1) * 0.045) * (1 - prog * 0.5);
-    const heroFont = Math.round(baseFontSize * 1.62);
-    const ctxFont = Math.max(13, Math.round(baseFontSize * 0.44));
-    const heroWord = formatWord(activeTok.word);
-
-    ctx.save();
-    ctx.globalAlpha = phraseAlpha;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-
-    // Upper wide-tracked context line
-    ctx.font = `600 ${ctxFont}px "Segoe UI", Inter, sans-serif`;
-    ctx.fillStyle = 'rgba(255,255,255,0.58)';
-    ctx.shadowBlur = 8;
-    ctx.shadowColor = 'rgba(0,0,0,0.8)';
-    ctx.fillText(syncedPhrase.line.toUpperCase(), w * 0.5, posY - heroFont * 0.68);
-
-    // Tilted slamming hero word with RGB chromatic split echo on onset
-    ctx.translate(w * 0.5, posY + heroFont * 0.08);
-    ctx.rotate(tilt);
-    ctx.scale(scale, scale);
-    ctx.font = `${fontPrefix} ${heroFont}px ${fontSpec.family}`;
-
-    if (slam > 0.04) {
-      const splitPx = slam * 10;
-      ctx.save();
-      ctx.globalCompositeOperation = 'lighter';
-      ctx.globalAlpha = phraseAlpha * slam * 0.75;
-      ctx.fillStyle = '#22d3ee';
-      ctx.fillText(heroWord, -splitPx, -splitPx * 0.25);
-      ctx.fillStyle = '#f43f5e';
-      ctx.fillText(heroWord, splitPx, splitPx * 0.25);
-      ctx.restore();
-    }
-
-    ctx.shadowBlur = 28 * bloom;
-    ctx.shadowColor = palette.glow;
-    ctx.fillStyle = '#ffffff';
-    ctx.fillText(heroWord, 0, 0);
-    ctx.restore();
-    return;
-  }
-
-  // =========================================================================
-  // ENGINE 2: TYPEWRITER CURSOR — Character-by-Character Reveal + Blinking Block
-  // =========================================================================
-  if (lyricStyle.style === 'typewriter_cursor') {
-    const drawFontSize = Math.round(baseFontSize * 0.92);
-    let revealed = '';
-    for (let i = 0; i < syncedPhrase.words.length; i++) {
-      const tok = syncedPhrase.words[i];
-      const wTxt = formatWord(tok.word);
-      if (tok.sung) {
-        revealed += (revealed ? ' ' : '') + wTxt;
-      } else if (tok.active) {
-        const chars = Math.max(1, Math.ceil(Math.max(0, Math.min(1, tok.progress)) * wTxt.length));
-        revealed += (revealed ? ' ' : '') + wTxt.slice(0, chars);
-        break;
-      } else {
-        break;
-      }
-    }
-
-    ctx.save();
-    ctx.globalAlpha = phraseAlpha;
-    ctx.font = `${fontPrefix} ${drawFontSize}px ${fontSpec.family}`;
-    const fullW = ctx.measureText(formatWord(syncedPhrase.line)).width;
-    const fitScale = fullW > w * 0.84 ? (w * 0.84) / fullW : 1;
-    const finalSize = Math.max(16, Math.round(drawFontSize * fitScale));
-    ctx.font = `${fontPrefix} ${finalSize}px ${fontSpec.family}`;
-
-    const measuredW = ctx.measureText(revealed).width;
-    const startX = w * 0.5 - Math.min(w * 0.84, fullW * fitScale) * 0.5;
-
-    // Subtle film-script rule bar underneath
-    ctx.fillStyle = 'rgba(255,255,255,0.18)';
-    ctx.fillRect(startX, posY + finalSize * 0.68, Math.min(w * 0.84, fullW * fitScale), 1.5);
-    ctx.fillStyle = palette.primary;
-    ctx.fillRect(startX, posY + finalSize * 0.68, measuredW, 2);
-
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'middle';
-    ctx.shadowBlur = 16 * bloom;
-    ctx.shadowColor = 'rgba(0,0,0,0.85)';
-    ctx.fillStyle = '#ffffff';
-    ctx.fillText(revealed, startX, posY);
-
-    // Blinking glowing block cursor
-    const blink = Math.floor(time * 3.5) % 2 === 0;
-    if (blink) {
-      ctx.fillStyle = palette.primary;
-      ctx.shadowBlur = 18 * bloom;
-      ctx.shadowColor = palette.primary;
-      ctx.fillRect(startX + measuredW + 4, posY - finalSize * 0.45, Math.max(6, finalSize * 0.24), finalSize * 0.9);
-    }
-    ctx.restore();
-    return;
-  }
-
-  // Measure full phrase word-by-word for inline multi-word engines (highlight_box, blur_focus, karaoke_wipe, spotlight_beam)
-  ctx.save();
-  ctx.globalAlpha = phraseAlpha;
-  ctx.font = `${fontPrefix} ${baseFontSize}px ${fontSpec.family}`;
-  const spaceMult = lyricStyle.font === 'cinema_wide' ? 1.55 : 1.2;
-  const formatted = syncedPhrase.words.map((tok) => ({
-    tok,
-    text: formatWord(tok.word),
-  }));
-  const spaceW = ctx.measureText(' ').width * spaceMult;
-  const widths = formatted.map((f) => ctx.measureText(f.text).width);
-  let totalW = widths.reduce((a, b) => a + b, 0) + spaceW * Math.max(0, formatted.length - 1);
-
-  const maxW = w * 0.86;
-  const fitScale = totalW > maxW ? maxW / totalW : 1;
-  const drawFontSize = Math.max(16, Math.round(baseFontSize * fitScale));
-  ctx.font = `${fontPrefix} ${drawFontSize}px ${fontSpec.family}`;
-  const adjSpaceW = ctx.measureText(' ').width * spaceMult;
-  const adjWidths = formatted.map((f) => ctx.measureText(f.text).width);
-  totalW = adjWidths.reduce((a, b) => a + b, 0) + adjSpaceW * Math.max(0, formatted.length - 1);
-
-  const wordXs: number[] = [];
-  let cxCursor = w * 0.5 - totalW * 0.5;
-  for (let i = 0; i < formatted.length; i++) {
-    wordXs.push(cxCursor);
-    cxCursor += adjWidths[i] + adjSpaceW;
-  }
-
-  const activeIdx = Math.max(0, Math.min(formatted.length - 1, syncedPhrase.activeIndex));
-
-  // =========================================================================
-  // ENGINE 3: HIGHLIGHT BOX — Gliding Colored Highlighter Pill Behind Active Word
-  // =========================================================================
-  if (lyricStyle.style === 'highlight_box') {
-    const padX = Math.round(drawFontSize * 0.28);
-    const padY = Math.round(drawFontSize * 0.18);
-    const targetX = wordXs[activeIdx] - padX;
-    const targetW = adjWidths[activeIdx] + padX * 2;
-    const pillState = (state.__hlPill ??= { x: targetX, w: targetW, phrase: syncedPhrase.line });
-    if (pillState.phrase !== syncedPhrase.line) {
-      pillState.x = targetX;
-      pillState.w = targetW;
-      pillState.phrase = syncedPhrase.line;
-    } else {
-      pillState.x += (targetX - pillState.x) * 0.28;
-      pillState.w += (targetW - pillState.w) * 0.28;
-    }
-
-    // Gliding luminous highlighter bar
-    ctx.save();
-    ctx.fillStyle = palette.primary;
-    ctx.shadowBlur = 24 * bloom;
-    ctx.shadowColor = palette.glow;
-    ctx.beginPath();
-    ctx.roundRect(
-      pillState.x,
-      posY - drawFontSize * 0.56 - padY * 0.4,
-      pillState.w,
-      drawFontSize * 1.12 + padY * 0.8,
-      Math.round(drawFontSize * 0.24),
-    );
-    ctx.fill();
-    ctx.restore();
-
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'middle';
-    for (let i = 0; i < formatted.length; i++) {
-      const isAct = i === activeIdx;
-      ctx.save();
-      ctx.shadowBlur = isAct ? 0 : 12;
-      ctx.shadowColor = 'rgba(0,0,0,0.85)';
-      ctx.fillStyle = isAct ? '#060913' : formatted[i].tok.sung ? 'rgba(255,255,255,0.92)' : 'rgba(255,255,255,0.48)';
-      ctx.fillText(formatted[i].text, wordXs[i], posY);
-      ctx.restore();
-    }
-    ctx.restore();
-    return;
-  }
-
-  // =========================================================================
-  // ENGINE 4: RACK-FOCUS BLUR — Real Optical Depth-of-Field Blur on Inactive Words
-  // =========================================================================
-  if (lyricStyle.style === 'blur_focus') {
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'middle';
-    for (let i = 0; i < formatted.length; i++) {
-      const isAct = i === activeIdx;
-      const dist = Math.abs(i - activeIdx);
-      const blurPx = isAct ? 0 : Math.min(5.0, dist * 2.0 + 1.2);
-      ctx.save();
-      if (blurPx > 0.1) {
-        ctx.filter = `blur(${blurPx.toFixed(1)}px)`;
-      }
-      ctx.fillStyle = isAct ? '#ffffff' : formatted[i].tok.sung ? 'rgba(255,255,255,0.68)' : 'rgba(255,255,255,0.42)';
-      ctx.shadowBlur = isAct ? 26 * bloom : 8;
-      ctx.shadowColor = isAct ? palette.glow : 'rgba(0,0,0,0.8)';
-      const lift = isAct ? -drawFontSize * 0.08 : 0;
-      ctx.fillText(formatted[i].text, wordXs[i], posY + lift);
-      ctx.restore();
-    }
-    ctx.restore();
-    return;
-  }
-
-  // =========================================================================
-  // ENGINE 5: SPOTLIGHT BEAM — Gliding Radial Light Sweeping Across the Phrase
-  // =========================================================================
-  if (lyricStyle.style === 'spotlight_beam') {
-    const activeTok = formatted[activeIdx].tok;
-    const sweepX = wordXs[activeIdx] + adjWidths[activeIdx] * Math.max(0, Math.min(1, activeTok.progress));
-    const spotRadius = Math.max(drawFontSize * 3.2, totalW * 0.28);
-
-    // Subtle horizontal light pool behind text
-    ctx.save();
-    ctx.globalCompositeOperation = 'lighter';
-    const pool = ctx.createRadialGradient(sweepX, posY, 0, sweepX, posY, spotRadius);
-    pool.addColorStop(0, `${palette.primary}38`);
-    pool.addColorStop(0.5, `${palette.accent}18`);
-    pool.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.fillStyle = pool;
-    ctx.fillRect(w * 0.5 - totalW * 0.65, posY - drawFontSize * 1.4, totalW * 1.3, drawFontSize * 2.8);
-    ctx.restore();
-
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'middle';
-    for (let i = 0; i < formatted.length; i++) {
-      const wordCenter = wordXs[i] + adjWidths[i] * 0.5;
-      const lit = Math.exp(-Math.pow((wordCenter - sweepX) / (spotRadius * 0.65), 2));
-      ctx.save();
-      ctx.shadowBlur = (8 + lit * 26) * bloom;
-      ctx.shadowColor = lit > 0.4 ? '#ffdfa0' : 'rgba(0,0,0,0.85)';
-      ctx.fillStyle = `rgba(255, ${Math.round(235 + lit * 20)}, ${Math.round(200 + lit * 55)}, ${0.22 + lit * 0.78})`;
-      ctx.fillText(formatted[i].text, wordXs[i], posY);
-      ctx.restore();
-    }
-    ctx.restore();
-    return;
-  }
-
-  // =========================================================================
-  // ENGINE 6: KARAOKE WIPE — True Pixel-Accurate Left-to-Right Clipped Fill Sweep
-  // =========================================================================
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'middle';
-  for (let i = 0; i < formatted.length; i++) {
-    const { tok, text } = formatted[i];
-    const wx = wordXs[i];
-    const ww = adjWidths[i];
-    const fillFrac = tok.sung ? 1 : tok.active ? Math.max(0, Math.min(1, tok.progress)) : 0;
-
-    // 1. Base dimmed word
-    ctx.save();
-    ctx.shadowBlur = 10;
-    ctx.shadowColor = 'rgba(0,0,0,0.85)';
-    ctx.fillStyle = 'rgba(255,255,255,0.30)';
-    ctx.fillText(text, wx, posY);
-    ctx.restore();
-
-    // 2. Clipped bright glowing fill swept left-to-right pixel-by-pixel!
-    if (fillFrac > 0.005) {
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(wx - 4, posY - drawFontSize, ww * fillFrac + 4, drawFontSize * 2);
-      ctx.clip();
-      ctx.shadowBlur = 22 * bloom;
-      ctx.shadowColor = palette.glow;
-      ctx.fillStyle = fillFrac < 0.99 ? palette.primary : '#ffffff';
-      ctx.fillText(text, wx, posY);
-      ctx.restore();
-    }
-  }
-  ctx.restore();
-}
-
-/** HiDPI Foreground Layer 5: Concert Stage Typography (shows word-synced lyrics or section hero) */
+/** HiDPI Foreground Layer 5: Concert Stage Typography (shows word-synced or whole-line lyrics, or section hero) */
 function renderKineticForeground(ctx: CanvasRenderingContext2D, frame: VisualizerFrame) {
   if (frame.showLyrics && frame.syncedPhrase) {
-    renderWordSyncedLyrics(ctx, frame, true);
+    renderRefinedLyrics(ctx, frame, true);
     return;
   }
   const { width: w, height: h, kickPulse, activeSection, palette, bloom, lyricStyle } = frame;
   const cx = w * 0.5;
   const cy = h * 0.5;
   const minDim = Math.min(w, h);
-  const fontSpec = LYRIC_FONT_STACK[lyricStyle.font] || LYRIC_FONT_STACK.editorial_italic;
+  const fontSpec = resolveFontDef(lyricStyle.font);
 
   const heroText = activeSection?.name || frame.project.title;
   const subText = frame.project.subtitle;
@@ -988,9 +640,9 @@ export function renderSharedOverlays(
     }
   }
 
-  // Word-Synced Karaoke Lyrics (rendered on all scenes except kinetic_lyrics which renders centered)
+  // Word-Synced or Whole-Line Lyrics (rendered on all scenes except kinetic_lyrics which renders centered)
   if (frame.showLyrics && frame.syncedPhrase && effectiveSceneId !== 'kinetic_lyrics') {
-    renderWordSyncedLyrics(ctx, frame, false);
+    renderRefinedLyrics(ctx, frame, false);
   }
 
   // Ultra-sleek progress hairline

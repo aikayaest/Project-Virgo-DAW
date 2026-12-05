@@ -7,14 +7,21 @@ import {
   Download,
   Film,
   FolderOpen,
+  Maximize2,
+  Minimize2,
+  PanelBottom,
+  PanelRight,
   Pause,
   Play,
   Plus,
   RefreshCw,
   Save,
+  SlidersHorizontal,
   Sparkles,
   Square,
   Trash2,
+  Type,
+  Upload,
   Wand2,
 } from 'lucide-react';
 import { useDawStore } from '../store/useDawStore';
@@ -27,12 +34,10 @@ import {
   CustomVisualizerSummary,
   CustomVisualizerTemplate,
   DetectedLyricPhraseMeta,
-  LyricFontId,
   LyricPhraseOverride,
   LyricPositionId,
   LyricStyleConfig,
-  LyricStyleId,
-  LyricWordOverride,
+  LyricSyncMode,
   normalizeVisualizerSettings,
   PerSceneConfig,
   resolveEffectiveSettingsForScene,
@@ -40,9 +45,20 @@ import {
   STARTER_CUSTOM_VISUALIZER_CODE,
   VISUALIZER_PALETTES,
 } from './visualizerTypes';
+import {
+  CURATED_LYRIC_FONTS,
+  CustomImportedFont,
+  deleteStoredCustomFont,
+  importCustomFontFile,
+  loadStoredCustomFonts,
+  LYRIC_ANIMATIONS,
+  LyricStyleId,
+  registerCustomFontFace,
+} from './lyricCatalog';
 import { beatToSeconds, buildVisualizerFrame, resolveBpmAtBeat, secondsToBeat } from './frameBuilder';
 import { renderBuiltinOverlay, renderBuiltinScene } from './builtinScenes';
 import { VirgoWebGLRenderer } from './webglRenderer';
+import { LyricTimelineRack } from './LyricTimelineRack';
 import {
   SandboxedCustomCanvas,
   SandboxedCustomCanvasHandle,
@@ -53,6 +69,42 @@ const ASPECT_OPTIONS: Array<{ id: '16:9' | '9:16' | '1:1'; label: string; w: num
   { id: '9:16', label: '9:16 Shorts / Reels', w: 720, h: 1280 },
   { id: '1:1', label: '1:1 Square / Canvas', w: 960, h: 960 },
 ];
+
+type BottomRackTab = 'timeline' | 'fonts' | 'animations' | 'code';
+
+interface VisualizerLayoutPrefs {
+  rightWidth: number;
+  bottomHeight: number;
+  rightOpen: boolean;
+  bottomOpen: boolean;
+  bottomTab: BottomRackTab;
+}
+
+const LAYOUT_STORAGE_KEY = 'virgo_visualizer_layout_v1';
+
+function loadLayoutPrefs(): VisualizerLayoutPrefs {
+  const defaults: VisualizerLayoutPrefs = {
+    rightWidth: 380,
+    bottomHeight: 245,
+    rightOpen: true,
+    bottomOpen: true,
+    bottomTab: 'animations',
+  };
+  try {
+    const raw = localStorage.getItem(LAYOUT_STORAGE_KEY);
+    if (!raw) return defaults;
+    const p = JSON.parse(raw);
+    return {
+      rightWidth: typeof p.rightWidth === 'number' ? Math.max(280, Math.min(560, p.rightWidth)) : defaults.rightWidth,
+      bottomHeight: typeof p.bottomHeight === 'number' ? Math.max(150, Math.min(460, p.bottomHeight)) : defaults.bottomHeight,
+      rightOpen: typeof p.rightOpen === 'boolean' ? p.rightOpen : true,
+      bottomOpen: typeof p.bottomOpen === 'boolean' ? p.bottomOpen : true,
+      bottomTab: (['timeline', 'fonts', 'animations', 'code'].includes(p.bottomTab) ? p.bottomTab : 'animations') as BottomRackTab,
+    };
+  } catch {
+    return defaults;
+  }
+}
 
 export const VisualizerModeView: React.FC = () => {
   const project = useDawStore((s) => s.project);
@@ -75,36 +127,116 @@ export const VisualizerModeView: React.FC = () => {
   const persistTimerRef = useRef<number | null>(null);
   const pendingPatchRef = useRef<Partial<VisualizerSettings>>({});
 
-  // Sync external updates (e.g. from MCP agent or undo/redo) into localSettings
   useEffect(() => {
     setLocalSettings(remoteSettings);
   }, [remoteSettings]);
 
   const settings = localSettings;
+  const effectiveSettings = useMemo(
+    () => resolveEffectiveSettingsForScene(settings, settings.scene_id),
+    [settings],
+  );
+  const lyricStyle = useMemo(
+    () => resolveLyricStyle(settings.params, settings.scene_id),
+    [settings.params, settings.scene_id],
+  );
+
+  // Resizable & collapsible NLE layout preferences (auto-saved)
+  const [layout, setLayout] = useState<VisualizerLayoutPrefs>(() => loadLayoutPrefs());
+  useEffect(() => {
+    try {
+      localStorage.setItem(LAYOUT_STORAGE_KEY, JSON.stringify(layout));
+    } catch {
+      // ignore
+    }
+  }, [layout]);
+
+  const isCinemaMode = !layout.rightOpen && !layout.bottomOpen;
+  const toggleCinemaMode = () => {
+    setLayout((prev) =>
+      !prev.rightOpen && !prev.bottomOpen
+        ? { ...prev, rightOpen: true, bottomOpen: true }
+        : { ...prev, rightOpen: false, bottomOpen: false },
+    );
+  };
+
+  // Drag-resize handlers for Right Inspector & Bottom Rack
+  const startResizeRight = (e: React.PointerEvent) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const origW = layout.rightWidth;
+    const onMove = (ev: PointerEvent) => {
+      const next = Math.max(280, Math.min(560, Math.round(origW - (ev.clientX - startX))));
+      setLayout((prev) => ({ ...prev, rightWidth: next }));
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  const startResizeBottom = (e: React.PointerEvent) => {
+    e.preventDefault();
+    const startY = e.clientY;
+    const origH = layout.bottomHeight;
+    const onMove = (ev: PointerEvent) => {
+      const next = Math.max(150, Math.min(460, Math.round(origH - (ev.clientY - startY))));
+      setLayout((prev) => ({ ...prev, bottomHeight: next }));
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  // Custom imported fonts (.ttf/.otf/.woff2)
+  const [customFonts, setCustomFonts] = useState<CustomImportedFont[]>(() => loadStoredCustomFonts());
+  const [fontCategory, setFontCategory] = useState<string>('All');
+  const [animModeFilter, setAnimModeFilter] = useState<'all' | 'word' | 'line'>('all');
+  const fontFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    for (const cf of customFonts) {
+      void registerCustomFontFace(cf);
+    }
+  }, [customFonts]);
+
+  const handleImportFontFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const added = await importCustomFontFile(file);
+      setCustomFonts(loadStoredCustomFonts());
+      patchSceneConfig({ lyrics: { ...lyricStyle, font: added.id } });
+      notify(`Imported custom font '${added.name}'`, 'ui');
+    } catch (err) {
+      notify(`Font import failed: ${String(err)}`, 'error');
+    }
+  };
 
   const [customList, setCustomList] = useState<CustomVisualizerSummary[]>([]);
   const [activeCustom, setActiveCustom] = useState<CustomVisualizerTemplate | null>(null);
   const [customError, setCustomError] = useState<string | null>(null);
   const [coverImg, setCoverImg] = useState<HTMLImageElement | null>(null);
 
-  // Code Editor Drawer state
-  const [showCodeEditor, setShowCodeEditor] = useState(false);
+  // Code Editor state
   const [draftId, setDraftId] = useState<string>('');
   const [draftName, setDraftName] = useState<string>('Midnight Nebula');
   const [draftDesc, setDraftDesc] = useState<string>('Audio- and MIDI-reactive custom canvas scene');
   const [draftCode, setDraftCode] = useState<string>(STARTER_CUSTOM_VISUALIZER_CODE);
   const [savingCustom, setSavingCustom] = useState(false);
 
-  // MCP Prompt copy state
   const [copiedPrompt, setCopiedPrompt] = useState(false);
   const [lyricInfo, setLyricInfo] = useState<{ source: 'vocal_studio' | 'custom' | 'none'; count: number }>({
     source: 'none',
     count: 0,
   });
   const [detectedPhrases, setDetectedPhrases] = useState<DetectedLyricPhraseMeta[]>([]);
-  const [showTimingTuner, setShowTimingTuner] = useState(false);
-  const [expandedPhraseKey, setExpandedPhraseKey] = useState<string | null>(null);
-  const [tapSyncState, setTapSyncState] = useState<{ phraseKey: string; wordIndex: number } | null>(null);
 
   // Export MP4 state
   const [exportRes, setExportRes] = useState<'720p' | '1080p'>('720p');
@@ -137,7 +269,6 @@ export const VisualizerModeView: React.FC = () => {
     [settings.aspect_ratio],
   );
 
-  // Initialize direct on-screen GPU WebGL renderer (zero GPU->CPU copy in live preview!)
   const isCustomScene = settings.scene_id.startsWith('custom:');
   useEffect(() => {
     if (isCustomScene || !glCanvasRef.current) return;
@@ -149,7 +280,6 @@ export const VisualizerModeView: React.FC = () => {
     };
   }, [isCustomScene]);
 
-  // Dispose offscreen export WebGL renderer on unmount
   useEffect(() => {
     return () => {
       exportWebglRef.current?.dispose();
@@ -157,7 +287,7 @@ export const VisualizerModeView: React.FC = () => {
     };
   }, []);
 
-  // Measure real stage container and scale to native HiDPI pixels (crystal-sharp on 1080p/1440p/4K!)
+  // Measure real stage container and scale to native HiDPI pixels
   useEffect(() => {
     const el = stageBoxRef.current;
     if (!el) return;
@@ -172,7 +302,7 @@ export const VisualizerModeView: React.FC = () => {
     const ro = new ResizeObserver(updateSize);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [aspectInfo.id]);
+  }, [aspectInfo.id, layout.rightOpen, layout.bottomOpen, layout.rightWidth, layout.bottomHeight]);
 
   const previewDims = stagePixels;
 
@@ -205,12 +335,7 @@ export const VisualizerModeView: React.FC = () => {
     };
   }, []);
 
-  const effectiveSettings = useMemo(
-    () => resolveEffectiveSettingsForScene(settings, settings.scene_id),
-    [settings],
-  );
-
-  // Update per-template option without affecting any other template!
+  // Per-template isolated config updater
   const patchSceneConfig = useCallback(
     (patch: PerSceneConfig) => {
       const sid = settings.scene_id || 'neon_rain';
@@ -239,7 +364,13 @@ export const VisualizerModeView: React.FC = () => {
     [settings.scene_id, settings.params, patchVisualizer],
   );
 
-  // Refresh workspace custom visualizers list
+  const updateLyricStyle = useCallback(
+    (patch: Partial<LyricStyleConfig>) => {
+      patchSceneConfig({ lyrics: { ...lyricStyle, ...patch } });
+    },
+    [lyricStyle, patchSceneConfig],
+  );
+
   const refreshCustomList = useCallback(async () => {
     try {
       const res = await virgoBridge.execute('visualizer.list_custom', {});
@@ -256,7 +387,6 @@ export const VisualizerModeView: React.FC = () => {
     void refreshCustomList();
   }, [refreshCustomList, project?.version]);
 
-  // Load active custom visualizer source whenever scene_id starts with "custom:"
   useEffect(() => {
     if (!isCustomScene) {
       setActiveCustom(null);
@@ -282,7 +412,6 @@ export const VisualizerModeView: React.FC = () => {
     };
   }, [isCustomScene, settings.scene_id, project?.version]);
 
-  // Load project Cover Art image if present
   useEffect(() => {
     if (!project?.file_path || !project?.cover_art_path || !virgoBridge.isDesktop()) {
       setCoverImg(null);
@@ -310,7 +439,7 @@ export const VisualizerModeView: React.FC = () => {
     };
   }, [project?.file_path, project?.cover_art_path]);
 
-  // Live 60/120fps phase-locked loop (sub-frame beat interpolation eliminates IPC stepping!)
+  // Live 60/120fps phase-locked loop
   useEffect(() => {
     if (!project) return;
     let rafId = 0;
@@ -326,17 +455,12 @@ export const VisualizerModeView: React.FC = () => {
         const activeBpm = resolveBpmAtBeat(project, clk.smoothBeat);
 
         if (playing) {
-          // Extrapolate smoothly at 60/120fps between WASAPI IPC ticks
           clk.smoothBeat += (dtSec * activeBpm) / 60;
           if (Math.abs(ipcBeat - clk.lastIpcBeat) > 1e-6) {
             clk.lastIpcBeat = ipcBeat;
             const err = ipcBeat - clk.smoothBeat;
-            // Snap cleanly on seek/loop jumps; otherwise gentle phase lock (zero stutter!)
-            if (Math.abs(err) > 0.45) {
-              clk.smoothBeat = ipcBeat;
-            } else {
-              clk.smoothBeat += err * 0.22;
-            }
+            if (Math.abs(err) > 0.45) clk.smoothBeat = ipcBeat;
+            else clk.smoothBeat += err * 0.22;
           }
         } else {
           clk.lastIpcBeat = ipcBeat;
@@ -391,11 +515,9 @@ export const VisualizerModeView: React.FC = () => {
         if (effectiveSceneId.startsWith('custom:')) {
           sandboxRef.current?.renderLiveFrame(frame);
         } else {
-          // 1. Render GPU WebGL shader directly on screen (winter_cabin uses its painterly HD plate directly!)
           if (effectiveSceneId !== 'winter_cabin' && effectiveSceneId !== 'horizon_grid') {
             webglRef.current?.render(effectiveSceneId, frame);
           }
-          // 2. Render crisp transparent HiDPI vector/vinyl/word-synced-lyrics overlay on top
           if (canvasRef.current) {
             const ctx = canvasRef.current.getContext('2d');
             if (ctx) {
@@ -418,7 +540,6 @@ export const VisualizerModeView: React.FC = () => {
     return () => cancelAnimationFrame(rafId);
   }, [project, settings, previewDims.w, previewDims.h, coverImg, exporting]);
 
-  // Save custom visualizer from Code Editor Drawer
   const handleSaveCustom = async (activate = true) => {
     if (!draftName.trim() || !draftCode.trim()) {
       notify('Custom visualizer requires a name and JavaScript code.', 'error');
@@ -431,7 +552,7 @@ export const VisualizerModeView: React.FC = () => {
         name: draftName.trim(),
         description: draftDesc.trim(),
         author: 'user',
-        default_palette: settings.palette,
+        default_palette: effectiveSettings.palette,
         code: draftCode,
         activate,
       });
@@ -458,7 +579,7 @@ export const VisualizerModeView: React.FC = () => {
         setDraftName(tpl.name);
         setDraftDesc(tpl.description || '');
         setDraftCode(tpl.code);
-        setShowCodeEditor(true);
+        setLayout((prev) => ({ ...prev, bottomOpen: true, bottomTab: 'code' }));
       }
     } catch (err) {
       notify(`Could not load visualizer '${id}': ${String(err)}`, 'error');
@@ -572,7 +693,6 @@ export const VisualizerModeView: React.FC = () => {
           const pct = Math.min(92, Math.round(((i + 1) / begin.total_frames) * 88) + 4);
           setExportProgress(pct);
           setExportStatus(`Rendering frame ${i + 1} / ${begin.total_frames} (${outW}×${outH})…`);
-          // Yield to UI so progress bar & Cancel button stay responsive
           await new Promise((r) => setTimeout(r, 0));
         }
       }
@@ -602,16 +722,65 @@ export const VisualizerModeView: React.FC = () => {
   if (!project) return null;
 
   const currentBeat = usePlaybackStore((s) => s.currentBeat);
-  const totalBeats = Math.max(4, (project.transport.song_length_bars || 16) * (project.transport.time_signature_num || 4));
+  const timeSigNum = project.transport.time_signature_num || 4;
+  const totalBeats = Math.max(4, (project.transport.song_length_bars || 16) * timeSigNum);
   const markers = project.markers || [];
+
+  const globalOffset =
+    typeof settings.params?.lyric_offset_beats === 'number'
+      ? settings.params.lyric_offset_beats
+      : 0;
+  const setGlobalOffset = (val: number) => {
+    const clamped = Math.round(Math.max(-8, Math.min(8, val)) * 100) / 100;
+    patchVisualizer({ params: { ...settings.params, lyric_offset_beats: clamped } });
+  };
+  const phraseOverrides: Record<string, LyricPhraseOverride> =
+    settings.params?.lyric_overrides && typeof settings.params.lyric_overrides === 'object'
+      ? settings.params.lyric_overrides
+      : {};
+  const updatePhraseOverride = (key: string, next: LyricPhraseOverride | null) => {
+    const copy = { ...phraseOverrides };
+    if (!next) delete copy[key];
+    else copy[key] = next;
+    patchVisualizer({ params: { ...settings.params, lyric_overrides: copy } });
+  };
+
+  const allFonts = [
+    ...customFonts.map((cf) => ({
+      id: cf.id,
+      name: cf.name,
+      category: 'Custom' as const,
+      family: `"${cf.name}", "Segoe UI", sans-serif`,
+      weight: '700',
+      italic: false,
+      letterSpaceEm: 0,
+      sample: cf.name.slice(0, 12),
+    })),
+    ...CURATED_LYRIC_FONTS,
+  ];
+  const visibleFonts =
+    fontCategory === 'All' ? allFonts : allFonts.filter((f) => f.category === fontCategory);
+  const visibleAnims =
+    animModeFilter === 'all'
+      ? LYRIC_ANIMATIONS
+      : LYRIC_ANIMATIONS.filter((a) => a.mode === animModeFilter || a.mode === 'both');
 
   return (
     <div className="flex-1 min-h-0 flex overflow-hidden virgo-bg text-[var(--v-text)]">
-      {/* Main Stage Column */}
+      {/* Hidden Font Importer Input */}
+      <input
+        ref={fontFileInputRef}
+        type="file"
+        accept=".ttf,.otf,.woff2,.woff"
+        className="hidden"
+        onChange={(e) => void handleImportFontFile(e)}
+      />
+
+      {/* Left/Center Main Stage + Resizable Bottom Studio Rack */}
       <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
-        {/* Stage Header Bar */}
-        <div className="h-11 shrink-0 px-4 border-b border-[var(--v-border)]/70 virgo-panel flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 min-w-0">
+        {/* Top Stage Header Bar */}
+        <div className="h-10 shrink-0 px-3.5 border-b border-[var(--v-border)]/70 virgo-panel flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
             <Film className="w-4 h-4 text-[var(--v-primary-green)] shrink-0" />
             <span className="font-semibold text-xs truncate">Visualizer Studio</span>
             <span className="text-[10.5px] font-mono text-[var(--v-muted)] hidden sm:inline truncate">
@@ -624,8 +793,8 @@ export const VisualizerModeView: React.FC = () => {
               <button
                 key={opt.id}
                 type="button"
-                onClick={() => void patchVisualizer({ aspect_ratio: opt.id })}
-                className={`px-2 py-1 rounded text-[10.5px] font-mono border transition-colors ${
+                onClick={() => patchVisualizer({ aspect_ratio: opt.id })}
+                className={`px-2 py-0.5 rounded text-[10.5px] font-mono border transition-colors ${
                   settings.aspect_ratio === opt.id
                     ? 'bg-[var(--v-elevated)] border-[var(--v-primary-green)]/60 text-[var(--v-primary-yellow)]'
                     : 'border-transparent text-[var(--v-muted)] hover:text-[var(--v-text)] hover:bg-[var(--v-surface)]'
@@ -639,21 +808,46 @@ export const VisualizerModeView: React.FC = () => {
 
             <button
               type="button"
-              onClick={() => setShowCodeEditor((v) => !v)}
-              className={`px-2.5 py-1 rounded-md text-[11px] font-semibold inline-flex items-center gap-1.5 border transition-colors ${
-                showCodeEditor
-                  ? 'bg-purple-500/20 border-purple-400/50 text-purple-200'
-                  : 'border-[var(--v-border)] text-[var(--v-muted)] hover:text-[var(--v-text)] hover:bg-[var(--v-surface)]'
+              onClick={() => setLayout((p) => ({ ...p, bottomOpen: !p.bottomOpen }))}
+              className={`p-1.5 rounded border text-[10.5px] transition-colors ${
+                layout.bottomOpen
+                  ? 'bg-[var(--v-elevated)] border-[var(--v-primary-green)]/50 text-[var(--v-primary-yellow)]'
+                  : 'border-transparent text-[var(--v-muted)] hover:text-[var(--v-text)]'
               }`}
+              title="Toggle Bottom Studio Rack (Fonts, Animations & Timeline)"
             >
-              <Code2 className="w-3.5 h-3.5" />
-              <span>Code Editor</span>
+              <PanelBottom className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setLayout((p) => ({ ...p, rightOpen: !p.rightOpen }))}
+              className={`p-1.5 rounded border text-[10.5px] transition-colors ${
+                layout.rightOpen
+                  ? 'bg-[var(--v-elevated)] border-[var(--v-primary-green)]/50 text-[var(--v-primary-yellow)]'
+                  : 'border-transparent text-[var(--v-muted)] hover:text-[var(--v-text)]'
+              }`}
+              title="Toggle Right Inspector Rack"
+            >
+              <PanelRight className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={toggleCinemaMode}
+              className={`px-2 py-1 rounded border text-[10.5px] font-medium inline-flex items-center gap-1 transition-colors ${
+                isCinemaMode
+                  ? 'bg-[var(--v-elevated)] border-[var(--v-primary-green)]/60 text-[var(--v-primary-yellow)]'
+                  : 'border-[var(--v-border)] text-[var(--v-muted)] hover:text-[var(--v-text)]'
+              }`}
+              title="Toggle Full-Stage Cinema Preview"
+            >
+              {isCinemaMode ? <Minimize2 className="w-3 h-3" /> : <Maximize2 className="w-3 h-3" />}
+              <span className="hidden md:inline">{isCinemaMode ? 'Exit Cinema' : 'Full Stage'}</span>
             </button>
           </div>
         </div>
 
-        {/* Center Stage Preview */}
-        <div className="flex-1 min-h-0 flex items-center justify-center p-4 bg-[#05070e] relative overflow-hidden">
+        {/* Center Stage Video Preview */}
+        <div className="flex-1 min-h-0 flex items-center justify-center p-3 bg-[#05070e] relative overflow-hidden">
           <div
             ref={stageBoxRef}
             className="relative rounded-xl overflow-hidden shadow-2xl border border-white/10 bg-black flex items-center justify-center"
@@ -698,9 +892,9 @@ export const VisualizerModeView: React.FC = () => {
           </div>
         </div>
 
-        {/* Stage Transport & Section Markers Scrubber */}
-        <div className="shrink-0 px-4 py-2.5 border-t border-[var(--v-border)]/70 virgo-panel space-y-2">
-          <div className="flex items-center gap-3">
+        {/* Compact Stage Transport & Markers Strip */}
+        <div className="shrink-0 px-3.5 py-2 border-t border-[var(--v-border)]/70 virgo-panel space-y-1.5">
+          <div className="flex items-center gap-2.5">
             <button
               type="button"
               onClick={() => void togglePlay()}
@@ -729,14 +923,14 @@ export const VisualizerModeView: React.FC = () => {
             />
 
             <span className="text-[11px] font-mono tabular-nums text-[var(--v-muted)] w-24 text-right">
-              Bar {Math.floor(currentBeat / (project.transport.time_signature_num || 4)) + 1} ·{' '}
+              Bar {Math.floor(currentBeat / timeSigNum) + 1} ·{' '}
               {beatToSeconds(project, currentBeat).toFixed(1)}s
             </span>
           </div>
 
           {markers.length > 0 && (
-            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
-              <span className="text-[10px] font-mono text-[var(--v-muted)] uppercase shrink-0">
+            <div className="flex items-center gap-1.5 overflow-x-auto">
+              <span className="text-[9.5px] font-mono text-[var(--v-muted)] uppercase shrink-0">
                 Sections:
               </span>
               {markers.map((m) => (
@@ -744,7 +938,7 @@ export const VisualizerModeView: React.FC = () => {
                   key={m.id}
                   type="button"
                   onClick={() => void seek(m.beat)}
-                  className="px-2 py-0.5 rounded text-[10.5px] font-medium border border-[var(--v-border)] virgo-surface hover:border-[var(--v-primary-green)]/60 shrink-0 transition-colors"
+                  className="px-2 py-0.5 rounded text-[10px] font-medium border border-[var(--v-border)] virgo-surface hover:border-[var(--v-primary-green)]/60 shrink-0 transition-colors"
                   style={{ color: m.color || 'var(--v-text)' }}
                 >
                   {m.name}
@@ -754,783 +948,715 @@ export const VisualizerModeView: React.FC = () => {
           )}
         </div>
 
-        {/* Collapsible Sandboxed Custom Visualizer Code Editor Drawer */}
-        {showCodeEditor && (
-          <div className="h-64 shrink-0 border-t border-[var(--v-border)] virgo-panel flex flex-col">
-            <div className="px-3 py-1.5 border-b border-[var(--v-border)]/70 flex flex-wrap items-center justify-between gap-2 text-[11px]">
-              <div className="flex items-center gap-2 min-w-0">
-                <Code2 className="w-3.5 h-3.5 text-purple-300 shrink-0" />
-                <input
-                  value={draftName}
-                  onChange={(e) => setDraftName(e.target.value)}
-                  placeholder="Visualizer Name"
-                  className="studio-input py-0.5 px-2 text-[11px] w-40"
-                />
-                <input
-                  value={draftDesc}
-                  onChange={(e) => setDraftDesc(e.target.value)}
-                  placeholder="Short description"
-                  className="studio-input py-0.5 px-2 text-[11px] w-56 hidden md:block"
-                />
-              </div>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDraftId('');
-                    setDraftName('New Custom Scene');
-                    setDraftCode(STARTER_CUSTOM_VISUALIZER_CODE);
-                  }}
-                  className="studio-btn py-1 text-[10.5px]"
-                >
-                  Starter Code
-                </button>
-                <button
-                  type="button"
-                  disabled={savingCustom}
-                  onClick={() => void handleSaveCustom(true)}
-                  className="virgo-cta-btn px-2.5 py-1 rounded-md text-[10.5px] font-semibold inline-flex items-center gap-1"
-                >
-                  <Save className="w-3 h-3" />
-                  <span>{savingCustom ? 'Saving…' : 'Save & Activate'}</span>
-                </button>
-              </div>
-            </div>
-            <textarea
-              value={draftCode}
-              onChange={(e) => setDraftCode(e.target.value)}
-              spellCheck={false}
-              className="flex-1 w-full p-3 bg-[#090d16] text-emerald-200 font-mono text-[11.5px] leading-relaxed focus:outline-none resize-none"
-              placeholder="// render(ctx, frame) body..."
+        {/* Drag-Resizable Bottom Studio Rack (Fonts Grid | Animations Grid | Timing Timeline | Code Editor) */}
+        {layout.bottomOpen && (
+          <>
+            <div
+              onPointerDown={startResizeBottom}
+              className="h-1.5 shrink-0 cursor-ns-resize bg-[var(--v-border)]/60 hover:bg-[var(--v-primary-green)]/70 transition-colors"
+              title="Drag to resize bottom rack"
             />
-          </div>
+            <div
+              style={{ height: layout.bottomHeight }}
+              className="shrink-0 virgo-panel flex flex-col overflow-hidden"
+            >
+              {/* Bottom Rack Tab Bar */}
+              <div className="h-9 shrink-0 px-3 border-b border-[var(--v-border)]/70 flex items-center justify-between gap-2 text-[11px]">
+                <div className="flex items-center gap-1">
+                  {(
+                    [
+                      { id: 'animations', label: `Animations (${LYRIC_ANIMATIONS.length})`, icon: Sparkles },
+                      { id: 'fonts', label: `Fonts (${allFonts.length})`, icon: Type },
+                      { id: 'timeline', label: `Timing Timeline (${detectedPhrases.length})`, icon: SlidersHorizontal },
+                      { id: 'code', label: 'Code Editor', icon: Code2 },
+                    ] as const
+                  ).map((tab) => {
+                    const Icon = tab.icon;
+                    const active = layout.bottomTab === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setLayout((p) => ({ ...p, bottomTab: tab.id }))}
+                        className={`px-2.5 py-1 rounded-md font-semibold inline-flex items-center gap-1.5 transition-colors ${
+                          active
+                            ? 'bg-[var(--v-elevated)] text-[var(--v-primary-yellow)] border border-[var(--v-primary-green)]/50'
+                            : 'text-[var(--v-muted)] hover:text-[var(--v-text)] hover:bg-[var(--v-surface)] border border-transparent'
+                        }`}
+                      >
+                        <Icon className="w-3.5 h-3.5" />
+                        <span>{tab.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Contextual Tab Controls */}
+                {layout.bottomTab === 'fonts' && (
+                  <div className="flex items-center gap-1.5">
+                    {(['All', 'Serif', 'Sans', 'Display', 'Script', 'Mono', 'Custom'] as const).map((cat) => (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => setFontCategory(cat)}
+                        className={`px-2 py-0.5 rounded text-[10px] hidden lg:inline ${
+                          fontCategory === cat
+                            ? 'bg-white/15 text-white font-semibold'
+                            : 'text-[var(--v-muted)] hover:text-[var(--v-text)]'
+                        }`}
+                      >
+                        {cat}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() => fontFileInputRef.current?.click()}
+                      className="px-2 py-1 rounded-md bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-emerald-200 text-[10.5px] font-semibold inline-flex items-center gap-1"
+                    >
+                      <Upload className="w-3 h-3" />
+                      <span>Import Font</span>
+                    </button>
+                  </div>
+                )}
+
+                {layout.bottomTab === 'animations' && (
+                  <div className="flex items-center gap-1 text-[10px]">
+                    {(
+                      [
+                        { id: 'all', label: 'All' },
+                        { id: 'word', label: 'Word-Synced' },
+                        { id: 'line', label: 'Whole-Line' },
+                      ] as const
+                    ).map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => setAnimModeFilter(f.id)}
+                        className={`px-2 py-0.5 rounded ${
+                          animModeFilter === f.id
+                            ? 'bg-white/15 text-white font-semibold'
+                            : 'text-[var(--v-muted)] hover:text-[var(--v-text)]'
+                        }`}
+                      >
+                        {f.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Bottom Tab Content */}
+              {layout.bottomTab === 'timeline' && (
+                <LyricTimelineRack
+                  phrases={detectedPhrases}
+                  totalBeats={totalBeats}
+                  timeSigNum={timeSigNum}
+                  isPlaying={isPlaying}
+                  globalOffset={globalOffset}
+                  phraseOverrides={phraseOverrides}
+                  onChangeGlobalOffset={setGlobalOffset}
+                  onUpdatePhraseOverride={updatePhraseOverride}
+                  onSeek={(b) => void seek(b)}
+                  onPlay={() => void play()}
+                  onNotify={(msg) => notify(msg, 'ui')}
+                />
+              )}
+
+              {layout.bottomTab === 'fonts' && (
+                <div className="flex-1 min-h-0 overflow-y-auto p-3">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-6 gap-2">
+                    {visibleFonts.map((f) => {
+                      const active = lyricStyle.font === f.id;
+                      const isCustom = f.category === 'Custom';
+                      return (
+                        <div
+                          key={f.id}
+                          onClick={() => updateLyricStyle({ font: f.id })}
+                          role="button"
+                          tabIndex={0}
+                          className={`group relative p-2.5 rounded-lg border text-left cursor-pointer transition-all ${
+                            active
+                              ? 'bg-[var(--v-elevated)] border-[var(--v-primary-green)] shadow-md ring-1 ring-[var(--v-primary-green)]/40'
+                              : 'virgo-surface border-[var(--v-border)]/70 hover:border-white/30'
+                          }`}
+                        >
+                          <div
+                            className="text-lg leading-tight text-white truncate py-1"
+                            style={{
+                              fontFamily: f.family,
+                              fontWeight: f.weight,
+                              fontStyle: f.italic ? 'italic' : 'normal',
+                              letterSpacing: f.letterSpaceEm ? `${f.letterSpaceEm}em` : undefined,
+                            }}
+                          >
+                            {f.sample}
+                          </div>
+                          <div className="flex items-center justify-between gap-1 mt-1">
+                            <span className="text-[10px] text-[var(--v-muted)] truncate">{f.name}</span>
+                            <span className="text-[9px] font-mono px-1 rounded bg-white/5 text-[var(--v-muted)]">
+                              {f.category}
+                            </span>
+                          </div>
+                          {isCustom && (
+                            <button
+                              type="button"
+                              onClick={(ev) => {
+                                ev.stopPropagation();
+                                setCustomFonts(deleteStoredCustomFont(f.id));
+                                notify(`Removed custom font '${f.name}'`, 'ui');
+                              }}
+                              className="absolute top-1.5 right-1.5 p-1 rounded bg-black/60 text-rose-300 opacity-0 group-hover:opacity-100 hover:bg-rose-500/30"
+                              title="Delete imported font"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {layout.bottomTab === 'animations' && (
+                <div className="flex-1 min-h-0 overflow-y-auto p-3">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6 gap-2">
+                    {visibleAnims.map((anim) => {
+                      const active = lyricStyle.style === anim.id;
+                      return (
+                        <button
+                          key={anim.id}
+                          type="button"
+                          onClick={() => {
+                            const nextSync: LyricSyncMode =
+                              anim.mode === 'line' ? 'line' : anim.mode === 'word' ? 'word' : lyricStyle.syncMode;
+                            updateLyricStyle({ style: anim.id as LyricStyleId, syncMode: nextSync });
+                          }}
+                          className={`p-2.5 rounded-lg border text-left transition-all bg-gradient-to-br ${anim.previewGradient} ${
+                            active
+                              ? 'border-[var(--v-primary-green)] shadow-md ring-1 ring-[var(--v-primary-green)]/50'
+                              : 'border-[var(--v-border)]/70 hover:border-white/35'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="font-semibold text-[11px] text-white truncate">
+                              {anim.name}
+                            </span>
+                            <span className="text-[8.5px] font-mono px-1 py-0.5 rounded bg-black/40 text-[var(--v-primary-yellow)] shrink-0">
+                              {anim.badge}
+                            </span>
+                          </div>
+                          <p className="text-[10px] text-[var(--v-muted)] mt-1 leading-snug line-clamp-2">
+                            {anim.description}
+                          </p>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {layout.bottomTab === 'code' && (
+                <div className="flex-1 min-h-0 flex flex-col">
+                  <div className="px-3 py-1.5 border-b border-[var(--v-border)]/70 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <input
+                        value={draftName}
+                        onChange={(e) => setDraftName(e.target.value)}
+                        placeholder="Visualizer Name"
+                        className="studio-input py-0.5 px-2 text-[11px] w-40"
+                      />
+                      <input
+                        value={draftDesc}
+                        onChange={(e) => setDraftDesc(e.target.value)}
+                        placeholder="Short description"
+                        className="studio-input py-0.5 px-2 text-[11px] w-56 hidden md:block"
+                      />
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDraftId('');
+                          setDraftName('New Custom Scene');
+                          setDraftCode(STARTER_CUSTOM_VISUALIZER_CODE);
+                        }}
+                        className="studio-btn py-1 text-[10.5px]"
+                      >
+                        Starter Code
+                      </button>
+                      <button
+                        type="button"
+                        disabled={savingCustom}
+                        onClick={() => void handleSaveCustom(true)}
+                        className="virgo-cta-btn px-2.5 py-1 rounded-md text-[10.5px] font-semibold inline-flex items-center gap-1"
+                      >
+                        <Save className="w-3 h-3" />
+                        <span>{savingCustom ? 'Saving…' : 'Save & Activate'}</span>
+                      </button>
+                    </div>
+                  </div>
+                  <textarea
+                    value={draftCode}
+                    onChange={(e) => setDraftCode(e.target.value)}
+                    spellCheck={false}
+                    className="flex-1 w-full p-2.5 bg-[#090d16] text-emerald-200 font-mono text-[11.5px] leading-relaxed focus:outline-none resize-none"
+                    placeholder="// render(ctx, frame) body..."
+                  />
+                </div>
+              )}
+            </div>
+          </>
         )}
       </div>
 
-      {/* Right Studio Inspector Sidebar */}
-      <aside className="w-80 shrink-0 border-l border-[var(--v-border)]/80 virgo-panel flex flex-col overflow-y-auto p-3.5 space-y-4 text-xs">
-        {/* Built-In Generators */}
-        <section className="space-y-2">
-          <div className="flex items-center justify-between">
-            <h3 className="text-[11px] font-bold uppercase tracking-wider text-[var(--v-muted)] flex items-center gap-1.5">
-              <Sparkles className="w-3.5 h-3.5 text-[var(--v-primary-green)]" />
-              Built-In Generators
-            </h3>
-          </div>
-          <div className="space-y-1.5">
-            {BUILTIN_SCENES.map((scene) => {
-              const active = settings.scene_id === scene.id;
-              return (
-                <button
-                  key={scene.id}
-                  type="button"
-                  onClick={() => void patchVisualizer({ scene_id: scene.id })}
-                  className={`w-full text-left p-2.5 rounded-lg border transition-all ${
-                    active
-                      ? 'bg-[var(--v-elevated)] border-[var(--v-primary-green)]/70 shadow-sm'
-                      : 'virgo-surface border-[var(--v-border)]/70 hover:border-[var(--v-primary-green)]/40'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold text-[11.5px] text-[var(--v-text)]">
-                      {scene.name}
-                    </span>
-                    <span className="text-[9.5px] font-mono px-1.5 py-0.5 rounded bg-white/5 text-[var(--v-primary-yellow)]">
-                      {scene.badge}
-                    </span>
-                  </div>
-                  <p className="text-[10.5px] text-[var(--v-muted)] mt-0.5 leading-snug">
-                    {scene.description}
-                  </p>
-                </button>
-              );
-            })}
-          </div>
-        </section>
-
-        {/* Custom & Agent-Authored Visualizers */}
-        <section className="space-y-2 pt-2 border-t border-[var(--v-border)]/60">
-          <div className="flex items-center justify-between">
-            <h3 className="text-[11px] font-bold uppercase tracking-wider text-[var(--v-muted)] flex items-center gap-1.5">
-              <Wand2 className="w-3.5 h-3.5 text-purple-300" />
-              Custom & Agent Scenes
-            </h3>
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                onClick={() => void refreshCustomList()}
-                className="p-1 rounded hover:bg-[var(--v-surface)] text-[var(--v-muted)] hover:text-[var(--v-text)]"
-                title="Refresh custom visualizers"
-              >
-                <RefreshCw className="w-3 h-3" />
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setDraftId('');
-                  setDraftName('Custom Scene');
-                  setDraftDesc('Custom Canvas2D visualizer');
-                  setDraftCode(STARTER_CUSTOM_VISUALIZER_CODE);
-                  setShowCodeEditor(true);
-                }}
-                className="px-1.5 py-0.5 rounded bg-purple-500/20 border border-purple-400/40 text-purple-200 text-[10px] font-semibold inline-flex items-center gap-1"
-              >
-                <Plus className="w-3 h-3" /> New
-              </button>
-            </div>
-          </div>
-
-          {customList.length === 0 ? (
-            <div className="p-2.5 rounded-lg virgo-surface border border-dashed border-[var(--v-border)] text-[10.5px] text-[var(--v-muted)] leading-relaxed">
-              No custom visualizers yet. Click <strong>New</strong> to write one or ask any MCP AI
-              agent to generate one via <code className="text-emerald-300">visualizer.save_custom</code>.
-            </div>
-          ) : (
-            <div className="space-y-1.5">
-              {customList.map((item) => {
-                const refId = `custom:${item.id}`;
-                const active = settings.scene_id === refId;
-                return (
-                  <div
-                    key={item.id}
-                    className={`p-2 rounded-lg border transition-all ${
-                      active
-                        ? 'bg-purple-500/15 border-purple-400/70'
-                        : 'virgo-surface border-[var(--v-border)]/70'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => void patchVisualizer({ scene_id: refId })}
-                        className="flex-1 text-left min-w-0"
-                      >
-                        <div className="flex items-center gap-1.5">
-                          <span className="font-semibold text-[11.5px] truncate">{item.name}</span>
-                          <span className="text-[9px] font-mono px-1 py-0.5 rounded bg-purple-500/20 text-purple-200 uppercase">
-                            {item.author}
-                          </span>
-                        </div>
-                        {item.description && (
-                          <p className="text-[10px] text-[var(--v-muted)] truncate mt-0.5">
-                            {item.description}
-                          </p>
-                        )}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleEditCustom(item.id)}
-                        className="p-1 rounded hover:bg-white/10 text-[var(--v-muted)] hover:text-[var(--v-text)]"
-                        title="Edit code"
-                      >
-                        <Code2 className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleDeleteCustom(item.id, item.name)}
-                        className="p-1 rounded hover:bg-rose-500/20 text-[var(--v-muted)] hover:text-rose-300"
-                        title="Delete custom visualizer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-
-          {/* MCP Agent Prompt Helper */}
-          <button
-            type="button"
-            onClick={() => void handleCopyAgentPrompt()}
-            className="w-full py-1.5 px-2.5 rounded-lg border border-emerald-500/35 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-200 text-[11px] font-medium inline-flex items-center justify-center gap-1.5 transition-colors"
+      {/* Drag-Resizable Right Inspector Rack */}
+      {layout.rightOpen && (
+        <>
+          <div
+            onPointerDown={startResizeRight}
+            className="w-1.5 shrink-0 cursor-ew-resize bg-[var(--v-border)]/60 hover:bg-[var(--v-primary-green)]/70 transition-colors"
+            title="Drag to resize right inspector"
+          />
+          <aside
+            style={{ width: layout.rightWidth }}
+            className="shrink-0 virgo-panel flex flex-col overflow-y-auto p-3.5 space-y-4 text-xs"
           >
-            {copiedPrompt ? <Check className="w-3.5 h-3.5" /> : <Bot className="w-3.5 h-3.5" />}
-            <span>{copiedPrompt ? 'Copied MCP Agent Prompt!' : 'Copy MCP Agent Visualizer Prompt'}</span>
-            {!copiedPrompt && <Copy className="w-3 h-3 opacity-70" />}
-          </button>
-        </section>
-
-        {/* Palette & Look Controls (Saved Per-Template!) */}
-        <section className="space-y-2.5 pt-2 border-t border-[var(--v-border)]/60">
-          <div className="flex items-center justify-between">
-            <h3 className="text-[11px] font-bold uppercase tracking-wider text-[var(--v-muted)]">
-              Template Look & Overlays
-            </h3>
-            <span className="text-[9.5px] font-mono px-1.5 py-0.5 rounded bg-white/5 text-[var(--v-muted)]">
-              Per-Template
-            </span>
-          </div>
-
-          <div className="grid grid-cols-5 gap-1.5">
-            {Object.values(VISUALIZER_PALETTES).map((pal) => {
-              const active = effectiveSettings.palette === pal.id;
-              return (
-                <button
-                  key={pal.id}
-                  type="button"
-                  title={pal.name}
-                  onClick={() => patchSceneConfig({ palette: pal.id })}
-                  className={`h-7 rounded-md border transition-transform ${
-                    active ? 'border-white scale-105 ring-1 ring-white/50' : 'border-white/15 opacity-80 hover:opacity-100'
-                  }`}
-                  style={{
-                    background: `linear-gradient(135deg, ${pal.primary}, ${pal.secondary}, ${pal.accent})`,
-                  }}
-                />
-              );
-            })}
-          </div>
-
-          <div className="space-y-1.5 text-[11px]">
-            <label className="flex items-center justify-between cursor-pointer">
-              <span className="text-[var(--v-muted)]">Project Cover Art</span>
-              <input
-                type="checkbox"
-                checked={effectiveSettings.show_cover_art}
-                onChange={(e) => patchSceneConfig({ show_cover_art: e.target.checked })}
-                className="accent-[var(--v-primary-green)]"
-              />
-            </label>
-            <label className="flex items-center justify-between cursor-pointer">
-              <span className="text-[var(--v-muted)]">Word-Synced Lyrics</span>
-              <input
-                type="checkbox"
-                checked={effectiveSettings.show_lyrics}
-                onChange={(e) => patchSceneConfig({ show_lyrics: e.target.checked })}
-                className="accent-[var(--v-primary-green)]"
-              />
-            </label>
-
-            {effectiveSettings.show_lyrics && (() => {
-              const ls = resolveLyricStyle(settings.params, settings.scene_id);
-              const updateLyricStyle = (patch: Partial<LyricStyleConfig>) => {
-                patchSceneConfig({ lyrics: { ...ls, ...patch } });
-              };
-              const globalOffset =
-                typeof settings.params?.lyric_offset_beats === 'number'
-                  ? settings.params.lyric_offset_beats
-                  : 0;
-              const setGlobalOffset = (val: number) => {
-                const clamped = Math.round(Math.max(-8, Math.min(8, val)) * 100) / 100;
-                patchVisualizer({
-                  params: { ...settings.params, lyric_offset_beats: clamped },
-                });
-              };
-              const phraseOverrides: Record<string, LyricPhraseOverride> =
-                settings.params?.lyric_overrides && typeof settings.params.lyric_overrides === 'object'
-                  ? settings.params.lyric_overrides
-                  : {};
-              const updatePhraseOverride = (key: string, next: LyricPhraseOverride | null) => {
-                const copy = { ...phraseOverrides };
-                if (!next) delete copy[key];
-                else copy[key] = next;
-                patchVisualizer({
-                  params: { ...settings.params, lyric_overrides: copy },
-                });
-              };
-
-              return (
-                <div className="p-2.5 rounded-lg virgo-surface border border-[var(--v-border)]/70 space-y-2">
-                  <div className="flex items-center justify-between text-[10px] font-mono">
-                    <span className="text-[var(--v-muted)]">Source:</span>
-                    <span
-                      className={
-                        lyricInfo.source === 'vocal_studio'
-                          ? 'text-emerald-300'
-                          : lyricInfo.source === 'custom'
-                          ? 'text-sky-300'
-                          : 'text-amber-300'
-                      }
+            {/* Built-In Generators */}
+            <section className="space-y-2">
+              <h3 className="text-[11px] font-bold uppercase tracking-wider text-[var(--v-muted)] flex items-center gap-1.5">
+                <Sparkles className="w-3.5 h-3.5 text-[var(--v-primary-green)]" />
+                Scene Templates
+              </h3>
+              <div className="space-y-1.5">
+                {BUILTIN_SCENES.map((scene) => {
+                  const active = settings.scene_id === scene.id;
+                  return (
+                    <button
+                      key={scene.id}
+                      type="button"
+                      onClick={() => patchVisualizer({ scene_id: scene.id })}
+                      className={`w-full text-left p-2.5 rounded-lg border transition-all ${
+                        active
+                          ? 'bg-[var(--v-elevated)] border-[var(--v-primary-green)]/70 shadow-sm'
+                          : 'virgo-surface border-[var(--v-border)]/70 hover:border-[var(--v-primary-green)]/40'
+                      }`}
                     >
-                      {lyricInfo.source === 'vocal_studio'
-                        ? `Vocal Studio (${lyricInfo.count} words)`
-                        : lyricInfo.source === 'custom'
-                        ? `Custom Lyrics (${lyricInfo.count} words)`
-                        : 'No vocal lyrics yet'}
-                    </span>
-                  </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-[11.5px] text-[var(--v-text)]">
+                          {scene.name}
+                        </span>
+                        <span className="text-[9.5px] font-mono px-1.5 py-0.5 rounded bg-white/5 text-[var(--v-primary-yellow)]">
+                          {scene.badge}
+                        </span>
+                      </div>
+                      <p className="text-[10.5px] text-[var(--v-muted)] mt-0.5 leading-snug">
+                        {scene.description}
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
 
-                  {/* 6 Distinct Typography Looks + 6 Radically Different Caption Engines */}
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <select
-                      aria-label="Lyric typography"
-                      value={ls.font}
-                      onChange={(e) => updateLyricStyle({ font: e.target.value as LyricFontId })}
-                      className="studio-input py-1 px-1.5 text-[10.5px]"
-                    >
-                      <option value="editorial_italic">Editorial Italic</option>
-                      <option value="cinema_wide">Cinema Wide Thin</option>
-                      <option value="bold_grotesk">Bold Poster Grotesk</option>
-                      <option value="handwritten">Handwritten Script</option>
-                      <option value="studio_mono">Studio Monospace</option>
-                      <option value="classic_serif">Classic Garamond</option>
-                    </select>
-                    <select
-                      aria-label="Lyric caption engine"
-                      value={ls.style}
-                      onChange={(e) => updateLyricStyle({ style: e.target.value as LyricStyleId })}
-                      className="studio-input py-1 px-1.5 text-[10.5px]"
-                    >
-                      <option value="blur_focus">Rack-Focus Blur</option>
-                      <option value="highlight_box">Sliding Highlight Box</option>
-                      <option value="karaoke_wipe">Pixel Karaoke Wipe</option>
-                      <option value="kinetic_impact">Kinetic RGB Slam</option>
-                      <option value="typewriter_cursor">Typewriter Cursor</option>
-                      <option value="spotlight_beam">Stage Spotlight Sweep</option>
-                    </select>
-                  </div>
+            {/* Custom & Agent Scenes */}
+            <section className="space-y-2 pt-2 border-t border-[var(--v-border)]/60">
+              <div className="flex items-center justify-between">
+                <h3 className="text-[11px] font-bold uppercase tracking-wider text-[var(--v-muted)] flex items-center gap-1.5">
+                  <Wand2 className="w-3.5 h-3.5 text-purple-300" />
+                  Custom & Agent Scenes
+                </h3>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => void refreshCustomList()}
+                    className="p-1 rounded hover:bg-[var(--v-surface)] text-[var(--v-muted)] hover:text-[var(--v-text)]"
+                    title="Refresh custom visualizers"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDraftId('');
+                      setDraftName('Custom Scene');
+                      setDraftDesc('Custom Canvas2D visualizer');
+                      setDraftCode(STARTER_CUSTOM_VISUALIZER_CODE);
+                      setLayout((p) => ({ ...p, bottomOpen: true, bottomTab: 'code' }));
+                    }}
+                    className="px-1.5 py-0.5 rounded bg-purple-500/20 border border-purple-400/40 text-purple-200 text-[10px] font-semibold inline-flex items-center gap-1"
+                  >
+                    <Plus className="w-3 h-3" /> New
+                  </button>
+                </div>
+              </div>
 
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1">
-                      {(['bottom', 'center', 'top'] as LyricPositionId[]).map((pos) => (
-                        <button
-                          key={pos}
-                          type="button"
-                          onClick={() => updateLyricStyle({ position: pos })}
-                          className={`px-1.5 py-0.5 rounded text-[10px] capitalize border ${
-                            ls.position === pos
-                              ? 'bg-[var(--v-elevated)] border-[var(--v-primary-green)]/60 text-[var(--v-primary-yellow)]'
-                              : 'border-transparent text-[var(--v-muted)] hover:text-[var(--v-text)]'
-                          }`}
-                        >
-                          {pos}
-                        </button>
-                      ))}
-                    </div>
-                    <label className="flex items-center gap-1 text-[10px] text-[var(--v-muted)] cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={ls.uppercase}
-                        onChange={(e) => updateLyricStyle({ uppercase: e.target.checked })}
-                        className="accent-[var(--v-primary-green)]"
-                      />
-                      <span>CAPS</span>
-                    </label>
-                  </div>
+              {customList.length === 0 ? (
+                <div className="p-2.5 rounded-lg virgo-surface border border-dashed border-[var(--v-border)] text-[10.5px] text-[var(--v-muted)] leading-relaxed">
+                  Click <strong>New</strong> to write a custom scene or ask any MCP agent via{' '}
+                  <code className="text-emerald-300">visualizer.save_custom</code>.
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  {customList.map((item) => {
+                    const refId = `custom:${item.id}`;
+                    const active = settings.scene_id === refId;
+                    return (
+                      <div
+                        key={item.id}
+                        className={`p-2 rounded-lg border transition-all ${
+                          active
+                            ? 'bg-purple-500/15 border-purple-400/70'
+                            : 'virgo-surface border-[var(--v-border)]/70'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => patchVisualizer({ scene_id: refId })}
+                            className="flex-1 text-left min-w-0"
+                          >
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-semibold text-[11.5px] truncate">{item.name}</span>
+                              <span className="text-[9px] font-mono px-1 py-0.5 rounded bg-purple-500/20 text-purple-200 uppercase">
+                                {item.author}
+                              </span>
+                            </div>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleEditCustom(item.id)}
+                            className="p-1 rounded hover:bg-white/10 text-[var(--v-muted)] hover:text-[var(--v-text)]"
+                            title="Edit code"
+                          >
+                            <Code2 className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteCustom(item.id, item.name)}
+                            className="p-1 rounded hover:bg-rose-500/20 text-[var(--v-muted)] hover:text-rose-300"
+                            title="Delete custom visualizer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
 
-                  <label className="block space-y-0.5">
-                    <div className="flex justify-between text-[10px] text-[var(--v-muted)]">
-                      <span>Lyric Size</span>
-                      <span className="font-mono">{Math.round(ls.size * 100)}%</span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0.6}
-                      max={1.8}
-                      step={0.05}
-                      value={ls.size}
-                      onChange={(e) => updateLyricStyle({ size: Number(e.target.value) })}
-                      className="w-full accent-[var(--v-primary-green)]"
+              <button
+                type="button"
+                onClick={() => void handleCopyAgentPrompt()}
+                className="w-full py-1.5 px-2.5 rounded-lg border border-emerald-500/35 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-200 text-[11px] font-medium inline-flex items-center justify-center gap-1.5 transition-colors"
+              >
+                {copiedPrompt ? <Check className="w-3.5 h-3.5" /> : <Bot className="w-3.5 h-3.5" />}
+                <span>{copiedPrompt ? 'Copied MCP Agent Prompt!' : 'Copy MCP Agent Visualizer Prompt'}</span>
+                {!copiedPrompt && <Copy className="w-3 h-3 opacity-70" />}
+              </button>
+            </section>
+
+            {/* Per-Template Look, Overlays & Lyrics */}
+            <section className="space-y-2.5 pt-2 border-t border-[var(--v-border)]/60">
+              <div className="flex items-center justify-between">
+                <h3 className="text-[11px] font-bold uppercase tracking-wider text-[var(--v-muted)]">
+                  Template Look & Lyrics
+                </h3>
+                <span className="text-[9.5px] font-mono px-1.5 py-0.5 rounded bg-white/5 text-[var(--v-muted)]">
+                  Per-Template
+                </span>
+              </div>
+
+              <div className="grid grid-cols-5 gap-1.5">
+                {Object.values(VISUALIZER_PALETTES).map((pal) => {
+                  const active = effectiveSettings.palette === pal.id;
+                  return (
+                    <button
+                      key={pal.id}
+                      type="button"
+                      title={pal.name}
+                      onClick={() => patchSceneConfig({ palette: pal.id })}
+                      className={`h-7 rounded-md border transition-transform ${
+                        active ? 'border-white scale-105 ring-1 ring-white/50' : 'border-white/15 opacity-80 hover:opacity-100'
+                      }`}
+                      style={{
+                        background: `linear-gradient(135deg, ${pal.primary}, ${pal.secondary}, ${pal.accent})`,
+                      }}
                     />
-                  </label>
+                  );
+                })}
+              </div>
 
-                  {/* Manual Timing Fine-Tuning (Global Offset + Per-Phrase Nudge) */}
-                  <div className="pt-1.5 border-t border-[var(--v-border)]/50 space-y-1.5">
-                    <div className="flex items-center justify-between text-[10px]">
-                      <span className="text-[var(--v-muted)]">Global Timing Offset</span>
-                      <span className="font-mono text-[var(--v-primary-yellow)]">
-                        {globalOffset >= 0 ? '+' : ''}
-                        {globalOffset.toFixed(2)} beats
+              <div className="space-y-1.5 text-[11px]">
+                <label className="flex items-center justify-between cursor-pointer">
+                  <span className="text-[var(--v-muted)]">Project Cover Art</span>
+                  <input
+                    type="checkbox"
+                    checked={effectiveSettings.show_cover_art}
+                    onChange={(e) => patchSceneConfig({ show_cover_art: e.target.checked })}
+                    className="accent-[var(--v-primary-green)]"
+                  />
+                </label>
+                <label className="flex items-center justify-between cursor-pointer">
+                  <span className="text-[var(--v-muted)]">Show Lyrics</span>
+                  <input
+                    type="checkbox"
+                    checked={effectiveSettings.show_lyrics}
+                    onChange={(e) => patchSceneConfig({ show_lyrics: e.target.checked })}
+                    className="accent-[var(--v-primary-green)]"
+                  />
+                </label>
+
+                {effectiveSettings.show_lyrics && (
+                  <div className="p-2.5 rounded-lg virgo-surface border border-[var(--v-border)]/70 space-y-2.5">
+                    <div className="flex items-center justify-between text-[10px] font-mono">
+                      <span className="text-[var(--v-muted)]">Source:</span>
+                      <span
+                        className={
+                          lyricInfo.source === 'vocal_studio'
+                            ? 'text-emerald-300'
+                            : lyricInfo.source === 'custom'
+                            ? 'text-sky-300'
+                            : 'text-amber-300'
+                        }
+                      >
+                        {lyricInfo.source === 'vocal_studio'
+                          ? `Vocal Studio (${lyricInfo.count} words)`
+                          : lyricInfo.source === 'custom'
+                          ? `Custom Lyrics (${lyricInfo.count} words)`
+                          : 'No vocal lyrics yet'}
                       </span>
                     </div>
-                    <div className="flex items-center gap-1">
+
+                    {/* Word-Synced vs Whole-Line (Non-Synced) Mode Switcher */}
+                    <div className="grid grid-cols-2 gap-1 p-0.5 rounded-md bg-black/30 border border-white/10">
                       <button
                         type="button"
-                        onClick={() => setGlobalOffset(globalOffset - 0.25)}
-                        className="flex-1 py-0.5 rounded bg-white/5 hover:bg-white/10 text-[10px] font-mono"
+                        onClick={() => updateLyricStyle({ syncMode: 'word' })}
+                        className={`py-1 rounded text-[10.5px] font-semibold transition-colors ${
+                          lyricStyle.syncMode === 'word'
+                            ? 'bg-[var(--v-elevated)] text-[var(--v-primary-yellow)] shadow-sm'
+                            : 'text-[var(--v-muted)] hover:text-[var(--v-text)]'
+                        }`}
                       >
-                        -0.25
+                        Word-Synced
                       </button>
                       <button
                         type="button"
-                        onClick={() => setGlobalOffset(globalOffset - 0.05)}
-                        className="flex-1 py-0.5 rounded bg-white/5 hover:bg-white/10 text-[10px] font-mono"
+                        onClick={() => updateLyricStyle({ syncMode: 'line' })}
+                        className={`py-1 rounded text-[10.5px] font-semibold transition-colors ${
+                          lyricStyle.syncMode === 'line'
+                            ? 'bg-[var(--v-elevated)] text-[var(--v-primary-yellow)] shadow-sm'
+                            : 'text-[var(--v-muted)] hover:text-[var(--v-text)]'
+                        }`}
                       >
-                        -0.05
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setGlobalOffset(0)}
-                        className="px-1.5 py-0.5 rounded bg-white/5 hover:bg-white/10 text-[10px] text-[var(--v-muted)]"
-                        title="Reset global offset"
-                      >
-                        0
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setGlobalOffset(globalOffset + 0.05)}
-                        className="flex-1 py-0.5 rounded bg-white/5 hover:bg-white/10 text-[10px] font-mono"
-                      >
-                        +0.05
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setGlobalOffset(globalOffset + 0.25)}
-                        className="flex-1 py-0.5 rounded bg-white/5 hover:bg-white/10 text-[10px] font-mono"
-                      >
-                        +0.25
+                        Whole-Line
                       </button>
                     </div>
 
-                    {detectedPhrases.length > 0 && (
-                      <div className="space-y-1.5">
-                        <button
-                          type="button"
-                          onClick={() => setShowTimingTuner((v) => !v)}
-                          className="w-full py-1 px-2 rounded bg-white/5 hover:bg-white/10 border border-[var(--v-border)]/70 text-[10.5px] font-medium flex items-center justify-between"
-                        >
-                          <span>Fine-Tune Phrases ({detectedPhrases.length})</span>
-                          <span className="font-mono text-[9.5px] text-[var(--v-muted)]">
-                            {showTimingTuner ? 'Hide' : 'Open'}
-                          </span>
-                        </button>
+                    {/* Quick Jump Buttons into Bottom Rack Grids */}
+                    <div className="grid grid-cols-3 gap-1">
+                      <button
+                        type="button"
+                        onClick={() => setLayout((p) => ({ ...p, bottomOpen: true, bottomTab: 'fonts' }))}
+                        className="py-1 px-1.5 rounded bg-white/5 hover:bg-white/10 border border-white/10 text-[10px] font-medium"
+                      >
+                        Fonts Grid
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setLayout((p) => ({ ...p, bottomOpen: true, bottomTab: 'animations' }))}
+                        className="py-1 px-1.5 rounded bg-white/5 hover:bg-white/10 border border-white/10 text-[10px] font-medium"
+                      >
+                        Animations
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setLayout((p) => ({ ...p, bottomOpen: true, bottomTab: 'timeline' }))}
+                        className="py-1 px-1.5 rounded bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/35 text-emerald-200 text-[10px] font-medium"
+                      >
+                        Timeline
+                      </button>
+                    </div>
 
-                        {showTimingTuner && (
-                          <div className="max-h-72 overflow-y-auto space-y-1.5 pr-0.5">
-                            {detectedPhrases.map((ph, idx) => {
-                              const ov = phraseOverrides[ph.key] || {
-                                startOffsetBeats: 0,
-                                durationScale: 1.0,
-                                words: {},
-                              };
-                              const isExpanded = expandedPhraseKey === ph.key;
-                              const isTapSyncing = tapSyncState?.phraseKey === ph.key;
-
-                              const updateWord = (wordIdx: number, nextWord: LyricWordOverride) => {
-                                const nextWords = { ...(ov.words || {}), [wordIdx]: nextWord };
-                                updatePhraseOverride(ph.key, { ...ov, words: nextWords });
-                              };
-
-                              const handleTapNextWord = () => {
-                                const curIdx = tapSyncState?.phraseKey === ph.key ? tapSyncState.wordIndex : 0;
-                                const pbBeat = Math.round((usePlaybackStore.getState().currentBeat || 0) * 100) / 100;
-                                const nextWords: Record<number, LyricWordOverride> = { ...(ov.words || {}) };
-                                const curMeta = ph.words[curIdx];
-                                if (!curMeta) {
-                                  setTapSyncState(null);
-                                  return;
-                                }
-                                const origDur = Math.max(0.25, curMeta.endBeat - curMeta.startBeat);
-                                nextWords[curIdx] = { startBeat: pbBeat, endBeat: Math.round((pbBeat + origDur) * 100) / 100 };
-                                // Tighten previous word's endBeat cleanly to this word's startBeat
-                                if (curIdx > 0) {
-                                  const prevMeta = ph.words[curIdx - 1];
-                                  const prevStart = nextWords[curIdx - 1]?.startBeat ?? prevMeta.startBeat;
-                                  nextWords[curIdx - 1] = {
-                                    startBeat: prevStart,
-                                    endBeat: Math.max(prevStart + 0.1, pbBeat),
-                                  };
-                                }
-                                updatePhraseOverride(ph.key, { ...ov, words: nextWords });
-                                if (curIdx + 1 < ph.words.length) {
-                                  setTapSyncState({ phraseKey: ph.key, wordIndex: curIdx + 1 });
-                                } else {
-                                  setTapSyncState(null);
-                                  notify(`Word-synced all ${ph.words.length} words in phrase ${idx + 1}`, 'ui');
-                                }
-                              };
-
-                              return (
-                                <div
-                                  key={ph.key}
-                                  className="p-1.5 rounded bg-black/30 border border-white/10 space-y-1.5 text-[10px]"
-                                >
-                                  <div className="flex items-center justify-between gap-1">
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setExpandedPhraseKey(isExpanded ? null : ph.key);
-                                        void seek(ph.startBeat);
-                                      }}
-                                      className="text-left truncate font-medium text-[var(--v-text)] hover:text-[var(--v-primary-yellow)] flex-1"
-                                      title="Click to expand word-by-word timing & jump playhead"
-                                    >
-                                      {isExpanded ? '▾' : '▸'} {idx + 1}. {ph.line}
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        if (isTapSyncing) {
-                                          setTapSyncState(null);
-                                        } else {
-                                          setExpandedPhraseKey(ph.key);
-                                          setTapSyncState({ phraseKey: ph.key, wordIndex: 0 });
-                                          void seek(Math.max(0, ph.startBeat - 1.5));
-                                          if (!isPlaying) void play();
-                                        }
-                                      }}
-                                      className={`px-1.5 py-0.5 rounded font-mono text-[9px] shrink-0 ${
-                                        isTapSyncing
-                                          ? 'bg-rose-500/30 text-rose-200 border border-rose-400/50'
-                                          : 'bg-sky-500/20 text-sky-300 hover:bg-sky-500/30'
-                                      }`}
-                                      title="Live Tap-to-Sync each word as the song plays"
-                                    >
-                                      {isTapSyncing ? 'Stop Tap' : 'Tap Sync'}
-                                    </button>
-                                  </div>
-
-                                  {isTapSyncing && (
-                                    <button
-                                      type="button"
-                                      onClick={handleTapNextWord}
-                                      className="w-full py-1.5 px-2 rounded bg-emerald-500/25 hover:bg-emerald-500/35 border border-emerald-400/60 text-emerald-100 font-semibold text-[10.5px]"
-                                    >
-                                      TAP ON WORD: &ldquo;{ph.words[tapSyncState.wordIndex]?.word}&rdquo; ({tapSyncState.wordIndex + 1}/{ph.words.length})
-                                    </button>
-                                  )}
-
-                                  {isExpanded && (
-                                    <div className="space-y-1 pt-1 border-t border-white/10">
-                                      <div className="flex items-center justify-between text-[9px] font-mono text-[var(--v-muted)]">
-                                        <span>Word-by-Word Timing (beats)</span>
-                                        <button
-                                          type="button"
-                                          onClick={() => updatePhraseOverride(ph.key, null)}
-                                          className="text-rose-300 hover:text-rose-200"
-                                        >
-                                          Reset Phrase
-                                        </button>
-                                      </div>
-                                      {ph.words.map((w) => (
-                                        <div
-                                          key={w.index}
-                                          className={`flex items-center justify-between gap-1 px-1.5 py-1 rounded ${
-                                            isTapSyncing && tapSyncState.wordIndex === w.index
-                                              ? 'bg-emerald-500/20 border border-emerald-400/40'
-                                              : 'bg-white/[0.04]'
-                                          }`}
-                                        >
-                                          <button
-                                            type="button"
-                                            onClick={() => void seek(w.startBeat)}
-                                            className="truncate font-semibold text-[10px] text-[var(--v-text)] hover:text-[var(--v-primary-yellow)] w-16 text-left"
-                                            title="Jump playhead to this word"
-                                          >
-                                            {w.word}
-                                          </button>
-                                          <div className="flex items-center gap-0.5 font-mono text-[9px] text-[var(--v-muted)]">
-                                            <button
-                                              type="button"
-                                              onClick={() =>
-                                                updateWord(w.index, {
-                                                  startBeat: Math.max(0, Math.round((w.startBeat - 0.05) * 100) / 100),
-                                                  endBeat: Math.max(w.startBeat + 0.05, w.endBeat),
-                                                })
-                                              }
-                                              className="px-1 rounded bg-white/10 hover:bg-white/20 text-[var(--v-text)]"
-                                              title="Start 0.05 beats earlier"
-                                            >
-                                              -
-                                            </button>
-                                            <span className="w-9 text-center text-[var(--v-text)]">
-                                              {w.startBeat.toFixed(2)}
-                                            </span>
-                                            <button
-                                              type="button"
-                                              onClick={() =>
-                                                updateWord(w.index, {
-                                                  startBeat: Math.round((w.startBeat + 0.05) * 100) / 100,
-                                                  endBeat: Math.max(w.startBeat + 0.15, w.endBeat),
-                                                })
-                                              }
-                                              className="px-1 rounded bg-white/10 hover:bg-white/20 text-[var(--v-text)]"
-                                              title="Start 0.05 beats later"
-                                            >
-                                              +
-                                            </button>
-                                            <span className="opacity-40">→</span>
-                                            <button
-                                              type="button"
-                                              onClick={() =>
-                                                updateWord(w.index, {
-                                                  startBeat: w.startBeat,
-                                                  endBeat: Math.max(w.startBeat + 0.1, Math.round((w.endBeat - 0.05) * 100) / 100),
-                                                })
-                                              }
-                                              className="px-1 rounded bg-white/10 hover:bg-white/20 text-[var(--v-text)]"
-                                              title="End 0.05 beats earlier"
-                                            >
-                                              -
-                                            </button>
-                                            <span className="w-9 text-center">
-                                              {w.endBeat.toFixed(2)}
-                                            </span>
-                                            <button
-                                              type="button"
-                                              onClick={() =>
-                                                updateWord(w.index, {
-                                                  startBeat: w.startBeat,
-                                                  endBeat: Math.round((w.endBeat + 0.05) * 100) / 100,
-                                                })
-                                              }
-                                              className="px-1 rounded bg-white/10 hover:bg-white/20 text-[var(--v-text)]"
-                                              title="End 0.05 beats later"
-                                            >
-                                              +
-                                            </button>
-                                            <button
-                                              type="button"
-                                              onClick={() => {
-                                                const pbBeat = Math.round((usePlaybackStore.getState().currentBeat || 0) * 100) / 100;
-                                                const dur = Math.max(0.2, w.endBeat - w.startBeat);
-                                                updateWord(w.index, {
-                                                  startBeat: pbBeat,
-                                                  endBeat: Math.round((pbBeat + dur) * 100) / 100,
-                                                });
-                                              }}
-                                              className="px-1 rounded bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/35"
-                                              title="Stamp this word start to current playhead"
-                                            >
-                                              Set
-                                            </button>
-                                          </div>
-                                        </div>
-                                      ))}
-                                    </div>
-                                  )}
-                                </div>
-                              );
-                            })}
-                          </div>
-                        )}
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1">
+                        {(['bottom', 'center', 'top'] as LyricPositionId[]).map((pos) => (
+                          <button
+                            key={pos}
+                            type="button"
+                            onClick={() => updateLyricStyle({ position: pos })}
+                            className={`px-2 py-0.5 rounded text-[10px] capitalize border ${
+                              lyricStyle.position === pos
+                                ? 'bg-[var(--v-elevated)] border-[var(--v-primary-green)]/60 text-[var(--v-primary-yellow)]'
+                                : 'border-transparent text-[var(--v-muted)] hover:text-[var(--v-text)]'
+                            }`}
+                          >
+                            {pos}
+                          </button>
+                        ))}
                       </div>
-                    )}
+                      <label className="flex items-center gap-1 text-[10px] text-[var(--v-muted)] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={lyricStyle.uppercase}
+                          onChange={(e) => updateLyricStyle({ uppercase: e.target.checked })}
+                          className="accent-[var(--v-primary-green)]"
+                        />
+                        <span>CAPS</span>
+                      </label>
+                    </div>
+
+                    <label className="block space-y-0.5">
+                      <div className="flex justify-between text-[10px] text-[var(--v-muted)]">
+                        <span>Lyric Size</span>
+                        <span className="font-mono">{Math.round(lyricStyle.size * 100)}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.6}
+                        max={1.8}
+                        step={0.05}
+                        value={lyricStyle.size}
+                        onChange={(e) => updateLyricStyle({ size: Number(e.target.value) })}
+                        className="w-full accent-[var(--v-primary-green)]"
+                      />
+                    </label>
+
+                    <textarea
+                      rows={2}
+                      value={typeof settings.params?.lyrics_text === 'string' ? settings.params.lyrics_text : ''}
+                      onChange={(e) =>
+                        patchVisualizer({
+                          params: { ...settings.params, lyrics_text: e.target.value },
+                        })
+                      }
+                      placeholder="Override with custom / [00:12.50] LRC lyrics (leave empty for project vocals)…"
+                      className="w-full studio-input px-2 py-1 text-[10.5px] resize-none"
+                    />
                   </div>
+                )}
 
-                  <textarea
-                    rows={2}
-                    value={typeof settings.params?.lyrics_text === 'string' ? settings.params.lyrics_text : ''}
-                    onChange={(e) =>
-                      patchVisualizer({
-                        params: { ...settings.params, lyrics_text: e.target.value },
-                      })
-                    }
-                    placeholder="Override with custom / [00:12.50] LRC lyrics (leave empty for project vocals)…"
-                    className="w-full studio-input px-2 py-1 text-[10.5px] resize-none"
+                <label className="flex items-center justify-between cursor-pointer">
+                  <span className="text-[var(--v-muted)]">Title / Section HUD</span>
+                  <input
+                    type="checkbox"
+                    checked={effectiveSettings.show_track_hud}
+                    onChange={(e) => patchSceneConfig({ show_track_hud: e.target.checked })}
+                    className="accent-[var(--v-primary-green)]"
                   />
+                </label>
+              </div>
+
+              <div className="space-y-2 pt-1">
+                <label className="block space-y-1">
+                  <div className="flex justify-between text-[10.5px]">
+                    <span className="text-[var(--v-muted)]">Bloom Intensity</span>
+                    <span className="font-mono">{Math.round(effectiveSettings.bloom_intensity * 100)}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1.5}
+                    step={0.05}
+                    value={effectiveSettings.bloom_intensity}
+                    onChange={(e) => patchSceneConfig({ bloom_intensity: Number(e.target.value) })}
+                    className="w-full accent-[var(--v-primary-green)]"
+                  />
+                </label>
+                <label className="block space-y-1">
+                  <div className="flex justify-between text-[10.5px]">
+                    <span className="text-[var(--v-muted)]">Audio / MIDI Reactivity</span>
+                    <span className="font-mono">{Math.round(effectiveSettings.reactivity * 100)}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.2}
+                    max={2.0}
+                    step={0.05}
+                    value={effectiveSettings.reactivity}
+                    onChange={(e) => patchSceneConfig({ reactivity: Number(e.target.value) })}
+                    className="w-full accent-[var(--v-primary-green)]"
+                  />
+                </label>
+              </div>
+            </section>
+
+            {/* Export Music Video (MP4) */}
+            <section className="space-y-2.5 pt-2 border-t border-[var(--v-border)]/60">
+              <h3 className="text-[11px] font-bold uppercase tracking-wider text-[var(--v-muted)] flex items-center gap-1.5">
+                <Download className="w-3.5 h-3.5 text-[var(--v-primary-yellow)]" />
+                Export Music Video (MP4)
+              </h3>
+
+              <div className="grid grid-cols-2 gap-2">
+                <select
+                  value={exportRes}
+                  onChange={(e) => setExportRes(e.target.value as '720p' | '1080p')}
+                  disabled={exporting}
+                  className="studio-input py-1 px-2 text-[11px]"
+                >
+                  <option value="720p">720p HD</option>
+                  <option value="1080p">1080p Full HD</option>
+                </select>
+                <select
+                  value={exportFps}
+                  onChange={(e) => setExportFps(Number(e.target.value) as 30 | 60)}
+                  disabled={exporting}
+                  className="studio-input py-1 px-2 text-[11px]"
+                >
+                  <option value={30}>30 fps</option>
+                  <option value={60}>60 fps</option>
+                </select>
+              </div>
+
+              {exporting ? (
+                <div className="space-y-1.5">
+                  <div className="w-full h-2 rounded-full bg-white/10 overflow-hidden">
+                    <div
+                      className="h-full bg-gradient-to-r from-[var(--v-primary-green)] to-[var(--v-primary-yellow)] transition-all"
+                      style={{ width: `${exportProgress}%` }}
+                    />
+                  </div>
+                  <div className="flex items-center justify-between text-[10px] font-mono text-[var(--v-muted)]">
+                    <span className="truncate">{exportStatus}</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        exportCancelRef.current = true;
+                      }}
+                      className="text-rose-400 hover:text-rose-300 shrink-0 ml-2"
+                    >
+                      Cancel
+                    </button>
+                  </div>
                 </div>
-              );
-            })()}
-            <label className="flex items-center justify-between cursor-pointer">
-              <span className="text-[var(--v-muted)]">Title / Section HUD</span>
-              <input
-                type="checkbox"
-                checked={effectiveSettings.show_track_hud}
-                onChange={(e) => patchSceneConfig({ show_track_hud: e.target.checked })}
-                className="accent-[var(--v-primary-green)]"
-              />
-            </label>
-          </div>
-
-          <div className="space-y-2 pt-1">
-            <label className="block space-y-1">
-              <div className="flex justify-between text-[10.5px]">
-                <span className="text-[var(--v-muted)]">Bloom Intensity</span>
-                <span className="font-mono">{Math.round(effectiveSettings.bloom_intensity * 100)}%</span>
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={1.5}
-                step={0.05}
-                value={effectiveSettings.bloom_intensity}
-                onChange={(e) => patchSceneConfig({ bloom_intensity: Number(e.target.value) })}
-                className="w-full accent-[var(--v-primary-green)]"
-              />
-            </label>
-            <label className="block space-y-1">
-              <div className="flex justify-between text-[10.5px]">
-                <span className="text-[var(--v-muted)]">Audio / MIDI Reactivity</span>
-                <span className="font-mono">{Math.round(effectiveSettings.reactivity * 100)}%</span>
-              </div>
-              <input
-                type="range"
-                min={0.2}
-                max={2.0}
-                step={0.05}
-                value={effectiveSettings.reactivity}
-                onChange={(e) => patchSceneConfig({ reactivity: Number(e.target.value) })}
-                className="w-full accent-[var(--v-primary-green)]"
-              />
-            </label>
-          </div>
-        </section>
-
-        {/* Export Music Video (MP4) */}
-        <section className="space-y-2.5 pt-2 border-t border-[var(--v-border)]/60">
-          <h3 className="text-[11px] font-bold uppercase tracking-wider text-[var(--v-muted)] flex items-center gap-1.5">
-            <Download className="w-3.5 h-3.5 text-[var(--v-primary-yellow)]" />
-            Export Music Video (MP4)
-          </h3>
-
-          <div className="grid grid-cols-2 gap-2">
-            <select
-              value={exportRes}
-              onChange={(e) => setExportRes(e.target.value as '720p' | '1080p')}
-              disabled={exporting}
-              className="studio-input py-1 px-2 text-[11px]"
-            >
-              <option value="720p">720p HD</option>
-              <option value="1080p">1080p Full HD</option>
-            </select>
-            <select
-              value={exportFps}
-              onChange={(e) => setExportFps(Number(e.target.value) as 30 | 60)}
-              disabled={exporting}
-              className="studio-input py-1 px-2 text-[11px]"
-            >
-              <option value={30}>30 fps</option>
-              <option value={60}>60 fps</option>
-            </select>
-          </div>
-
-          {exporting ? (
-            <div className="space-y-1.5">
-              <div className="w-full h-2 rounded-full bg-white/10 overflow-hidden">
-                <div
-                  className="h-full bg-gradient-to-r from-[var(--v-primary-green)] to-[var(--v-primary-yellow)] transition-all"
-                  style={{ width: `${exportProgress}%` }}
-                />
-              </div>
-              <div className="flex items-center justify-between text-[10px] font-mono text-[var(--v-muted)]">
-                <span className="truncate">{exportStatus}</span>
+              ) : (
                 <button
                   type="button"
-                  onClick={() => {
-                    exportCancelRef.current = true;
-                  }}
-                  className="text-rose-400 hover:text-rose-300 shrink-0 ml-2"
+                  onClick={() => void handleExportMp4()}
+                  className="w-full virgo-cta-btn py-2 rounded-lg text-[11.5px] font-semibold inline-flex items-center justify-center gap-1.5"
                 >
-                  Cancel
+                  <Film className="w-3.5 h-3.5" />
+                  <span>Export {aspectInfo.id} MP4 Video</span>
                 </button>
-              </div>
-            </div>
-          ) : (
-            <button
-              type="button"
-              onClick={() => void handleExportMp4()}
-              className="w-full virgo-cta-btn py-2 rounded-lg text-[11.5px] font-semibold inline-flex items-center justify-center gap-1.5"
-            >
-              <Film className="w-3.5 h-3.5" />
-              <span>Export {aspectInfo.id} MP4 Video</span>
-            </button>
-          )}
+              )}
 
-          {lastExportPath && lastExportsDir && !exporting && (
-            <button
-              type="button"
-              onClick={() => void virgoBridge.openExportsFolder(lastExportsDir)}
-              className="w-full studio-btn py-1.5 text-[11px] inline-flex items-center justify-center gap-1.5"
-            >
-              <FolderOpen className="w-3.5 h-3.5 text-[var(--v-primary-green)]" />
-              <span>Open Exports Folder</span>
-            </button>
-          )}
-        </section>
-      </aside>
+              {lastExportPath && lastExportsDir && !exporting && (
+                <button
+                  type="button"
+                  onClick={() => void virgoBridge.openExportsFolder(lastExportsDir)}
+                  className="w-full studio-btn py-1.5 text-[11px] inline-flex items-center justify-center gap-1.5"
+                >
+                  <FolderOpen className="w-3.5 h-3.5 text-[var(--v-primary-green)]" />
+                  <span>Open Exports Folder</span>
+                </button>
+              )}
+            </section>
+          </aside>
+        </>
+      )}
     </div>
   );
 };

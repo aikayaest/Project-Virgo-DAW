@@ -1,4 +1,6 @@
 import type { VisualizerSettings } from '../types/daw';
+import { LYRIC_ANIMATIONS, LyricStyleId } from './lyricCatalog';
+export type { LyricStyleId } from './lyricCatalog';
 
 export interface VisualizerPalette {
   id: string;
@@ -138,35 +140,14 @@ export interface SyncedLyricPhrase {
   endBeat: number;
 }
 
-export type LyricFontId =
-  | 'cinema_wide'
-  | 'editorial_italic'
-  | 'bold_grotesk'
-  | 'handwritten'
-  | 'studio_mono'
-  | 'classic_serif';
-
-export type LyricStyleId =
-  | 'karaoke_wipe'
-  | 'highlight_box'
-  | 'blur_focus'
-  | 'kinetic_impact'
-  | 'typewriter_cursor'
-  | 'spotlight_beam';
-
-export type LyricAnimId =
-  | 'smooth_fade'
-  | 'slide_up'
-  | 'spring_pop'
-  | 'typewriter_wave'
-  | 'minimal_static';
-
+export type LyricFontId = string;
+export type LyricSyncMode = 'word' | 'line';
 export type LyricPositionId = 'bottom' | 'center' | 'top';
 
 export interface LyricStyleConfig {
   font: LyricFontId;
   style: LyricStyleId;
-  anim: LyricAnimId;
+  syncMode: LyricSyncMode;
   position: LyricPositionId;
   size: number; // 0.6..1.8
   uppercase: boolean;
@@ -214,35 +195,13 @@ export interface PerSceneConfig {
 export const DEFAULT_LYRIC_STYLE: LyricStyleConfig = {
   font: 'editorial_italic',
   style: 'blur_focus',
-  anim: 'smooth_fade',
+  syncMode: 'word',
   position: 'bottom',
   size: 1.0,
   uppercase: false,
 };
 
-const VALID_FONTS: LyricFontId[] = [
-  'cinema_wide',
-  'editorial_italic',
-  'bold_grotesk',
-  'handwritten',
-  'studio_mono',
-  'classic_serif',
-];
-const VALID_STYLES: LyricStyleId[] = [
-  'karaoke_wipe',
-  'highlight_box',
-  'blur_focus',
-  'kinetic_impact',
-  'typewriter_cursor',
-  'spotlight_beam',
-];
-const VALID_ANIMS: LyricAnimId[] = [
-  'smooth_fade',
-  'slide_up',
-  'spring_pop',
-  'typewriter_wave',
-  'minimal_static',
-];
+const VALID_STYLES = new Set<string>(LYRIC_ANIMATIONS.map((a) => a.id));
 
 export function resolveLyricStyle(
   params?: Record<string, any> | null,
@@ -254,34 +213,22 @@ export function resolveLyricStyle(
       : null;
   const globalRaw = params?.lyrics && typeof params.lyrics === 'object' ? params.lyrics : {};
   const raw = { ...globalRaw, ...(sceneRaw || {}) };
-  // Map any legacy font/style ids cleanly to the new distinct engines
-  const fontMap: Record<string, LyricFontId> = {
-    sans: 'cinema_wide',
-    cinema_light: 'cinema_wide',
-    editorial: 'editorial_italic',
-    serif: 'editorial_italic',
-    geometric: 'bold_grotesk',
-    display: 'bold_grotesk',
-    poster: 'bold_grotesk',
-    script: 'handwritten',
-    mono: 'studio_mono',
-    classic: 'classic_serif',
-  };
   const styleMap: Record<string, LyricStyleId> = {
     karaoke_glow: 'karaoke_wipe',
-    cinema_clean: 'blur_focus',
+    cinema_clean: 'cinema_letterbox',
     frosted_glass: 'highlight_box',
     cinema_pill: 'highlight_box',
     pop_word: 'kinetic_impact',
     outline_neon: 'typewriter_cursor',
-    gradient_gold: 'spotlight_beam',
+    gradient_gold: 'neon_halo',
   };
-  const mappedFont = (fontMap[raw.font] || raw.font) as LyricFontId;
   const mappedStyle = (styleMap[raw.style] || raw.style) as LyricStyleId;
+  const resolvedStyle = VALID_STYLES.has(mappedStyle) ? mappedStyle : DEFAULT_LYRIC_STYLE.style;
+  const syncMode: LyricSyncMode = raw.syncMode === 'line' ? 'line' : 'word';
   return {
-    font: VALID_FONTS.includes(mappedFont) ? mappedFont : DEFAULT_LYRIC_STYLE.font,
-    style: VALID_STYLES.includes(mappedStyle) ? mappedStyle : DEFAULT_LYRIC_STYLE.style,
-    anim: (VALID_ANIMS.includes(raw.anim) ? raw.anim : DEFAULT_LYRIC_STYLE.anim) as LyricAnimId,
+    font: typeof raw.font === 'string' && raw.font.trim() ? raw.font : DEFAULT_LYRIC_STYLE.font,
+    style: resolvedStyle,
+    syncMode,
     position: (['bottom', 'center', 'top'].includes(raw.position)
       ? raw.position
       : DEFAULT_LYRIC_STYLE.position) as LyricPositionId,
