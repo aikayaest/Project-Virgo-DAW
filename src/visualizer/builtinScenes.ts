@@ -71,11 +71,29 @@ function drawStarFlare(
   ctx.restore();
 }
 
-/** HiDPI Foreground Layer 1: Accurate Virgo Constellation + Uninterrupted Shooting Stars */
+let cachedWinterCabinImg: HTMLImageElement | null = null;
+function getWinterCabinImage(): HTMLImageElement | null {
+  if (typeof Image === 'undefined') return null;
+  if (!cachedWinterCabinImg) {
+    const img = new Image();
+    img.src = './visualizer/winter-cabin.jpg';
+    cachedWinterCabinImg = img;
+  }
+  return cachedWinterCabinImg;
+}
+
+/** Deterministic pseudo-random helper in [0, 1) */
+function hash01(n: number): number {
+  const s = Math.sin(n * 127.1 + 311.7) * 43758.5453123;
+  return s - Math.floor(s);
+}
+
+/** HiDPI Foreground Layer 1: Accurate Virgo Constellation + Realistic Pouring Rain + Unbroken Shooting Stars */
 function renderNeonRainForeground(ctx: CanvasRenderingContext2D, frame: VisualizerFrame) {
-  const { width: w, height: h, loopPhase, kickPulse, particles, palette, bloom } = frame;
+  const { width: w, height: h, time, kickPulse, energy, high, particles, palette, bloom, state } = frame;
   const scale = Math.max(0.75, Math.min(w, h) / 720);
 
+  // 1. Accurate astronomical Virgo constellation strictly in upper sky (y = 0.10..0.36)
   ctx.save();
   ctx.globalCompositeOperation = 'lighter';
   ctx.strokeStyle = `${palette.primary}52`;
@@ -108,30 +126,70 @@ function renderNeonRainForeground(ctx: CanvasRenderingContext2D, frame: Visualiz
     );
   }
 
-  const drawMeteor = (
-    startX: number,
-    startY: number,
-    spanX: number,
-    spanY: number,
-    progress: number,
-    color: string,
-    widthPx: number,
-  ) => {
-    if (progress <= 0 || progress >= 1) return;
-    const alpha = Math.pow(Math.sin(progress * Math.PI), 0.75);
-    if (alpha <= 0.02) return;
-    const headX = startX + spanX * progress;
-    const headY = startY + spanY * progress;
-    const tailFrac = Math.min(progress, 0.24) * (1 - progress * 0.35);
-    const tailX = headX - spanX * tailFrac;
-    const tailY = headY - spanY * tailFrac;
+  // 2. Unbroken, graceful shooting stars (persistent pool — each star ALWAYS finishes its full arc!)
+  interface ShootingStar {
+    startX: number;
+    startY: number;
+    spanX: number;
+    spanY: number;
+    bornTime: number;
+    duration: number;
+    color: string;
+    width: number;
+  }
+  const mState = (state.__meteors ??= {
+    list: [] as ShootingStar[],
+    lastSpawnTime: -10,
+    seq: 1,
+  });
+
+  // Handle rewind/seek cleanly
+  if (time < mState.lastSpawnTime - 0.5) {
+    mState.list = [];
+    mState.lastSpawnTime = time - 2.0;
+  }
+  // Remove only meteors that have genuinely finished 100% of their flight
+  mState.list = mState.list.filter((m: ShootingStar) => time >= m.bornTime && time <= m.bornTime + m.duration);
+
+  const shouldSpawn =
+    mState.list.length < 2 &&
+    (time - mState.lastSpawnTime >= 3.4 || (time - mState.lastSpawnTime >= 1.8 && kickPulse > 0.55));
+  if (shouldSpawn) {
+    const idx = mState.seq++;
+    const r1 = hash01(idx * 13.37);
+    const r2 = hash01(idx * 29.71);
+    const dir = r1 > 0.5 ? 1 : -1;
+    mState.list.push({
+      startX: dir > 0 ? w * (0.08 + r2 * 0.48) : w * (0.44 + r2 * 0.48),
+      startY: h * (0.04 + hash01(idx * 7.13) * 0.16),
+      spanX: dir * w * (0.24 + hash01(idx * 41.9) * 0.14),
+      spanY: h * (0.12 + hash01(idx * 19.3) * 0.08),
+      bornTime: time,
+      duration: 1.25 + hash01(idx * 5.3) * 0.45,
+      color: idx % 2 === 0 ? palette.accent : palette.primary,
+      width: (1.9 + hash01(idx * 11.1) * 1.2) * scale,
+    });
+    mState.lastSpawnTime = time;
+  }
+
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  for (const m of mState.list as ShootingStar[]) {
+    const progress = (time - m.bornTime) / m.duration;
+    const alpha = Math.pow(Math.sin(progress * Math.PI), 0.7);
+    if (alpha <= 0.015) continue;
+    const headX = m.startX + m.spanX * progress;
+    const headY = m.startY + m.spanY * progress;
+    const tailFrac = Math.min(progress, 0.26) * (1 - progress * 0.3);
+    const tailX = headX - m.spanX * tailFrac;
+    const tailY = headY - m.spanY * tailFrac;
 
     const g = ctx.createLinearGradient(headX, headY, tailX, tailY);
     g.addColorStop(0, `rgba(255,255,255,${alpha})`);
-    g.addColorStop(0.28, `${color}cc`);
+    g.addColorStop(0.28, `${m.color}cc`);
     g.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.strokeStyle = g;
-    ctx.lineWidth = widthPx;
+    ctx.lineWidth = m.width;
     ctx.lineCap = 'round';
     ctx.beginPath();
     ctx.moveTo(headX, headY);
@@ -140,37 +198,57 @@ function renderNeonRainForeground(ctx: CanvasRenderingContext2D, frame: Visualiz
 
     ctx.fillStyle = `rgba(255,255,255,${alpha})`;
     ctx.beginPath();
-    ctx.arc(headX, headY, widthPx * 0.75, 0, Math.PI * 2);
+    ctx.arc(headX, headY, m.width * 0.72, 0, Math.PI * 2);
     ctx.fill();
-  };
+  }
+  ctx.restore();
 
+  // 3. Realistic 3-layer fast pouring rain (continuous physical velocity driven by frame.time!)
+  const rainCount = 210;
+  const horizonY = h * 0.72;
   ctx.save();
-  ctx.globalCompositeOperation = 'lighter';
+  ctx.lineCap = 'round';
+  for (let i = 0; i < rainCount; i++) {
+    const layer = i % 3; // 0 = far/fine, 1 = mid, 2 = near/fast
+    const s1 = hash01(i * 17.13 + 1.3);
+    const s2 = hash01(i * 31.71 + 4.7);
+    const s3 = hash01(i * 53.29 + 9.1);
 
-  // 2 seamless ambient periodic shooting stars in the upper sky (always alive & looping!)
-  const amb1 = (loopPhase * 2.0) % 1;
-  if (amb1 < 0.32) {
-    drawMeteor(w * 0.14, h * 0.08, w * 0.30, h * 0.16, amb1 / 0.32, palette.primary, 2.2 * scale);
-  }
-  const amb2 = (loopPhase * 2.0 + 0.54) % 1;
-  if (amb2 < 0.30) {
-    drawMeteor(w * 0.56, h * 0.06, w * 0.26, h * 0.14, amb2 / 0.30, palette.accent, 2.0 * scale);
-  }
+    // Real physical raindrop speed (1.5 to 3.4 screen heights per second!)
+    const speed = (1.55 + layer * 0.75 + s3 * 0.55) * (1.0 + energy * 0.22);
+    const yNorm = ((s2 + time * speed) % 1.18 + 1.18) % 1.18 - 0.12;
+    const slant = 0.14 + layer * 0.02;
+    const xBase = ((s1 - time * speed * slant) % 1.2 + 1.2) % 1.2 - 0.1;
 
-  // Note-triggered shooting stars (capped to 10 cleanest arcs, strictly in upper sky!)
-  const meteorNotes = particles.slice(0, 10);
-  for (const p of meteorNotes) {
-    const startX = w * (0.06 + p.normPitch * 0.62);
-    const startY = h * (0.05 + p.seed * 0.20);
-    drawMeteor(
-      startX,
-      startY,
-      w * 0.24,
-      h * 0.13,
-      p.age,
-      p.color || palette.accent,
-      (1.7 + p.velocity * 1.8) * scale,
-    );
+    const x = xBase * w;
+    const y = yNorm * h;
+    const len = (18 + layer * 14 + s3 * 16) * scale;
+    const dx = -len * slant;
+    const dy = len;
+    const alpha = (0.14 + layer * 0.11 + high * 0.08) * (0.65 + s3 * 0.35);
+
+    const rg = ctx.createLinearGradient(x, y, x + dx, y + dy);
+    rg.addColorStop(0, 'rgba(180,220,255,0)');
+    rg.addColorStop(0.75, `rgba(200,232,255,${alpha * 0.65})`);
+    rg.addColorStop(1, `rgba(240,250,255,${alpha})`);
+    ctx.strokeStyle = rg;
+    ctx.lineWidth = (0.75 + layer * 0.45) * scale;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + dx, y + dy);
+    ctx.stroke();
+
+    // Subtle puddle splash spark when near-layer raindrop hits the wet ground
+    if (layer === 2 && y + dy > horizonY && y + dy < horizonY + h * 0.16 && s1 > 0.35) {
+      const splashY = horizonY + ((s1 * 13.7) % 1) * h * 0.22;
+      const splashPhase = ((y + dy - horizonY) / (h * 0.16)) % 1;
+      const sr = (2 + splashPhase * 10) * scale;
+      ctx.strokeStyle = `rgba(210,238,255,${(1 - splashPhase) * 0.28})`;
+      ctx.lineWidth = 0.9 * scale;
+      ctx.beginPath();
+      ctx.ellipse(x + dx, splashY, sr, sr * 0.26, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
   }
   ctx.restore();
 }
@@ -300,31 +378,138 @@ function renderVinylForeground(
   ctx.restore();
 }
 
-/** HiDPI Foreground Layer 3: Subtle warm winter frost dust (pine forest & cabin are rendered in pure atmospheric GLSL!) */
+/** HiDPI Cinema Scene 3: Moody December Winter Forest & Cabin Plate + Live Hearth Glow, Chimney Smoke & 3-Layer Snowfall */
 function renderWinterCabinForeground(ctx: CanvasRenderingContext2D, frame: VisualizerFrame) {
-  const { width: w, height: h, particles, bloom } = frame;
+  const { width: w, height: h, time, loopPhase, bass, mid, high, energy, kickPulse, bloom } = frame;
   const scale = Math.max(0.75, Math.min(w, h) / 720);
+  const img = getWinterCabinImage();
 
-  // Subtle warm floating hearth embers triggered softly by vocal/melody notes
+  // 1. Cover-fit the painterly December twilight cabin artwork with gentle cinema zoom breathing
+  const breathe = 1.02 + Math.sin(loopPhase * Math.PI * 2) * 0.012 + bass * 0.014;
+  let drawX = 0;
+  let drawY = 0;
+  let drawW = w;
+  let drawH = h;
+
+  if (img && img.complete && img.naturalWidth > 0) {
+    const imgAspect = img.naturalWidth / img.naturalHeight;
+    const viewAspect = w / h;
+    if (viewAspect > imgAspect) {
+      drawW = w * breathe;
+      drawH = drawW / imgAspect;
+    } else {
+      drawH = h * breathe;
+      drawW = drawH * imgAspect;
+    }
+    drawX = (w - drawW) * 0.5;
+    drawY = (h - drawH) * 0.5;
+    ctx.save();
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(img, drawX, drawY, drawW, drawH);
+    ctx.restore();
+  }
+
+  // Helper mapping normalized artwork coords (0..1) into cover-fitted canvas pixels
+  const px = (nx: number) => drawX + nx * drawW;
+  const py = (ny: number) => drawY + ny * drawH;
+
+  // 2. Live warm amber hearthlight pulsing softly from the cabin windows & onto the snow clearing
+  const warmth = 0.28 + bass * 0.42 + kickPulse * 0.22;
   ctx.save();
   ctx.globalCompositeOperation = 'lighter';
-  for (const p of particles.slice(0, 12)) {
-    const alpha = Math.sin(p.age * Math.PI) * 0.42;
-    if (alpha <= 0.02) continue;
-    const ex = w * (0.48 + (p.seed - 0.5) * 0.14) + Math.sin(p.age * Math.PI * 2 + p.seed * 6) * 18 * scale;
-    const ey = h * (0.64 - p.age * 0.26);
-    const r = (2.2 + p.velocity * 2.4) * scale;
-    const g = ctx.createRadialGradient(ex, ey, 0, ex, ey, r * 3.2);
-    g.addColorStop(0, `rgba(255, 224, 150, ${alpha})`);
-    g.addColorStop(0.45, `rgba(255, 148, 56, ${alpha * 0.6})`);
-    g.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.shadowBlur = 10 * bloom;
-    ctx.fillStyle = g;
+  const winX = px(0.625);
+  const winY = py(0.678);
+  const winR = drawW * (0.11 + bass * 0.035);
+  const wg = ctx.createRadialGradient(winX, winY, 0, winX, winY, winR);
+  wg.addColorStop(0, `rgba(255, 200, 110, ${Math.min(0.65, warmth * 0.72 * bloom)})`);
+  wg.addColorStop(0.45, `rgba(255, 140, 48, ${Math.min(0.42, warmth * 0.36 * bloom)})`);
+  wg.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = wg;
+  ctx.beginPath();
+  ctx.arc(winX, winY, winR, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Subtle aurora shimmer breathing gently in the upper sky
+  const aurX = px(0.55);
+  const aurY = py(0.16);
+  const aurR = drawW * 0.28;
+  const ag = ctx.createRadialGradient(aurX, aurY, 0, aurX, aurY, aurR);
+  const aurAlpha = (0.08 + mid * 0.14 + high * 0.12) * bloom;
+  ag.addColorStop(0, `rgba(56, 224, 212, ${aurAlpha})`);
+  ag.addColorStop(0.55, `rgba(45, 140, 220, ${aurAlpha * 0.45})`);
+  ag.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = ag;
+  ctx.beginPath();
+  ctx.arc(aurX, aurY, aurR, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  // 3. Soft curling translucent chimney smoke rising from the cabin chimney (0.658, 0.555)
+  const chimX = px(0.658);
+  const chimY = py(0.552);
+  ctx.save();
+  for (let i = 0; i < 10; i++) {
+    const p = ((time * 0.16 + i / 10) % 1 + 1) % 1;
+    const sx = chimX + Math.sin(p * Math.PI * 3 + i) * 10 * scale + p * 32 * scale;
+    const sy = chimY - p * drawH * 0.24;
+    const sr = (6 + p * 26) * scale;
+    const alpha = Math.sin(p * Math.PI) * (0.14 + energy * 0.06);
+    const sg = ctx.createRadialGradient(sx, sy, 0, sx, sy, sr);
+    sg.addColorStop(0, `rgba(220, 234, 250, ${alpha})`);
+    sg.addColorStop(1, 'rgba(220, 234, 250, 0)');
+    ctx.fillStyle = sg;
     ctx.beginPath();
-    ctx.arc(ex, ey, r * 3.2, 0, Math.PI * 2);
+    ctx.arc(sx, sy, sr, 0, Math.PI * 2);
     ctx.fill();
   }
   ctx.restore();
+
+  // 4. 170 ultra-realistic, zero-clipping 3-layer wind-drifted falling snowflakes
+  const snowCount = 170;
+  ctx.save();
+  for (let i = 0; i < snowCount; i++) {
+    const layer = i % 3; // 0 = distant crisp, 1 = mid, 2 = near soft bokeh
+    const s1 = hash01(i * 19.7 + 2.1);
+    const s2 = hash01(i * 43.3 + 7.9);
+    const s3 = hash01(i * 67.1 + 3.3);
+
+    const fallSpeed = 0.085 + layer * 0.065 + s3 * 0.04;
+    const yNorm = ((s2 + time * fallSpeed) % 1.12 + 1.12) % 1.12 - 0.06;
+    const sway = Math.sin(time * (0.9 + s3 * 0.9) + i * 1.7) * (0.018 + layer * 0.012);
+    const windDrift = -time * (0.022 + layer * 0.014);
+    const xNorm = (((s1 + sway + windDrift) % 1.12) + 1.12) % 1.12 - 0.06;
+
+    const fx = xNorm * w;
+    const fy = yNorm * h;
+    const r = (1.1 + layer * 1.55 + s3 * (layer === 2 ? 2.8 : 1.0)) * scale;
+    const alpha = (layer === 2 ? 0.42 : 0.55 + layer * 0.14) * (0.6 + s3 * 0.4);
+
+    if (layer === 2) {
+      // Soft out-of-focus bokeh snowflake
+      const fg = ctx.createRadialGradient(fx, fy, 0, fx, fy, r * 2.1);
+      fg.addColorStop(0, `rgba(240, 248, 255, ${alpha})`);
+      fg.addColorStop(0.5, `rgba(220, 238, 255, ${alpha * 0.45})`);
+      fg.addColorStop(1, 'rgba(220, 238, 255, 0)');
+      ctx.fillStyle = fg;
+      ctx.beginPath();
+      ctx.arc(fx, fy, r * 2.1, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.fillStyle = `rgba(235, 245, 255, ${alpha})`;
+      ctx.beginPath();
+      ctx.arc(fx, fy, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  ctx.restore();
+
+  // Subtle cinematic edge vignette
+  const vig = ctx.createRadialGradient(w * 0.5, h * 0.5, Math.min(w, h) * 0.34, w * 0.5, h * 0.5, Math.max(w, h) * 0.72);
+  vig.addColorStop(0, 'rgba(0,0,0,0)');
+  vig.addColorStop(1, 'rgba(3,6,14,0.48)');
+  ctx.fillStyle = vig;
+  ctx.fillRect(0, 0, w, h);
 }
 
 /** HiDPI Foreground Layer 4: Liquid Aurora Persistent Prismatic Shockwaves */

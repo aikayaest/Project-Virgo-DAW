@@ -1,4 +1,4 @@
-import type { Clip, ProjectState, VisualizerSettings } from '../types/daw';
+import type { Clip, ProjectState, Track, VisualizerSettings } from '../types/daw';
 import type { MeterSnapshot } from '../audio/AudioEngine';
 import {
   ActiveVisualizerNote,
@@ -113,22 +113,45 @@ export function resolveEffectiveSceneAndPalette(
   return { sceneId, palette, cueIntensity, activeSection };
 }
 
+const NON_LYRIC_CLIP_RE = /\b(choir|swell|breath|halo|pad|sparkle|ending|bed|clip\s*\d+|harmony|stems?)\b/i;
+
+function extractLyricFromClipName(track: Track, clip: Clip): string | null {
+  const bus = (track.bus || '').toLowerCase();
+  const tName = (track.name || '').toLowerCase();
+  const isVocalTrack =
+    bus.includes('vocal') ||
+    tName.includes('vocal') ||
+    tName.includes('sing') ||
+    tName.includes('voice') ||
+    tName.includes('chiaki');
+  if (!isVocalTrack) return null;
+  if (tName.includes('choir') || tName.includes('harmony') || tName.includes('backing')) return null;
+
+  const rawName = (clip.name || '').trim();
+  if (!rawName || NON_LYRIC_CLIP_RE.test(rawName)) return null;
+  const colonIdx = rawName.indexOf(':');
+  if (colonIdx < 0) return null;
+  const after = rawName.slice(colonIdx + 1).trim();
+  if (!after || after.length < 2) return null;
+  return after;
+}
+
 /**
- * Extract real timed vocal words from any unmuted clip (including compound children):
+ * Extract real timed vocal phrases from any unmuted clip (including compound children):
  * 1. Exact per-note `note.lyric` syllables (Vocal Studio / MIDI vocal notes)
- * 2. `clip.vocaloid_lyrics` aligned directly onto `clip.notes` when notes lack per-note `.lyric`
- * 3. `clip.vocaloid_lyrics` aligned across active `waveform_peaks` singing envelope on audio clips
+ * 2. `clip.vocaloid_lyrics` aligned directly onto `clip.notes` or `clip.waveform_peaks`
+ * 3. Vocal clip display names (`"EN 1: A year stretched like a decade"`) on audible lead vocal tracks
  */
 function extractClipLyricWords(
+  track: Track,
   clip: Clip,
-  out: Array<{ word: string; startBeat: number; endBeat: number }>,
+  outPhrases: Array<{ key: string; startBeat: number; words: Array<{ word: string; startBeat: number; endBeat: number }> }>,
 ) {
   if (clip.muted) return;
 
-  // Recurse into compound clips so grouped vocal clips are always captured
   if (clip.is_compound && clip.compound_children?.length) {
     for (const child of clip.compound_children) {
-      if (child?.clip) extractClipLyricWords(child.clip, out);
+      if (child?.clip) extractClipLyricWords(track, child.clip, outPhrases);
     }
     return;
   }
@@ -143,17 +166,18 @@ function extractClipLyricWords(
     }
   }
   if (notedWords.length > 0) {
-    out.push(...notedWords);
+    const key = notedWords.map((w) => w.word.toLowerCase()).join(' ');
+    outPhrases.push({ key, startBeat: notedWords[0].startBeat, words: notedWords });
     return;
   }
 
-  // Fallback 2 & 3: clip.vocaloid_lyrics (always populated by Virgo Vocal Studio & DiffSinger!)
-  const rawVocalLyrics = clip.vocaloid_lyrics?.trim();
-  if (!rawVocalLyrics) return;
-  const words = rawVocalLyrics.split(/\s+/).filter(Boolean);
+  const rawText = clip.vocaloid_lyrics?.trim() || extractLyricFromClipName(track, clip);
+  if (!rawText) return;
+  const words = rawText.split(/\s+/).filter(Boolean);
   if (words.length === 0) return;
 
-  // If clip has melody notes (without individual .lyric), align words 1:1 onto the sung notes!
+  const phraseWords: Array<{ word: string; startBeat: number; endBeat: number }> = [];
+
   if (notes.length > 0) {
     const sortedNotes = [...notes].sort((a, b) => a.start_beat - b.start_beat);
     for (let i = 0; i < words.length; i++) {
@@ -164,37 +188,41 @@ function extractClipLyricWords(
       const n = sortedNotes[noteIdx];
       const absStart = clip.start_beat + n.start_beat;
       const absEnd = absStart + Math.max(0.12, n.duration_beat);
-      out.push({ word: words[i], startBeat: absStart, endBeat: absEnd });
+      phraseWords.push({ word: words[i], startBeat: absStart, endBeat: absEnd });
     }
-    return;
-  }
-
-  // Audio-only vocal clip: trim leading/trailing silence using waveform_peaks so words lock to actual singing!
-  let activeStartFrac = 0.02;
-  let activeEndFrac = 0.96;
-  const peaks = clip.waveform_peaks;
-  if (peaks && peaks.length >= 8) {
-    const maxP = peaks.reduce((m, v) => Math.max(m, Math.abs(v)), 0);
-    if (maxP > 0.001) {
-      const thresh = maxP * 0.08;
-      const first = peaks.findIndex((v) => Math.abs(v) >= thresh);
-      let last = peaks.length - 1;
-      while (last > first && Math.abs(peaks[last]) < thresh) last--;
-      if (first >= 0 && last > first) {
-        activeStartFrac = first / peaks.length;
-        activeEndFrac = (last + 1) / peaks.length;
+  } else {
+    // Trim leading/trailing silence using waveform_peaks so words lock to actual vocal singing!
+    let activeStartFrac = 0.03;
+    let activeEndFrac = 0.94;
+    const peaks = clip.waveform_peaks;
+    if (peaks && peaks.length >= 8) {
+      const maxP = peaks.reduce((m, v) => Math.max(m, Math.abs(v)), 0);
+      if (maxP > 0.001) {
+        const thresh = maxP * 0.09;
+        const first = peaks.findIndex((v) => Math.abs(v) >= thresh);
+        let last = peaks.length - 1;
+        while (last > first && Math.abs(peaks[last]) < thresh) last--;
+        if (first >= 0 && last > first) {
+          activeStartFrac = first / peaks.length;
+          activeEndFrac = (last + 1) / peaks.length;
+        }
       }
     }
+
+    const sungStart = clip.start_beat + clip.duration_beats * activeStartFrac;
+    const sungDur = Math.max(0.6, clip.duration_beats * Math.max(0.18, activeEndFrac - activeStartFrac));
+    const totalChars = words.reduce((acc, w) => acc + Math.max(2, w.length), 0);
+    let cursor = sungStart;
+    for (const w of words) {
+      const wDur = (Math.max(2, w.length) / totalChars) * sungDur;
+      phraseWords.push({ word: w, startBeat: cursor, endBeat: cursor + wDur });
+      cursor += wDur;
+    }
   }
 
-  const sungStart = clip.start_beat + clip.duration_beats * activeStartFrac;
-  const sungDur = Math.max(0.5, clip.duration_beats * Math.max(0.15, activeEndFrac - activeStartFrac));
-  const totalChars = words.reduce((acc, w) => acc + Math.max(2, w.length), 0);
-  let cursor = sungStart;
-  for (const w of words) {
-    const wDur = (Math.max(2, w.length) / totalChars) * sungDur;
-    out.push({ word: w, startBeat: cursor, endBeat: cursor + wDur });
-    cursor += wDur;
+  if (phraseWords.length > 0) {
+    const key = words.map((w) => w.toLowerCase()).join(' ');
+    outPhrases.push({ key, startBeat: phraseWords[0].startBeat, words: phraseWords });
   }
 }
 
@@ -369,7 +397,11 @@ export function buildVisualizerFrame(opts: FrameBuildOptions): {
   // Collect active MIDI notes, persistent decaying note particles, lyrics & per-bus audio levels
   const activeNotes: ActiveVisualizerNote[] = [];
   const particles: PersistentNoteParticle[] = [];
-  const rawLyricWords: Array<{ word: string; startBeat: number; endBeat: number }> = [];
+  const rawLyricPhrases: Array<{
+    key: string;
+    startBeat: number;
+    words: Array<{ word: string; startBeat: number; endBeat: number }>;
+  }> = [];
 
   let midiEnergyAccum = 0;
   let drumPulse = 0;
@@ -415,8 +447,8 @@ export function buildVisualizerFrame(opts: FrameBuildOptions): {
     for (const clip of track.clips) {
       if (clip.muted) continue;
 
-      // Capture real singing lyrics from Vocal Studio notes, vocaloid_lyrics, or compound children
-      extractClipLyricWords(clip, rawLyricWords);
+      // Capture real singing lyrics from Vocal Studio notes, vocaloid_lyrics, clip names, or compound children
+      extractClipLyricWords(track, clip, rawLyricPhrases);
 
       if (clip.notes && clip.notes.length > 0) {
         for (const n of clip.notes) {
@@ -502,6 +534,18 @@ export function buildVisualizerFrame(opts: FrameBuildOptions): {
     });
   }
 
+  // Deduplicate identical vocal phrases across lead + backing/male double tracks (within ±2.5 beats)
+  rawLyricPhrases.sort((a, b) => a.startBeat - b.startBeat);
+  const rawLyricWords: Array<{ word: string; startBeat: number; endBeat: number }> = [];
+  const seenPhrases: Array<{ key: string; startBeat: number }> = [];
+  for (const ph of rawLyricPhrases) {
+    const isDuplicate = seenPhrases.some(
+      (s) => s.key === ph.key && Math.abs(s.startBeat - ph.startBeat) <= 2.5,
+    );
+    if (isDuplicate) continue;
+    seenPhrases.push({ key: ph.key, startBeat: ph.startBeat });
+    rawLyricWords.push(...ph.words);
+  }
   rawLyricWords.sort((a, b) => a.startBeat - b.startBeat);
   // Sort particles youngest-first so active shooting stars never get dropped mid-flight!
   particles.sort((a, b) => a.age - b.age);

@@ -179,22 +179,6 @@ void main() {
     col += uPrimary * rippleGlow * (0.42 + uEnergy * 0.75);
   }
 
-  // 3 vivid pouring rain layers (fast downward motion, seamless periodic wrap!)
-  for (int layer = 0; layer < 3; layer++) {
-    float fl = float(layer);
-    float scaleX = 24.0 + fl * 16.0;
-    float scaleY = 3.2 + fl * 1.8;
-    vec2 ruv = vec2(p.x * scaleX + p.y * (4.5 + fl * 2.0), p.y * scaleY);
-    float colId = floor(ruv.x);
-    // High integer cycle counts so rain visibly pours down continuously
-    float cycles = 26.0 + floor(hash11(colId * 11.3 + fl * 7.0) * 18.0);
-    ruv.y += uLoopPhase * cycles + hash11(colId * 5.7 + fl) * 17.0;
-    vec2 gv = fract(ruv) - 0.5;
-    float streak = smoothstep(0.085, 0.0, abs(gv.x)) * smoothstep(0.46, -0.36, gv.y) * smoothstep(-0.5, -0.05, gv.y);
-    float vis = step(0.52 + fl * 0.12, hash21(vec2(colId, mod(floor(ruv.y), cycles))));
-    col += mix(uPrimary, vec3(0.92, 0.96, 1.0), 0.45) * streak * vis * (0.34 - fl * 0.08) * (0.75 + uHigh * 0.6);
-  }
-
   col.r += uTransient * 0.038 * smoothstep(0.25, 0.9, length(p));
   col.b += uTransient * 0.030 * smoothstep(0.25, 0.9, length(p));
 

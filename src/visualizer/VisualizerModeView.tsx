@@ -328,8 +328,10 @@ export const VisualizerModeView: React.FC = () => {
         if (effectiveSceneId.startsWith('custom:')) {
           sandboxRef.current?.renderLiveFrame(frame);
         } else {
-          // 1. Render GPU WebGL shader directly on screen (zero readback!)
-          webglRef.current?.render(effectiveSceneId, frame);
+          // 1. Render GPU WebGL shader directly on screen (winter_cabin uses its painterly HD plate directly!)
+          if (effectiveSceneId !== 'winter_cabin' && effectiveSceneId !== 'horizon_grid') {
+            webglRef.current?.render(effectiveSceneId, frame);
+          }
           // 2. Render crisp transparent HiDPI vector/vinyl/word-synced-lyrics overlay on top
           if (canvasRef.current) {
             const ctx = canvasRef.current.getContext('2d');
