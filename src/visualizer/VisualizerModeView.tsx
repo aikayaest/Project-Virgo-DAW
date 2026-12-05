@@ -26,11 +26,16 @@ import {
   buildMcpVisualizerPrompt,
   CustomVisualizerSummary,
   CustomVisualizerTemplate,
+  DetectedLyricPhraseMeta,
+  LyricAnimId,
   LyricFontId,
+  LyricPhraseOverride,
   LyricPositionId,
   LyricStyleConfig,
   LyricStyleId,
   normalizeVisualizerSettings,
+  PerSceneConfig,
+  resolveEffectiveSettingsForScene,
   resolveLyricStyle,
   STARTER_CUSTOM_VISUALIZER_CODE,
   VISUALIZER_PALETTES,
@@ -96,6 +101,8 @@ export const VisualizerModeView: React.FC = () => {
     source: 'none',
     count: 0,
   });
+  const [detectedPhrases, setDetectedPhrases] = useState<DetectedLyricPhraseMeta[]>([]);
+  const [showTimingTuner, setShowTimingTuner] = useState(false);
 
   // Export MP4 state
   const [exportRes, setExportRes] = useState<'720p' | '1080p'>('720p');
@@ -195,6 +202,40 @@ export const VisualizerModeView: React.FC = () => {
       }
     };
   }, []);
+
+  const effectiveSettings = useMemo(
+    () => resolveEffectiveSettingsForScene(settings, settings.scene_id),
+    [settings],
+  );
+
+  // Update per-template option without affecting any other template!
+  const patchSceneConfig = useCallback(
+    (patch: PerSceneConfig) => {
+      const sid = settings.scene_id || 'neon_rain';
+      const existingConfigs =
+        settings.params?.scene_configs && typeof settings.params.scene_configs === 'object'
+          ? (settings.params.scene_configs as Record<string, PerSceneConfig>)
+          : {};
+      const currentSceneCfg = existingConfigs[sid] || {};
+      const nextSceneCfg: PerSceneConfig = {
+        ...currentSceneCfg,
+        ...patch,
+        lyrics: patch.lyrics
+          ? { ...(currentSceneCfg.lyrics || {}), ...patch.lyrics }
+          : currentSceneCfg.lyrics,
+      };
+      patchVisualizer({
+        params: {
+          ...settings.params,
+          scene_configs: {
+            ...existingConfigs,
+            [sid]: nextSceneCfg,
+          },
+        },
+      });
+    },
+    [settings.scene_id, settings.params, patchVisualizer],
+  );
 
   // Refresh workspace custom visualizers list
   const refreshCustomList = useCallback(async () => {
@@ -324,6 +365,20 @@ export const VisualizerModeView: React.FC = () => {
             ? prev
             : { source: frame.lyricSource, count: frame.lyricWordCount },
         );
+        setDetectedPhrases((prev) => {
+          if (
+            prev.length === frame.allPhrases.length &&
+            prev.every(
+              (p, i) =>
+                p.key === frame.allPhrases[i].key &&
+                Math.abs(p.startBeat - frame.allPhrases[i].startBeat) < 0.001 &&
+                Math.abs(p.endBeat - frame.allPhrases[i].endBeat) < 0.001,
+            )
+          ) {
+            return prev;
+          }
+          return frame.allPhrases;
+        });
 
         if (effectiveSceneId.startsWith('custom:')) {
           sandboxRef.current?.renderLiveFrame(frame);
@@ -889,21 +944,26 @@ export const VisualizerModeView: React.FC = () => {
           </button>
         </section>
 
-        {/* Palette & Look Controls */}
+        {/* Palette & Look Controls (Saved Per-Template!) */}
         <section className="space-y-2.5 pt-2 border-t border-[var(--v-border)]/60">
-          <h3 className="text-[11px] font-bold uppercase tracking-wider text-[var(--v-muted)]">
-            Palette & Overlays
-          </h3>
+          <div className="flex items-center justify-between">
+            <h3 className="text-[11px] font-bold uppercase tracking-wider text-[var(--v-muted)]">
+              Template Look & Overlays
+            </h3>
+            <span className="text-[9.5px] font-mono px-1.5 py-0.5 rounded bg-white/5 text-[var(--v-muted)]">
+              Per-Template
+            </span>
+          </div>
 
           <div className="grid grid-cols-5 gap-1.5">
             {Object.values(VISUALIZER_PALETTES).map((pal) => {
-              const active = settings.palette === pal.id;
+              const active = effectiveSettings.palette === pal.id;
               return (
                 <button
                   key={pal.id}
                   type="button"
                   title={pal.name}
-                  onClick={() => void patchVisualizer({ palette: pal.id })}
+                  onClick={() => patchSceneConfig({ palette: pal.id })}
                   className={`h-7 rounded-md border transition-transform ${
                     active ? 'border-white scale-105 ring-1 ring-white/50' : 'border-white/15 opacity-80 hover:opacity-100'
                   }`}
@@ -920,8 +980,8 @@ export const VisualizerModeView: React.FC = () => {
               <span className="text-[var(--v-muted)]">Project Cover Art</span>
               <input
                 type="checkbox"
-                checked={settings.show_cover_art}
-                onChange={(e) => void patchVisualizer({ show_cover_art: e.target.checked })}
+                checked={effectiveSettings.show_cover_art}
+                onChange={(e) => patchSceneConfig({ show_cover_art: e.target.checked })}
                 className="accent-[var(--v-primary-green)]"
               />
             </label>
@@ -929,22 +989,40 @@ export const VisualizerModeView: React.FC = () => {
               <span className="text-[var(--v-muted)]">Word-Synced Lyrics</span>
               <input
                 type="checkbox"
-                checked={settings.show_lyrics}
-                onChange={(e) => void patchVisualizer({ show_lyrics: e.target.checked })}
+                checked={effectiveSettings.show_lyrics}
+                onChange={(e) => patchSceneConfig({ show_lyrics: e.target.checked })}
                 className="accent-[var(--v-primary-green)]"
               />
             </label>
 
-            {settings.show_lyrics && (() => {
-              const ls = resolveLyricStyle(settings.params);
+            {effectiveSettings.show_lyrics && (() => {
+              const ls = resolveLyricStyle(settings.params, settings.scene_id);
               const updateLyricStyle = (patch: Partial<LyricStyleConfig>) => {
+                patchSceneConfig({ lyrics: { ...ls, ...patch } });
+              };
+              const globalOffset =
+                typeof settings.params?.lyric_offset_beats === 'number'
+                  ? settings.params.lyric_offset_beats
+                  : 0;
+              const setGlobalOffset = (val: number) => {
+                const clamped = Math.round(Math.max(-8, Math.min(8, val)) * 100) / 100;
                 patchVisualizer({
-                  params: {
-                    ...settings.params,
-                    lyrics: { ...ls, ...patch },
-                  },
+                  params: { ...settings.params, lyric_offset_beats: clamped },
                 });
               };
+              const phraseOverrides: Record<string, LyricPhraseOverride> =
+                settings.params?.lyric_overrides && typeof settings.params.lyric_overrides === 'object'
+                  ? settings.params.lyric_overrides
+                  : {};
+              const updatePhraseOverride = (key: string, next: LyricPhraseOverride | null) => {
+                const copy = { ...phraseOverrides };
+                if (!next) delete copy[key];
+                else copy[key] = next;
+                patchVisualizer({
+                  params: { ...settings.params, lyric_overrides: copy },
+                });
+              };
+
               return (
                 <div className="p-2.5 rounded-lg virgo-surface border border-[var(--v-border)]/70 space-y-2">
                   <div className="flex items-center justify-between text-[10px] font-mono">
@@ -965,6 +1043,8 @@ export const VisualizerModeView: React.FC = () => {
                         : 'No vocal lyrics yet'}
                     </span>
                   </div>
+
+                  {/* 8 Pro Fonts + 6 Visual Text Styles */}
                   <div className="grid grid-cols-2 gap-1.5">
                     <select
                       aria-label="Lyric font"
@@ -972,11 +1052,14 @@ export const VisualizerModeView: React.FC = () => {
                       onChange={(e) => updateLyricStyle({ font: e.target.value as LyricFontId })}
                       className="studio-input py-1 px-1.5 text-[10.5px]"
                     >
-                      <option value="sans">Modern Sans</option>
-                      <option value="display">Display Bold</option>
-                      <option value="serif">Editorial Serif</option>
-                      <option value="mono">Cyber Mono</option>
-                      <option value="poster">Poster Impact</option>
+                      <option value="editorial">Editorial Serif</option>
+                      <option value="cinema_light">Cinema Thin</option>
+                      <option value="sans">Modern Clean</option>
+                      <option value="geometric">Geometric Bold</option>
+                      <option value="classic">Classic Garamond</option>
+                      <option value="script">Handwritten Script</option>
+                      <option value="mono">Studio Mono</option>
+                      <option value="poster">Heavy Poster</option>
                     </select>
                     <select
                       aria-label="Lyric text style"
@@ -985,11 +1068,27 @@ export const VisualizerModeView: React.FC = () => {
                       className="studio-input py-1 px-1.5 text-[10.5px]"
                     >
                       <option value="karaoke_glow">Karaoke Glow</option>
-                      <option value="pop_word">Pop Word</option>
-                      <option value="cinema_pill">Cinema Pill</option>
-                      <option value="outline_neon">Outline Neon</option>
+                      <option value="cinema_clean">Cinema Minimal</option>
+                      <option value="gradient_gold">Metallic Gold</option>
+                      <option value="frosted_glass">Frosted Glass</option>
+                      <option value="pop_word">Kinetic Pop Word</option>
+                      <option value="outline_neon">Hollow Neon</option>
                     </select>
                   </div>
+
+                  {/* 5 Pro Motion Animations */}
+                  <select
+                    aria-label="Lyric motion animation"
+                    value={ls.anim}
+                    onChange={(e) => updateLyricStyle({ anim: e.target.value as LyricAnimId })}
+                    className="w-full studio-input py-1 px-1.5 text-[10.5px]"
+                  >
+                    <option value="smooth_fade">Motion: Cinematic Fade & Float</option>
+                    <option value="slide_up">Motion: Masked Slide-Up Reveal</option>
+                    <option value="spring_pop">Motion: Elastic Word Pop</option>
+                    <option value="typewriter_wave">Motion: Ripple Wave Lift</option>
+                    <option value="minimal_static">Motion: Locked Cinema Subtitle</option>
+                  </select>
 
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1">
@@ -1035,15 +1134,175 @@ export const VisualizerModeView: React.FC = () => {
                     />
                   </label>
 
+                  {/* Manual Timing Fine-Tuning (Global Offset + Per-Phrase Nudge) */}
+                  <div className="pt-1.5 border-t border-[var(--v-border)]/50 space-y-1.5">
+                    <div className="flex items-center justify-between text-[10px]">
+                      <span className="text-[var(--v-muted)]">Global Timing Offset</span>
+                      <span className="font-mono text-[var(--v-primary-yellow)]">
+                        {globalOffset >= 0 ? '+' : ''}
+                        {globalOffset.toFixed(2)} beats
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => setGlobalOffset(globalOffset - 0.25)}
+                        className="flex-1 py-0.5 rounded bg-white/5 hover:bg-white/10 text-[10px] font-mono"
+                      >
+                        -0.25
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setGlobalOffset(globalOffset - 0.05)}
+                        className="flex-1 py-0.5 rounded bg-white/5 hover:bg-white/10 text-[10px] font-mono"
+                      >
+                        -0.05
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setGlobalOffset(0)}
+                        className="px-1.5 py-0.5 rounded bg-white/5 hover:bg-white/10 text-[10px] text-[var(--v-muted)]"
+                        title="Reset global offset"
+                      >
+                        0
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setGlobalOffset(globalOffset + 0.05)}
+                        className="flex-1 py-0.5 rounded bg-white/5 hover:bg-white/10 text-[10px] font-mono"
+                      >
+                        +0.05
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setGlobalOffset(globalOffset + 0.25)}
+                        className="flex-1 py-0.5 rounded bg-white/5 hover:bg-white/10 text-[10px] font-mono"
+                      >
+                        +0.25
+                      </button>
+                    </div>
+
+                    {detectedPhrases.length > 0 && (
+                      <div className="space-y-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setShowTimingTuner((v) => !v)}
+                          className="w-full py-1 px-2 rounded bg-white/5 hover:bg-white/10 border border-[var(--v-border)]/70 text-[10.5px] font-medium flex items-center justify-between"
+                        >
+                          <span>Fine-Tune Phrases ({detectedPhrases.length})</span>
+                          <span className="font-mono text-[9.5px] text-[var(--v-muted)]">
+                            {showTimingTuner ? 'Hide' : 'Open'}
+                          </span>
+                        </button>
+
+                        {showTimingTuner && (
+                          <div className="max-h-48 overflow-y-auto space-y-1.5 pr-0.5">
+                            {detectedPhrases.map((ph, idx) => {
+                              const ov = phraseOverrides[ph.key] || {
+                                startOffsetBeats: 0,
+                                durationScale: 1.0,
+                              };
+                              return (
+                                <div
+                                  key={ph.key}
+                                  className="p-1.5 rounded bg-black/30 border border-white/10 space-y-1 text-[10px]"
+                                >
+                                  <div className="flex items-center justify-between gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => void seek(ph.startBeat)}
+                                      className="text-left truncate font-medium text-[var(--v-text)] hover:text-[var(--v-primary-yellow)] flex-1"
+                                      title="Jump playhead to this phrase"
+                                    >
+                                      {idx + 1}. {ph.line}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        const pbBeat = usePlaybackStore.getState().currentBeat || 0;
+                                        const needed = Math.round((pbBeat - ph.baseStartBeat - globalOffset) * 100) / 100;
+                                        updatePhraseOverride(ph.key, { ...ov, startOffsetBeats: needed });
+                                      }}
+                                      className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30 font-mono text-[9px] shrink-0"
+                                      title="Snap this phrase start to current playhead beat"
+                                    >
+                                      Snap
+                                    </button>
+                                  </div>
+                                  <div className="flex items-center justify-between gap-1 text-[9.5px] font-mono text-[var(--v-muted)]">
+                                    <div className="flex items-center gap-0.5">
+                                      <span>Beat {ph.startBeat.toFixed(2)}</span>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          updatePhraseOverride(ph.key, {
+                                            ...ov,
+                                            startOffsetBeats: Math.round((ov.startOffsetBeats - 0.1) * 100) / 100,
+                                          })
+                                        }
+                                        className="px-1 rounded bg-white/5 hover:bg-white/15 text-[var(--v-text)]"
+                                      >
+                                        -
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          updatePhraseOverride(ph.key, {
+                                            ...ov,
+                                            startOffsetBeats: Math.round((ov.startOffsetBeats + 0.1) * 100) / 100,
+                                          })
+                                        }
+                                        className="px-1 rounded bg-white/5 hover:bg-white/15 text-[var(--v-text)]"
+                                      >
+                                        +
+                                      </button>
+                                    </div>
+                                    <div className="flex items-center gap-0.5">
+                                      <span>Len {Math.round(ov.durationScale * 100)}%</span>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          updatePhraseOverride(ph.key, {
+                                            ...ov,
+                                            durationScale: Math.max(0.5, Math.round((ov.durationScale - 0.05) * 100) / 100),
+                                          })
+                                        }
+                                        className="px-1 rounded bg-white/5 hover:bg-white/15 text-[var(--v-text)]"
+                                      >
+                                        -
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          updatePhraseOverride(ph.key, {
+                                            ...ov,
+                                            durationScale: Math.min(2.0, Math.round((ov.durationScale + 0.05) * 100) / 100),
+                                          })
+                                        }
+                                        className="px-1 rounded bg-white/5 hover:bg-white/15 text-[var(--v-text)]"
+                                      >
+                                        +
+                                      </button>
+                                    </div>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
                   <textarea
-                    rows={3}
+                    rows={2}
                     value={typeof settings.params?.lyrics_text === 'string' ? settings.params.lyrics_text : ''}
                     onChange={(e) =>
                       patchVisualizer({
                         params: { ...settings.params, lyrics_text: e.target.value },
                       })
                     }
-                    placeholder="Paste lyrics or [00:12.50] LRC lines (auto-uses Vocal Studio syllables if empty)…"
+                    placeholder="Override with custom / [00:12.50] LRC lyrics (leave empty for project vocals)…"
                     className="w-full studio-input px-2 py-1 text-[10.5px] resize-none"
                   />
                 </div>
@@ -1053,8 +1312,8 @@ export const VisualizerModeView: React.FC = () => {
               <span className="text-[var(--v-muted)]">Title / Section HUD</span>
               <input
                 type="checkbox"
-                checked={settings.show_track_hud}
-                onChange={(e) => void patchVisualizer({ show_track_hud: e.target.checked })}
+                checked={effectiveSettings.show_track_hud}
+                onChange={(e) => patchSceneConfig({ show_track_hud: e.target.checked })}
                 className="accent-[var(--v-primary-green)]"
               />
             </label>
@@ -1064,30 +1323,30 @@ export const VisualizerModeView: React.FC = () => {
             <label className="block space-y-1">
               <div className="flex justify-between text-[10.5px]">
                 <span className="text-[var(--v-muted)]">Bloom Intensity</span>
-                <span className="font-mono">{Math.round(settings.bloom_intensity * 100)}%</span>
+                <span className="font-mono">{Math.round(effectiveSettings.bloom_intensity * 100)}%</span>
               </div>
               <input
                 type="range"
                 min={0}
                 max={1.5}
                 step={0.05}
-                value={settings.bloom_intensity}
-                onChange={(e) => void patchVisualizer({ bloom_intensity: Number(e.target.value) })}
+                value={effectiveSettings.bloom_intensity}
+                onChange={(e) => patchSceneConfig({ bloom_intensity: Number(e.target.value) })}
                 className="w-full accent-[var(--v-primary-green)]"
               />
             </label>
             <label className="block space-y-1">
               <div className="flex justify-between text-[10.5px]">
                 <span className="text-[var(--v-muted)]">Audio / MIDI Reactivity</span>
-                <span className="font-mono">{Math.round(settings.reactivity * 100)}%</span>
+                <span className="font-mono">{Math.round(effectiveSettings.reactivity * 100)}%</span>
               </div>
               <input
                 type="range"
                 min={0.2}
                 max={2.0}
                 step={0.05}
-                value={settings.reactivity}
-                onChange={(e) => void patchVisualizer({ reactivity: Number(e.target.value) })}
+                value={effectiveSettings.reactivity}
+                onChange={(e) => patchSceneConfig({ reactivity: Number(e.target.value) })}
                 className="w-full accent-[var(--v-primary-green)]"
               />
             </label>

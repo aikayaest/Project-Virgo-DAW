@@ -27,12 +27,15 @@ const VIRGO_EDGES: Array<[number, number]> = [
   [8, 9], // Syrma -> Rijl al Awwa
 ];
 
-const LYRIC_FONT_STACK: Record<LyricFontId, string> = {
-  sans: 'Inter, "Segoe UI", system-ui, sans-serif',
-  display: '"Montserrat", "Segoe UI", system-ui, sans-serif',
-  serif: 'Georgia, "Playfair Display", "Times New Roman", serif',
-  mono: '"JetBrains Mono", "Cascadia Code", Consolas, monospace',
-  poster: 'Impact, "Arial Black", "Segoe UI Black", sans-serif',
+const LYRIC_FONT_STACK: Record<LyricFontId, { family: string; weight: string; italic?: boolean }> = {
+  sans: { family: '"Segoe UI Variable Display", "Segoe UI", Inter, system-ui, sans-serif', weight: '700' },
+  editorial: { family: '"Bodoni MT", Didot, Georgia, "Times New Roman", serif', weight: '700' },
+  cinema_light: { family: '"Segoe UI Light", "Helvetica Neue", Arial, sans-serif', weight: '300' },
+  geometric: { family: 'Bahnschrift, Futura, "Century Gothic", sans-serif', weight: '700' },
+  script: { family: '"Segoe Script", Gabriola, "Brush Script MT", cursive', weight: '600', italic: true },
+  mono: { family: '"Cascadia Code", "JetBrains Mono", Consolas, monospace', weight: '600' },
+  poster: { family: 'Impact, "Arial Black", "Segoe UI Black", sans-serif', weight: '900' },
+  classic: { family: 'Garamond, "Palatino Linotype", "Book Antiqua", Georgia, serif', weight: '600' },
 };
 
 function easeOutCubic(t: number): number {
@@ -214,8 +217,8 @@ function renderNeonRainForeground(ctx: CanvasRenderingContext2D, frame: Visualiz
     const s2 = hash01(i * 31.71 + 4.7);
     const s3 = hash01(i * 53.29 + 9.1);
 
-    // Real physical raindrop speed (1.5 to 3.4 screen heights per second!)
-    const speed = (1.55 + layer * 0.75 + s3 * 0.55) * (1.0 + energy * 0.22);
+    // Constant per-drop physical speed (NEVER modulate speed inside time*speed or rain jumps backwards!)
+    const speed = 1.65 + layer * 0.8 + s3 * 0.55;
     const yNorm = ((s2 + time * speed) % 1.18 + 1.18) % 1.18 - 0.12;
     const slant = 0.14 + layer * 0.02;
     const xBase = ((s1 - time * speed * slant) % 1.2 + 1.2) % 1.2 - 0.1;
@@ -538,19 +541,19 @@ function renderPrismForeground(ctx: CanvasRenderingContext2D, frame: VisualizerF
   ctx.restore();
 }
 
-/** Word-Synced Karaoke Lyrics Renderer with Font, Style, Position & Size Controls */
+/** Professional Word-Synced Lyrics Renderer (8 Fonts × 6 Visual Styles × 5 Cinema Motion Animations) */
 function renderWordSyncedLyrics(
   ctx: CanvasRenderingContext2D,
   frame: VisualizerFrame,
   forceCenter = false,
 ) {
-  const { width: w, height: h, syncedPhrase, lyricStyle, kickPulse, palette, bloom } = frame;
+  const { width: w, height: h, beat, syncedPhrase, lyricStyle, kickPulse, palette, bloom } = frame;
   if (!syncedPhrase || syncedPhrase.words.length === 0) return;
 
   const minDim = Math.min(w, h);
-  const pad = Math.round(minDim * 0.06);
-  const fontFamily = LYRIC_FONT_STACK[lyricStyle.font] || LYRIC_FONT_STACK.sans;
-  const weight = lyricStyle.font === 'poster' ? '900' : lyricStyle.font === 'serif' ? '700' : '800';
+  const pad = Math.round(minDim * 0.065);
+  const fontSpec = LYRIC_FONT_STACK[lyricStyle.font] || LYRIC_FONT_STACK.editorial;
+  const fontPrefix = `${fontSpec.italic ? 'italic ' : ''}${fontSpec.weight}`;
   const baseFontSize = Math.round(minDim * 0.052 * lyricStyle.size);
 
   const posY =
@@ -560,23 +563,41 @@ function renderWordSyncedLyrics(
       ? pad + baseFontSize * 1.6
       : h - pad - baseFontSize * 0.75;
 
+  // Phrase-level enter/exit envelope (smooth cinema fade & slide, zero jarring snaps!)
+  const enterT = Math.max(0, Math.min(1, (beat - (syncedPhrase.startBeat - 0.40)) / 0.55));
+  const exitT = Math.max(0, Math.min(1, ((syncedPhrase.endBeat + 0.65) - beat) / 0.45));
+  const phraseAlpha =
+    lyricStyle.anim === 'minimal_static'
+      ? 1.0
+      : Math.min(easeOutCubic(enterT), easeOutCubic(exitT));
+  const phraseSlideY =
+    lyricStyle.anim === 'slide_up'
+      ? (1 - easeOutCubic(enterT)) * baseFontSize * 0.95
+      : lyricStyle.anim === 'smooth_fade'
+      ? (1 - easeOutCubic(enterT)) * baseFontSize * 0.28
+      : 0;
+
   const formatWord = (txt: string) => (lyricStyle.uppercase ? txt.toUpperCase() : txt);
 
-  // Style: Pop Word (single/active kinetic word punch!)
+  // Style: Pop Word (kinetic hero single-word punch)
   if (lyricStyle.style === 'pop_word') {
     const idx = Math.max(0, syncedPhrase.activeIndex);
     const activeTok = syncedPhrase.words[idx] || syncedPhrase.words[0];
-    const popProgress = Math.max(0, Math.min(1, activeTok.progress));
-    const popScale = 1 + Math.sin(Math.min(1, popProgress * 2.5) * Math.PI) * 0.14 + kickPulse * 0.04;
+    const popProg = Math.max(0, Math.min(1, activeTok.progress));
+    const popScale =
+      lyricStyle.anim === 'minimal_static'
+        ? 1.0
+        : 1 + Math.sin(Math.min(1, popProg * 2.2) * Math.PI) * 0.14 + kickPulse * 0.035;
     const popFont = Math.round(baseFontSize * 1.48);
 
     ctx.save();
-    ctx.translate(w * 0.5, posY);
+    ctx.globalAlpha = phraseAlpha;
+    ctx.translate(w * 0.5, posY + phraseSlideY);
     ctx.scale(popScale, popScale);
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.font = `${weight} ${popFont}px ${fontFamily}`;
-    ctx.shadowBlur = 34 * bloom;
+    ctx.font = `${fontPrefix} ${popFont}px ${fontSpec.family}`;
+    ctx.shadowBlur = 32 * bloom;
     ctx.shadowColor = palette.glow;
     ctx.fillStyle = '#ffffff';
     ctx.fillText(formatWord(activeTok.word), 0, 0);
@@ -584,10 +605,11 @@ function renderWordSyncedLyrics(
     return;
   }
 
-  // Measure full phrase word-by-word for centered karaoke layout
+  // Measure full phrase word-by-word for centered layout
   ctx.save();
-  ctx.font = `${weight} ${baseFontSize}px ${fontFamily}`;
-  const spaceW = ctx.measureText(' ').width * 1.18;
+  ctx.globalAlpha = phraseAlpha;
+  ctx.font = `${fontPrefix} ${baseFontSize}px ${fontSpec.family}`;
+  const spaceW = ctx.measureText(' ').width * (lyricStyle.font === 'cinema_light' ? 1.5 : 1.18);
   const formatted = syncedPhrase.words.map((tok) => ({
     tok,
     text: formatWord(tok.word),
@@ -595,31 +617,49 @@ function renderWordSyncedLyrics(
   const widths = formatted.map((f) => ctx.measureText(f.text).width);
   let totalW = widths.reduce((a, b) => a + b, 0) + spaceW * Math.max(0, formatted.length - 1);
 
-  // Auto-fit if phrase exceeds 86% of canvas width
   const maxW = w * 0.86;
   const fitScale = totalW > maxW ? maxW / totalW : 1;
   const drawFontSize = Math.max(16, Math.round(baseFontSize * fitScale));
-  ctx.font = `${weight} ${drawFontSize}px ${fontFamily}`;
-  const adjSpaceW = ctx.measureText(' ').width * 1.18;
+  ctx.font = `${fontPrefix} ${drawFontSize}px ${fontSpec.family}`;
+  const adjSpaceW = ctx.measureText(' ').width * (lyricStyle.font === 'cinema_light' ? 1.5 : 1.18);
   const adjWidths = formatted.map((f) => ctx.measureText(f.text).width);
   totalW = adjWidths.reduce((a, b) => a + b, 0) + adjSpaceW * Math.max(0, formatted.length - 1);
 
-  // Optional Cinema Pill frosted backdrop
-  if (lyricStyle.style === 'cinema_pill') {
-    const pillPadX = Math.round(drawFontSize * 0.72);
-    const pillPadY = Math.round(drawFontSize * 0.42);
+  // Optional Frosted Glass Pill backdrop
+  if (lyricStyle.style === 'frosted_glass') {
+    const pillPadX = Math.round(drawFontSize * 0.78);
+    const pillPadY = Math.round(drawFontSize * 0.44);
     const pillW = totalW + pillPadX * 2;
     const pillH = drawFontSize + pillPadY * 2;
     ctx.save();
-    ctx.fillStyle = 'rgba(7, 10, 20, 0.72)';
-    ctx.strokeStyle = `${palette.primary}66`;
-    ctx.lineWidth = 1.5;
+    ctx.fillStyle = 'rgba(6, 10, 20, 0.68)';
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
+    ctx.lineWidth = 1.25;
     ctx.beginPath();
     ctx.roundRect(w * 0.5 - pillW * 0.5, posY - pillH * 0.5, pillW, pillH, pillH * 0.36);
     ctx.fill();
     ctx.stroke();
     ctx.restore();
   }
+
+  // Optional Masked Slide-Up Clip Box
+  if (lyricStyle.anim === 'slide_up') {
+    ctx.beginPath();
+    ctx.rect(0, posY - drawFontSize * 0.9, w, drawFontSize * 1.8);
+    ctx.clip();
+  }
+
+  // Champagne Gold Metallic Gradient (for gradient_gold style)
+  const goldGrad =
+    lyricStyle.style === 'gradient_gold'
+      ? (() => {
+          const g = ctx.createLinearGradient(0, posY - drawFontSize * 0.55, 0, posY + drawFontSize * 0.55);
+          g.addColorStop(0, '#fff7d6');
+          g.addColorStop(0.45, '#f6d27a');
+          g.addColorStop(1, '#c88c32');
+          return g;
+        })()
+      : null;
 
   let cursorX = w * 0.5 - totalW * 0.5;
   ctx.textAlign = 'left';
@@ -630,46 +670,72 @@ function renderWordSyncedLyrics(
     const wordW = adjWidths[i];
     const isActive = tok.active || i === syncedPhrase.activeIndex;
     const wordCx = cursorX + wordW * 0.5;
+    const wProg = Math.max(0, Math.min(1, tok.progress));
 
-    ctx.save();
+    // Per-word motion based on lyricStyle.anim
+    let wordOffsetY = phraseSlideY;
+    let wordScale = 1.0;
     if (isActive) {
-      const spring = 1 + Math.sin(Math.max(0, Math.min(1, tok.progress)) * Math.PI) * 0.09;
-      ctx.translate(wordCx, posY - drawFontSize * 0.05);
-      ctx.scale(spring, spring);
-      ctx.translate(-wordCx, -posY);
+      if (lyricStyle.anim === 'spring_pop') {
+        wordScale = 1 + Math.sin(wProg * Math.PI) * 0.12;
+        wordOffsetY -= Math.sin(wProg * Math.PI) * drawFontSize * 0.08;
+      } else if (lyricStyle.anim === 'typewriter_wave') {
+        wordOffsetY -= Math.sin(wProg * Math.PI) * drawFontSize * 0.16;
+      } else if (lyricStyle.anim === 'smooth_fade') {
+        wordOffsetY -= Math.sin(wProg * Math.PI) * drawFontSize * 0.05;
+      }
     }
 
+    ctx.save();
+    if (wordScale !== 1.0) {
+      ctx.translate(wordCx, posY + wordOffsetY);
+      ctx.scale(wordScale, wordScale);
+      ctx.translate(-wordCx, -(posY + wordOffsetY));
+    }
+    const drawY = posY + wordOffsetY;
+
     if (lyricStyle.style === 'outline_neon') {
-      ctx.lineWidth = Math.max(1.5, drawFontSize * 0.045);
-      ctx.strokeStyle = isActive ? palette.accent : tok.sung ? palette.primary : 'rgba(255,255,255,0.42)';
-      ctx.shadowBlur = isActive ? 28 * bloom : 8 * bloom;
+      ctx.lineWidth = Math.max(1.5, drawFontSize * 0.042);
+      ctx.strokeStyle = isActive ? palette.accent : tok.sung ? palette.primary : 'rgba(255,255,255,0.40)';
+      ctx.shadowBlur = isActive ? 26 * bloom : 6 * bloom;
       ctx.shadowColor = isActive ? palette.accent : palette.primary;
-      ctx.strokeText(text, cursorX, posY);
+      ctx.strokeText(text, cursorX, drawY);
       if (isActive || tok.sung) {
         ctx.fillStyle = isActive ? '#ffffff' : `${palette.primary}cc`;
-        ctx.fillText(text, cursorX, posY);
+        ctx.fillText(text, cursorX, drawY);
       }
+    } else if (lyricStyle.style === 'gradient_gold' && goldGrad) {
+      ctx.shadowBlur = isActive ? 22 * bloom : 10;
+      ctx.shadowColor = isActive ? 'rgba(255, 190, 88, 0.85)' : 'rgba(0,0,0,0.8)';
+      ctx.fillStyle = isActive ? '#fffdf2' : tok.sung ? goldGrad : 'rgba(255,244,218,0.36)';
+      ctx.fillText(text, cursorX, drawY);
+    } else if (lyricStyle.style === 'cinema_clean') {
+      ctx.shadowBlur = 14;
+      ctx.shadowColor = 'rgba(0,0,0,0.88)';
+      ctx.shadowOffsetY = 2;
+      ctx.fillStyle = isActive ? '#ffffff' : tok.sung ? 'rgba(255,255,255,0.82)' : 'rgba(255,255,255,0.38)';
+      ctx.fillText(text, cursorX, drawY);
     } else {
-      // karaoke_glow & cinema_pill
+      // karaoke_glow & frosted_glass
       if (isActive) {
         ctx.fillStyle = palette.primary;
-        ctx.shadowBlur = 26 * bloom;
+        ctx.shadowBlur = 24 * bloom;
         ctx.shadowColor = palette.glow;
-        ctx.fillText(text, cursorX, posY);
-        ctx.shadowBlur = 8;
+        ctx.fillText(text, cursorX, drawY);
+        ctx.shadowBlur = 6;
         ctx.fillStyle = '#ffffff';
-        ctx.globalAlpha = 0.45;
-        ctx.fillText(text, cursorX, posY);
+        ctx.globalAlpha = phraseAlpha * 0.45;
+        ctx.fillText(text, cursorX, drawY);
       } else if (tok.sung) {
         ctx.fillStyle = 'rgba(255,255,255,0.92)';
         ctx.shadowBlur = 10;
         ctx.shadowColor = 'rgba(0,0,0,0.75)';
-        ctx.fillText(text, cursorX, posY);
+        ctx.fillText(text, cursorX, drawY);
       } else {
         ctx.fillStyle = 'rgba(255,255,255,0.36)';
         ctx.shadowBlur = 6;
         ctx.shadowColor = 'rgba(0,0,0,0.6)';
-        ctx.fillText(text, cursorX, posY);
+        ctx.fillText(text, cursorX, drawY);
       }
     }
     ctx.restore();
@@ -688,7 +754,7 @@ function renderKineticForeground(ctx: CanvasRenderingContext2D, frame: Visualize
   const cx = w * 0.5;
   const cy = h * 0.5;
   const minDim = Math.min(w, h);
-  const fontFamily = LYRIC_FONT_STACK[lyricStyle.font] || LYRIC_FONT_STACK.sans;
+  const fontSpec = LYRIC_FONT_STACK[lyricStyle.font] || LYRIC_FONT_STACK.editorial;
 
   const heroText = activeSection?.name || frame.project.title;
   const subText = frame.project.subtitle;
@@ -701,7 +767,7 @@ function renderKineticForeground(ctx: CanvasRenderingContext2D, frame: Visualize
   ctx.scale(scale, scale);
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.font = `900 ${heroSize}px ${fontFamily}`;
+  ctx.font = `900 ${heroSize}px ${fontSpec.family}`;
   ctx.shadowBlur = 38 * bloom;
   ctx.shadowColor = palette.glow;
   ctx.fillStyle = '#ffffff';
@@ -709,7 +775,7 @@ function renderKineticForeground(ctx: CanvasRenderingContext2D, frame: Visualize
 
   ctx.shadowBlur = 12;
   ctx.shadowColor = 'rgba(0,0,0,0.85)';
-  ctx.font = `600 ${subSize}px ${fontFamily}`;
+  ctx.font = `600 ${subSize}px ${fontSpec.family}`;
   ctx.fillStyle = palette.primary;
   ctx.fillText(subText.slice(0, 62), 0, heroSize * 0.6);
   ctx.restore();

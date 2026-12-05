@@ -2,8 +2,11 @@ import type { Clip, ProjectState, Track, VisualizerSettings } from '../types/daw
 import type { MeterSnapshot } from '../audio/AudioEngine';
 import {
   ActiveVisualizerNote,
+  DetectedLyricPhraseMeta,
+  LyricPhraseOverride,
   LyricWordToken,
   PersistentNoteParticle,
+  resolveEffectiveSettingsForScene,
   resolveLyricStyle,
   SyncedLyricPhrase,
   VISUALIZER_PALETTES,
@@ -226,22 +229,24 @@ function extractClipLyricWords(
   }
 }
 
-/** Build word-synced phrase from real Vocal Studio / clip lyrics or custom/LRC lyrics (never fake demo text!). */
+/** Build word-synced phrase from real Vocal Studio / clip lyrics or custom/LRC lyrics with manual timing offsets & per-phrase overrides. */
 function buildSyncedLyricPhrase(
   rawWords: Array<{ word: string; startBeat: number; endBeat: number }>,
   beat: number,
   bpm: number,
   customLyricsText: string | undefined,
   songBeats: number,
+  globalOffsetBeats: number,
+  phraseOverrides: Record<string, LyricPhraseOverride>,
 ): {
   phrase: SyncedLyricPhrase | null;
+  allPhrases: DetectedLyricPhraseMeta[];
   source: 'vocal_studio' | 'custom' | 'none';
   wordCount: number;
 } {
   let tokens = rawWords;
   let source: 'vocal_studio' | 'custom' | 'none' = rawWords.length > 0 ? 'vocal_studio' : 'none';
 
-  // Use custom/LRC lyrics only if user provided them and no Vocal Studio words exist (or override if pasted)
   if (customLyricsText && customLyricsText.trim()) {
     const rawLines = customLyricsText
       .split(/\r?\n/)
@@ -295,36 +300,71 @@ function buildSyncedLyricPhrase(
   }
 
   if (tokens.length === 0) {
-    return { phrase: null, source: 'none', wordCount: 0 };
+    return { phrase: null, allPhrases: [], source: 'none', wordCount: 0 };
   }
 
   // Group into natural musical phrases (split on rest gap > 1.5 beats or max 7 words)
-  const phrases: Array<Array<{ word: string; startBeat: number; endBeat: number }>> = [];
+  const rawGrouped: Array<Array<{ word: string; startBeat: number; endBeat: number }>> = [];
   let cur: Array<{ word: string; startBeat: number; endBeat: number }> = [];
   for (const tok of tokens) {
     if (cur.length > 0) {
       const prev = cur[cur.length - 1];
       if (tok.startBeat - prev.endBeat > 1.5 || cur.length >= 7) {
-        phrases.push(cur);
+        rawGrouped.push(cur);
         cur = [];
       }
     }
     cur.push(tok);
   }
-  if (cur.length > 0) phrases.push(cur);
+  if (cur.length > 0) rawGrouped.push(cur);
 
-  // Find active phrase (show slightly early by 0.45 beat, linger 0.75 beat)
+  // Apply global lyric offset + per-phrase manual timing overrides
+  const allPhrases: DetectedLyricPhraseMeta[] = [];
+  const adjustedPhrases: Array<Array<{ word: string; startBeat: number; endBeat: number }>> = [];
+
+  rawGrouped.forEach((ph, phIdx) => {
+    const line = ph.map((w) => w.word).join(' ');
+    const key = `p${phIdx}:${line.toLowerCase().slice(0, 32)}`;
+    const baseStart = ph[0].startBeat;
+    const baseEnd = ph[ph.length - 1].endBeat;
+    const ov = phraseOverrides[key];
+    const startShift = globalOffsetBeats + (ov?.startOffsetBeats || 0);
+    const durScale = ov?.durationScale && Number.isFinite(ov.durationScale)
+      ? Math.max(0.4, Math.min(2.5, ov.durationScale))
+      : 1.0;
+
+    const adj = ph.map((w) => {
+      const relStart = (w.startBeat - baseStart) * durScale;
+      const relEnd = (w.endBeat - baseStart) * durScale;
+      return {
+        word: w.word,
+        startBeat: Math.max(0, baseStart + startShift + relStart),
+        endBeat: Math.max(0.05, baseStart + startShift + relEnd),
+      };
+    });
+    adjustedPhrases.push(adj);
+    allPhrases.push({
+      key,
+      line,
+      baseStartBeat: baseStart,
+      baseEndBeat: baseEnd,
+      startBeat: adj[0].startBeat,
+      endBeat: adj[adj.length - 1].endBeat,
+    });
+  });
+
+  // Find active phrase (show slightly early by 0.40 beat, linger 0.65 beat)
   let chosen: Array<{ word: string; startBeat: number; endBeat: number }> | null = null;
-  for (const ph of phrases) {
-    const pStart = ph[0].startBeat - 0.45;
-    const pEnd = ph[ph.length - 1].endBeat + 0.75;
+  for (const ph of adjustedPhrases) {
+    const pStart = ph[0].startBeat - 0.40;
+    const pEnd = ph[ph.length - 1].endBeat + 0.65;
     if (beat >= pStart && beat <= pEnd) {
       chosen = ph;
       break;
     }
   }
   if (!chosen) {
-    return { phrase: null, source, wordCount: tokens.length };
+    return { phrase: null, allPhrases, source, wordCount: tokens.length };
   }
 
   let activeIndex = -1;
@@ -361,6 +401,7 @@ function buildSyncedLyricPhrase(
       startBeat: chosen[0].startBeat,
       endBeat: chosen[chosen.length - 1].endBeat,
     },
+    allPhrases,
     source,
     wordCount: tokens.length,
   };
@@ -370,7 +411,8 @@ export function buildVisualizerFrame(opts: FrameBuildOptions): {
   frame: VisualizerFrame;
   effectiveSceneId: string;
 } {
-  const { project, settings, width, height, beat, timeSec, meters, state } = opts;
+  const { project, width, height, beat, timeSec, meters, state } = opts;
+  const settings = resolveEffectiveSettingsForScene(opts.settings, opts.settings.scene_id);
   const bpm = resolveBpmAtBeat(project, beat);
   const tsNum = project.transport.time_signature_num || 4;
   const songBeats = Math.max(4, (project.transport.song_length_bars || 16) * tsNum);
@@ -552,12 +594,22 @@ export function buildVisualizerFrame(opts: FrameBuildOptions): {
 
   const customLyricsText =
     typeof settings.params?.lyrics_text === 'string' ? settings.params.lyrics_text : undefined;
+  const globalOffsetBeats =
+    typeof settings.params?.lyric_offset_beats === 'number' && Number.isFinite(settings.params.lyric_offset_beats)
+      ? settings.params.lyric_offset_beats
+      : 0;
+  const phraseOverrides =
+    settings.params?.lyric_overrides && typeof settings.params.lyric_overrides === 'object'
+      ? (settings.params.lyric_overrides as Record<string, LyricPhraseOverride>)
+      : {};
   const lyricResult = buildSyncedLyricPhrase(
     rawLyricWords,
     beat,
     bpm,
     customLyricsText,
     songBeats,
+    globalOffsetBeats,
+    phraseOverrides,
   );
   const syncedPhrase = lyricResult.phrase;
   const activeLyric = syncedPhrase
@@ -699,9 +751,10 @@ export function buildVisualizerFrame(opts: FrameBuildOptions): {
     particles: particles.slice(0, 48),
     activeLyric,
     syncedPhrase,
+    allPhrases: lyricResult.allPhrases,
     lyricSource: lyricResult.source,
     lyricWordCount: lyricResult.wordCount,
-    lyricStyle: resolveLyricStyle(settings.params),
+    lyricStyle: resolveLyricStyle(settings.params, sceneId),
     activeSection,
     tracks: tracksSummary,
     project: {

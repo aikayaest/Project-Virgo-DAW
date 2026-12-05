@@ -138,40 +138,142 @@ export interface SyncedLyricPhrase {
   endBeat: number;
 }
 
-export type LyricFontId = 'sans' | 'display' | 'serif' | 'mono' | 'poster';
-export type LyricStyleId = 'karaoke_glow' | 'pop_word' | 'cinema_pill' | 'outline_neon';
+export type LyricFontId =
+  | 'sans'
+  | 'editorial'
+  | 'cinema_light'
+  | 'geometric'
+  | 'script'
+  | 'mono'
+  | 'poster'
+  | 'classic';
+
+export type LyricStyleId =
+  | 'karaoke_glow'
+  | 'cinema_clean'
+  | 'frosted_glass'
+  | 'pop_word'
+  | 'outline_neon'
+  | 'gradient_gold';
+
+export type LyricAnimId =
+  | 'smooth_fade'
+  | 'slide_up'
+  | 'spring_pop'
+  | 'typewriter_wave'
+  | 'minimal_static';
+
 export type LyricPositionId = 'bottom' | 'center' | 'top';
 
 export interface LyricStyleConfig {
   font: LyricFontId;
   style: LyricStyleId;
+  anim: LyricAnimId;
   position: LyricPositionId;
   size: number; // 0.6..1.8
   uppercase: boolean;
 }
 
+export interface LyricPhraseOverride {
+  startOffsetBeats: number;
+  durationScale: number; // 0.5..2.0
+}
+
+export interface DetectedLyricPhraseMeta {
+  key: string;
+  line: string;
+  baseStartBeat: number;
+  baseEndBeat: number;
+  startBeat: number;
+  endBeat: number;
+}
+
+export interface PerSceneConfig {
+  palette?: string;
+  show_cover_art?: boolean;
+  show_lyrics?: boolean;
+  show_track_hud?: boolean;
+  bloom_intensity?: number;
+  reactivity?: number;
+  lyrics?: Partial<LyricStyleConfig>;
+}
+
 export const DEFAULT_LYRIC_STYLE: LyricStyleConfig = {
-  font: 'sans',
+  font: 'editorial',
   style: 'karaoke_glow',
+  anim: 'smooth_fade',
   position: 'bottom',
   size: 1.0,
   uppercase: false,
 };
 
-export function resolveLyricStyle(params?: Record<string, any> | null): LyricStyleConfig {
-  const raw = params?.lyrics && typeof params.lyrics === 'object' ? params.lyrics : {};
+const VALID_FONTS: LyricFontId[] = [
+  'sans',
+  'editorial',
+  'cinema_light',
+  'geometric',
+  'script',
+  'mono',
+  'poster',
+  'classic',
+];
+const VALID_STYLES: LyricStyleId[] = [
+  'karaoke_glow',
+  'cinema_clean',
+  'frosted_glass',
+  'pop_word',
+  'outline_neon',
+  'gradient_gold',
+];
+const VALID_ANIMS: LyricAnimId[] = [
+  'smooth_fade',
+  'slide_up',
+  'spring_pop',
+  'typewriter_wave',
+  'minimal_static',
+];
+
+export function resolveLyricStyle(
+  params?: Record<string, any> | null,
+  sceneId?: string,
+): LyricStyleConfig {
+  const sceneRaw =
+    sceneId && params?.scene_configs && typeof params.scene_configs[sceneId]?.lyrics === 'object'
+      ? params.scene_configs[sceneId].lyrics
+      : null;
+  const globalRaw = params?.lyrics && typeof params.lyrics === 'object' ? params.lyrics : {};
+  const raw = { ...globalRaw, ...(sceneRaw || {}) };
+  // Map legacy ids gracefully
+  const rawFont = raw.font === 'display' ? 'geometric' : raw.font === 'serif' ? 'editorial' : raw.font;
+  const rawStyle = raw.style === 'cinema_pill' ? 'frosted_glass' : raw.style;
   return {
-    font: (['sans', 'display', 'serif', 'mono', 'poster'].includes(raw.font)
-      ? raw.font
-      : DEFAULT_LYRIC_STYLE.font) as LyricFontId,
-    style: (['karaoke_glow', 'pop_word', 'cinema_pill', 'outline_neon'].includes(raw.style)
-      ? raw.style
-      : DEFAULT_LYRIC_STYLE.style) as LyricStyleId,
+    font: (VALID_FONTS.includes(rawFont) ? rawFont : DEFAULT_LYRIC_STYLE.font) as LyricFontId,
+    style: (VALID_STYLES.includes(rawStyle) ? rawStyle : DEFAULT_LYRIC_STYLE.style) as LyricStyleId,
+    anim: (VALID_ANIMS.includes(raw.anim) ? raw.anim : DEFAULT_LYRIC_STYLE.anim) as LyricAnimId,
     position: (['bottom', 'center', 'top'].includes(raw.position)
       ? raw.position
       : DEFAULT_LYRIC_STYLE.position) as LyricPositionId,
     size: typeof raw.size === 'number' && Number.isFinite(raw.size) ? Math.max(0.6, Math.min(1.8, raw.size)) : 1.0,
     uppercase: Boolean(raw.uppercase),
+  };
+}
+
+/** Merge per-template config overrides cleanly onto VisualizerSettings for a given sceneId. */
+export function resolveEffectiveSettingsForScene(
+  settings: VisualizerSettings,
+  sceneId?: string,
+): VisualizerSettings {
+  const sid = sceneId || settings.scene_id || 'neon_rain';
+  const cfg = settings.params?.scene_configs?.[sid] as PerSceneConfig | undefined;
+  if (!cfg || typeof cfg !== 'object') return settings;
+  return {
+    ...settings,
+    palette: typeof cfg.palette === 'string' ? cfg.palette : settings.palette,
+    show_cover_art: typeof cfg.show_cover_art === 'boolean' ? cfg.show_cover_art : settings.show_cover_art,
+    show_lyrics: typeof cfg.show_lyrics === 'boolean' ? cfg.show_lyrics : settings.show_lyrics,
+    show_track_hud: typeof cfg.show_track_hud === 'boolean' ? cfg.show_track_hud : settings.show_track_hud,
+    bloom_intensity: typeof cfg.bloom_intensity === 'number' ? cfg.bloom_intensity : settings.bloom_intensity,
+    reactivity: typeof cfg.reactivity === 'number' ? cfg.reactivity : settings.reactivity,
   };
 }
 
@@ -208,6 +310,7 @@ export interface VisualizerFrame {
   particles: PersistentNoteParticle[];
   activeLyric: { line: string; word: string } | null;
   syncedPhrase: SyncedLyricPhrase | null;
+  allPhrases: DetectedLyricPhraseMeta[];
   lyricSource: 'vocal_studio' | 'custom' | 'none';
   lyricWordCount: number;
   lyricStyle: LyricStyleConfig;
