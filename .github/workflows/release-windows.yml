@@ -51,9 +51,9 @@ jobs:
           # `bundle.windows.signCommand` in tauri.bundle.conf.json or set WINDOWS_CERTIFICATE secrets.
         with:
           projectPath: apps/virgo-desktop
-          args: --config apps/virgo-desktop/tauri.bundle.conf.json
+          args: --config tauri.bundle.conf.json
           tagName: v__VERSION__
-          releaseName: 'Virgo Studio v__VERSION__'
-          releaseBody: 'See CHANGELOG.md for full release notes. Signed Ed25519 auto-updates are enabled via `latest.json`.'
+          releaseName: 'Virgo Studio v__VERSION__ (Alpha)'
+          releaseBody: 'Early Alpha release of Virgo Studio v2 — still in active development. See CHANGELOG.md for full release notes. Signed Ed25519 auto-updates are enabled via `latest.json`.'
           releaseDraft: true
           prerelease: false
