@@ -10,9 +10,9 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/aikayaest/Project-Virgo-Studio/releases"><img src="https://img.shields.io/badge/download-v2.0.1-4ade80?style=flat-square&logo=github" alt="Download v2.0.1" /></a>
+  <a href="https://github.com/aikayaest/Project-Virgo-Studio/releases"><img src="https://img.shields.io/badge/release-v2.0.1%20Alpha-f59e0b?style=flat-square&logo=github" alt="Release v2.0.1 Alpha" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT%20(Free)-facc15?style=flat-square" alt="MIT License" /></a>
-  <img src="https://img.shields.io/badge/platform-Windows%2010%2F11-38bdf8?style=flat-square&logo=windows" alt="Windows 10/11" />
+  <img src="https://img.shields.io/badge/platform-Windows%2010%2F11%20Only-38bdf8?style=flat-square&logo=windows" alt="Windows 10/11 Only" />
 </p>
 
 <p align="center">
@@ -27,6 +27,24 @@
 <p align="center">
   <img src="docs/assets/virgo-studio-showcase.png" alt="Virgo Studio v2.0.1 — Pro Studio with Starlight Horizon Demo Session" width="100%" />
 </p>
+
+> [!WARNING]
+> **Early Alpha — Heavy Active Development**
+> Virgo Studio is a very young project under heavy active development. While its workflows are feature-ready, **it is not finished, battle-tested, or production-stable.** Many features have only been tested in isolation — **bugs, rough edges, and breaking changes are expected.** Do not trust it with irreplaceable or mission-critical projects; always work on **copies** and back up your stems/MIDI.
+
+---
+
+## Current Status, Limitations & Disclaimers
+
+We want to be upfront about where Virgo Studio stands today so you know what to expect:
+
+- **Feature-Ready ≠ Stable:** Most v2 features (Pro Studio, Vocal Studio, Visualizer Studio, isolated plugins, AI Producer, MCP) are implemented and working, but many have only been verified in isolation rather than across long, complex real-world sessions. Expect bugs and please report anything you hit via GitHub Issues (Settings → Diagnostics & Logs includes a 1-click sanitized Bug Report Bundle).
+- **Use Copies, Not Irreplaceable Originals:** Because the project is young and evolving quickly, avoid putting critical client or album masters exclusively in Virgo Studio. Work on copies and export backups regularly.
+- **Windows Only (No macOS or Linux Planned):** Virgo Studio is built specifically around Windows 10/11 (64-bit) APIs (WASAPI audio, WebView2, Win32 plugin windows, Windows named pipes, Windows Credential Manager). There is **no foreseeable macOS or Linux support** planned.
+- **Plugin & Audio Driver Scope:** Supports modern **64-bit CLAP and VST3** plugins over WASAPI Shared/Exclusive. Legacy 32-bit plugins, VST2, Audio Units (AU), and Steinberg's proprietary ASIO SDK are not supported in order to stay 100% MIT. Third-party plugin compatibility is still maturing.
+- **External DAW Imports (`.als` / `.flp` / `.dawproject`):** Best-effort clean-room importers. MIDI, clips, tempo, and structure transfer over, while proprietary DAW-specific instruments/effects cannot be replicated 1:1 (dropped devices are listed on import).
+- **Windows SmartScreen Prompt:** Installers are Ed25519-signed for in-app updates, but not yet Authenticode code-signed, so Windows Defender SmartScreen may display an *"Unknown publisher"* warning on first launch.
+- **Local Neural Singing Speed:** Local DiffSinger ONNX synthesis runs fastest on an NVIDIA GPU (CUDA 12). CPU-only synthesis works, but takes noticeably longer on first render before phrases are cached.
 
 ---
 
